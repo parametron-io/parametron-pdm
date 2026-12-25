@@ -60,11 +60,18 @@ real CAD runtime, an external database, or network access.
   verification, Engine CLI one-shot executor with timeout/cancellation and
   process-group cleanup, artifact collection/checksum validation/upload, and
   failure classification.
+- `internal/pdm/e2e`: Hello CAD end-to-end proof through PDM HTTP API, Runner,
+  and the real Engine CLI with the committed `testdata/hello-cad` fixture and
+  controlled external runtime (locks, edit/check-in, stale base, runtime
+  failure, deterministic/idempotent identities, audit queries, orphan recovery).
+  See [Hello CAD End-to-End Proof](hello-cad-e2e.md).
 
 ## Future Layers
 
-The remaining Phase 1 task adds end-to-end Hello CAD coverage. Bare Git tests
-use temporary directories and never depend on a remote or network.
+Phase 1 tasks are complete. Later phases cover WorkItems/PR workflow, RBAC and
+policy compilation, notifications, hard forks, Project Manager views, and
+Studio. Bare Git tests use temporary directories and never depend on a remote or
+network.
 
 ## Verification Commands
 

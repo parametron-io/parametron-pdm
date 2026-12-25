@@ -82,7 +82,9 @@ nix develop --command go vet ./...
 ```
 
 Run the narrowest relevant package tests while iterating, then the full suite
-before closure.
+before closure. The Hello CAD end-to-end test additionally requires the Engine
+CLI (`PARAMETRON_ENGINE_BIN`, `PARAMETRON_ENGINE_REPO`, or a sibling
+`../parametron-engine` checkout); CI checks out and builds it explicitly.
 
 ## Documentation and decisions
 

@@ -427,6 +427,16 @@ func (s *Service) GetJob(ctx context.Context, jobID int64) (model.Job, error) {
 	return job, nil
 }
 
+// ListProjectAuditEvents returns project and repository audit events for the
+// project slug in ascending id order.
+func (s *Service) ListProjectAuditEvents(ctx context.Context, projectSlug, action string) ([]model.AuditEvent, error) {
+	project, err := s.store.GetProjectBySlug(ctx, projectSlug)
+	if err != nil {
+		return nil, err
+	}
+	return s.store.ListProjectAuditEvents(ctx, project.ID, strings.TrimSpace(action))
+}
+
 // CreateJobInput is the API input for triggering a repository job.
 type CreateJobInput struct {
 	CommitSHA             string   `json:"commit_sha"`

@@ -67,6 +67,7 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("DELETE /api/v1/repos/{repo}/locks/{group}", h.authenticate(http.HandlerFunc(h.releaseLockGroup)))
 	mux.Handle("POST /api/v1/repos/{repo}/jobs", h.authenticate(http.HandlerFunc(h.createJob)))
 	mux.Handle("GET /api/v1/jobs/{id}", h.authenticate(http.HandlerFunc(h.getJob)))
+	mux.Handle("GET /api/v1/projects/{project}/audit-events", h.authenticate(http.HandlerFunc(h.listProjectAuditEvents)))
 	mux.Handle("POST /api/v1/runner/register", h.authenticateRunner(http.HandlerFunc(h.registerRunner)))
 	mux.Handle("POST /api/v1/runner/heartbeat", h.authenticateRunner(http.HandlerFunc(h.heartbeatRunner)))
 	mux.Handle("POST /api/v1/runner/tasks/pick", h.authenticateRunner(http.HandlerFunc(h.pickTask)))
@@ -383,6 +384,22 @@ func (h *Handler) getJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, job)
+}
+
+type auditEventsResponse struct {
+	Events []model.AuditEvent `json:"events"`
+}
+
+func (h *Handler) listProjectAuditEvents(w http.ResponseWriter, r *http.Request) {
+	events, err := h.service.ListProjectAuditEvents(r.Context(), r.PathValue("project"), r.URL.Query().Get("action"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	if events == nil {
+		events = []model.AuditEvent{}
+	}
+	writeJSON(w, http.StatusOK, auditEventsResponse{Events: events})
 }
 
 func (h *Handler) registerRunner(w http.ResponseWriter, r *http.Request) {

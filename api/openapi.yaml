@@ -644,6 +644,32 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/projects/{project}/audit-events:
+    parameters:
+      - $ref: "#/components/parameters/project"
+    get:
+      operationId: listProjectAuditEvents
+      summary: List project-scoped and repository-scoped audit events
+      description: |
+        Returns append-only audit events for the project and its repositories in
+        ascending event-id order. Optional `action` filters by exact action name.
+      parameters:
+        - name: action
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Audit events
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditEventsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
 components:
   securitySchemes:
     bearerAuth:
@@ -1191,6 +1217,42 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/JobCompletionArtifact"
+    AuditEvent:
+      type: object
+      required: [id, action, scope_type, origin, metadata, created_at]
+      properties:
+        id:
+          type: integer
+        action:
+          type: string
+        actor_id:
+          type: integer
+        actor_credential:
+          type: string
+        scope_type:
+          type: string
+          enum: [system, project, repo]
+        scope_id:
+          type: integer
+        origin:
+          type: string
+          enum: [studio, runner, api]
+        ip_address:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+        created_at:
+          type: string
+          format: date-time
+    AuditEventsResponse:
+      type: object
+      required: [events]
+      properties:
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditEvent"
     ErrorResponse:
       type: object
       required: [error]

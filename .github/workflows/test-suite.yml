@@ -75,8 +75,25 @@ jobs:
         if: steps.scope.outputs.run_tests == 'true'
         uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
+      - name: Check out Engine CLI source
+        if: steps.scope.outputs.run_tests == 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: parametron-io/parametron-engine
+          path: engine-src
+          fetch-depth: 1
+          lfs: false
+
+      - name: Build Engine CLI for end-to-end proof
+        if: steps.scope.outputs.run_tests == 'true'
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/engine-bin"
+          nix develop --command go build -C engine-src -o "$GITHUB_WORKSPACE/engine-bin/parametron" ./cmd/parametron
+
       - name: Run Go test suite
         if: steps.scope.outputs.run_tests == 'true'
+        env:
+          PARAMETRON_ENGINE_BIN: ${{ github.workspace }}/engine-bin/parametron
         run: nix develop --command go test ./...
 
       - name: Run Go vet
