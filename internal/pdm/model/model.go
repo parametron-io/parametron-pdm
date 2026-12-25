@@ -388,6 +388,38 @@ type Artifact struct {
 	CreatedAt   string `json:"created_at"`
 }
 
+// Notification is one in-app notification delivered to a recipient user.
+type Notification struct {
+	ID              int64           `json:"id"`
+	ProjectID       int64           `json:"project_id"`
+	RepoID          *int64          `json:"repo_id,omitempty"`
+	RecipientUserID int64           `json:"recipient_user_id"`
+	EventType       string          `json:"event_type"`
+	ActorID         *int64          `json:"actor_id,omitempty"`
+	TargetType      string          `json:"target_type"`
+	TargetID        string          `json:"target_id"`
+	SummaryPayload  json.RawMessage `json:"summary_payload"`
+	IsRead          bool            `json:"is_read"`
+	ReadAt          *string         `json:"read_at,omitempty"`
+	CreatedAt       string          `json:"created_at"`
+}
+
+// NotificationOutboxItem is one durable outbox row used for debounced delivery.
+type NotificationOutboxItem struct {
+	ID            int64   `json:"id"`
+	ProjectID     int64   `json:"project_id"`
+	EventType     string  `json:"event_type"`
+	DedupKey      string  `json:"dedup_key"`
+	PayloadJSON   string  `json:"payload_json"`
+	DebounceUntil string  `json:"debounce_until"`
+	Status        string  `json:"status"`
+	RetryCount    int     `json:"retry_count"`
+	LastError     string  `json:"last_error,omitempty"`
+	CreatedAt     string  `json:"created_at"`
+	UpdatedAt     string  `json:"updated_at"`
+	DispatchedAt  *string `json:"dispatched_at,omitempty"`
+}
+
 // AuditEvent is one append-only audit event returned by the project audit API.
 type AuditEvent struct {
 	ID              int64           `json:"id"`

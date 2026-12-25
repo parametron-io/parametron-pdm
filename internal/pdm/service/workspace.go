@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -201,6 +202,7 @@ func (s *Service) Checkout(
 		return CheckoutResult{}, model.NewError("storage_failed", "generate lock group id failed")
 	}
 	conflicts := []model.LockConflict{}
+	acquiredPaths := []string{}
 	if len(lockPaths) > 0 {
 		expiry := leaseExpiry(policy, now)
 		acquired, conflictRows, err := s.store.AcquireFileLocksWithOptions(ctx, store.AcquireFileLocksParams{
@@ -219,13 +221,31 @@ func (s *Service) Checkout(
 			return CheckoutResult{}, err
 		}
 		conflicts = conflictRows
+		for _, lock := range acquired {
+			acquiredPaths = append(acquiredPaths, lock.Path)
+		}
 		if len(acquired) == 0 {
 			lockGroupID = ""
 		}
 	} else {
 		lockGroupID = ""
 	}
-	return s.buildCheckoutResult(ctx, repo, actor, branch, baseCommitSHA, scope, lockGroupID, treeFiles, now, input.Partial, conflicts, excludedPaths)
+	result, err := s.buildCheckoutResult(ctx, repo, actor, branch, baseCommitSHA, scope, lockGroupID, treeFiles, now, input.Partial, conflicts, excludedPaths)
+	if err != nil {
+		return CheckoutResult{}, err
+	}
+	if lockGroupID != "" && len(acquiredPaths) > 0 {
+		sort.Strings(acquiredPaths)
+		s.enqueueNotificationBestEffort(ctx, NotificationEvent{
+			ProjectID: repo.ProjectID, RepoID: repo.ID, ActorID: actor.ID,
+			EventType: "repo.lock_acquired", TargetType: "lock_group", TargetID: lockGroupID,
+			Summary: fmt.Sprintf("locked %d file(s) on %s", len(acquiredPaths), branch),
+			Diff: map[string]any{
+				"lock_group_id": lockGroupID, "branch": branch, "scope": scope, "paths": acquiredPaths,
+			},
+		}, now)
+	}
+	return result, nil
 }
 
 // Checkin validates the request, serializes commits per (repo, branch),
@@ -497,6 +517,19 @@ func (s *Service) Checkin(
 			return CheckinResult{}, err
 		}
 	}
+	changedPaths := make([]string, 0, len(changes))
+	for _, change := range changes {
+		changedPaths = append(changedPaths, change.Path)
+	}
+	sort.Strings(changedPaths)
+	s.enqueueNotificationBestEffort(ctx, NotificationEvent{
+		ProjectID: repo.ProjectID, RepoID: repo.ID, ActorID: actor.ID,
+		EventType: "repo.checkin", TargetType: "repository", TargetID: strconv.FormatInt(repo.ID, 10),
+		Summary: fmt.Sprintf("%d file(s) checked in on %s", len(changedPaths), branch),
+		Diff: map[string]any{
+			"branch": branch, "commit_sha": commitSHA, "paths": changedPaths, "change_count": len(changedPaths),
+		},
+	}, now)
 
 	return checkinResult(repo, branch, input.BaseCommitSHA, commitSHA, requestHash, input.IdempotencyKey, changes), nil
 }
@@ -549,6 +582,7 @@ func (s *Service) ReleaseLockGroup(
 		}
 	}
 	now := time.Now().UTC()
+	forcedRelease := false
 	if ownsAll && canOwn {
 		released, err := s.store.ReleaseLockGroup(ctx, store.ReleaseLockGroupParams{
 			RepoID: repo.ID, OwnerID: actor.ID, LockGroupID: lockGroupID,
@@ -562,6 +596,7 @@ func (s *Service) ReleaseLockGroup(
 		if !canForce {
 			return LockReleaseResult{}, model.ErrForbidden
 		}
+		forcedRelease = true
 		forced, err := s.store.ForceReleaseLockGroup(ctx, store.ForceReleaseLockGroupParams{
 			RepoID: repo.ID, LockGroupID: lockGroupID, ActorID: actor.ID,
 			Origin: meta.Origin, IPAddress: meta.IPAddress, Now: now,
@@ -579,6 +614,16 @@ func (s *Service) ReleaseLockGroup(
 		paths = append(paths, lock.Path)
 	}
 	sort.Strings(paths)
+	if forcedRelease {
+		s.enqueueNotificationBestEffort(ctx, NotificationEvent{
+			ProjectID: repo.ProjectID, RepoID: repo.ID, ActorID: actor.ID,
+			EventType: "repo.lock_force_unlocked", TargetType: "lock_group", TargetID: lockGroupID,
+			Summary: fmt.Sprintf("force-unlocked %d file(s)", len(paths)),
+			Diff: map[string]any{
+				"lock_group_id": lockGroupID, "paths": paths, "released_count": len(paths),
+			},
+		}, now)
+	}
 	return LockReleaseResult{
 		RepoID:        repo.ID,
 		LockGroupID:   lockGroupID,

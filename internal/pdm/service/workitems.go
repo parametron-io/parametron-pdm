@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -492,6 +493,13 @@ func (s *Service) CreateIssue(ctx context.Context, actor model.User, repoID int6
 	if err != nil {
 		return model.WorkItem{}, err
 	}
+	s.enqueueNotificationBestEffort(ctx, NotificationEvent{
+		ProjectID: wctx.repo.ProjectID, RepoID: wctx.repo.ID, ActorID: actor.ID,
+		EventType: "issue.opened", TargetType: "work_item", TargetID: strconv.Itoa(updated.Number),
+		WorkItemNumber: updated.Number,
+		Summary:        fmt.Sprintf("opened issue #%d: %s", updated.Number, updated.Title),
+		Diff:           map[string]any{"state": "open", "issue_type": updated.IssueTypeSlug, "title": updated.Title},
+	}, now)
 	return updated, nil
 }
 
@@ -591,6 +599,8 @@ func (s *Service) PatchWorkItem(ctx context.Context, actor model.User, repoID in
 		newBody = *input.Body
 		bodyChanged = true
 	}
+	checklistToggled := false
+	checklistCount, checklistBefore, checklistAfter := 0, 0, 0
 	labels := append([]string{}, existing.Labels...)
 	labelsChanged := false
 	if input.Labels != nil {
@@ -669,6 +679,8 @@ func (s *Service) PatchWorkItem(ctx context.Context, actor model.User, repoID in
 			"workItemId": existing.ID, "number": existing.Number, "oldLength": len(existing.Body), "newLength": len(newBody),
 		}))
 		if toggled, count, checkedBefore, checkedAfter := checklistTransition(existing.Body, newBody); toggled {
+			checklistToggled = true
+			checklistCount, checklistBefore, checklistAfter = count, checkedBefore, checkedAfter
 			events = append(events, workItemEvent(eventPrefix+".checklist_toggled", wctx.repo.ID, actor.ID, meta, now, map[string]any{
 				"workItemId": existing.ID, "number": existing.Number, "toggledCount": count,
 				"checkedBefore": checkedBefore, "checkedAfter": checkedAfter,
@@ -727,6 +739,9 @@ func (s *Service) PatchWorkItem(ctx context.Context, actor model.User, repoID in
 				return model.WorkItem{}, err
 			}
 		}
+		s.enqueueIssuePatchNotifications(ctx, wctx, existing, hydrated, actor, now,
+			titleChanged, bodyChanged, checklistToggled, checklistCount, checklistBefore, checklistAfter,
+			labelsChanged, fieldChangeKeys, stateChanged, newState)
 	}
 	return hydrated, nil
 }

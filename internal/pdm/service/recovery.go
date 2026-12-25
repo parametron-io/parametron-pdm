@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strconv"
 	"time"
 
 	"parametron/internal/pdm/audit"
@@ -48,11 +50,12 @@ func (s *Service) RunRecovery(ctx context.Context, opts RecoveryOptions) (Recove
 	opts = opts.normalized()
 	result := RecoveryResult{}
 
-	expired, err := s.store.ReleaseExpiredLocks(ctx, opts.Now)
+	expired, err := s.store.ReleaseExpiredLocksWithDetails(ctx, opts.Now)
 	if err != nil {
 		return result, err
 	}
-	result.ExpiredLocks = expired
+	result.ExpiredLocks = len(expired)
+	s.enqueueExpiredLockNotifications(ctx, expired, opts.Now)
 
 	intents, err := s.store.ListPreparedIntents(ctx)
 	if err != nil {
@@ -146,5 +149,49 @@ func auditOrigin(value string) audit.Origin {
 		return audit.Origin(value)
 	default:
 		return audit.OriginAPI
+	}
+}
+
+func (s *Service) enqueueExpiredLockNotifications(ctx context.Context, expired []model.FileLock, now time.Time) {
+	if len(expired) == 0 {
+		return
+	}
+	type lockGroup struct {
+		repoID    int64
+		lockGroup string
+		ownerID   int64
+		paths     []string
+	}
+	groups := map[string]*lockGroup{}
+	for _, lock := range expired {
+		key := strconv.FormatInt(lock.RepoID, 10) + "/" + lock.LockGroupID
+		group := groups[key]
+		if group == nil {
+			group = &lockGroup{repoID: lock.RepoID, lockGroup: lock.LockGroupID, ownerID: lock.OwnerID}
+			groups[key] = group
+		}
+		group.paths = append(group.paths, lock.Path)
+	}
+	keys := make([]string, 0, len(groups))
+	for key := range groups {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		group := groups[key]
+		repo, err := s.store.GetRepositoryByID(ctx, group.repoID)
+		if err != nil {
+			continue
+		}
+		sort.Strings(group.paths)
+		s.enqueueNotificationBestEffort(ctx, NotificationEvent{
+			ProjectID: repo.ProjectID, RepoID: repo.ID, ActorID: group.ownerID,
+			EventType: "repo.lock_expired", TargetType: "lock_group", TargetID: group.lockGroup,
+			Summary: fmt.Sprintf("%d lock(s) expired", len(group.paths)),
+			Diff: map[string]any{
+				"lock_group_id": group.lockGroup, "paths": group.paths,
+				"expired_count": len(group.paths), "owner_id": group.ownerID,
+			},
+		}, now)
 	}
 }

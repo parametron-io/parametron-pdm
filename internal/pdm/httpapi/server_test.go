@@ -23,6 +23,7 @@ import (
 
 type testEnv struct {
 	handler     http.Handler
+	service     *service.Service
 	db          *storage.DB
 	st          *store.Store
 	user        model.User
@@ -61,9 +62,10 @@ func newTestEnvWithAuthenticator(t *testing.T, authenticator func(token string) 
 	presigner := objstore.NewPresigner([]byte("0123456789abcdef0123456789abcdef"), objstore.DefaultPresignTTL)
 	token := "test-token"
 	runnerToken := "runner-token"
+	svc := service.New(st, gitRoot, objects, presigner)
 	handler := NewHandler(Config{
 		DB:                 db,
-		Service:            service.New(st, gitRoot, objects, presigner),
+		Service:            svc,
 		BootstrapToken:     token,
 		RunnerToken:        runnerToken,
 		BootstrapUser:      user,
@@ -71,6 +73,7 @@ func newTestEnvWithAuthenticator(t *testing.T, authenticator func(token string) 
 	})
 	return testEnv{
 		handler:     handler,
+		service:     svc,
 		db:          db,
 		st:          st,
 		user:        user,

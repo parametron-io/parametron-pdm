@@ -21,9 +21,10 @@ import (
 )
 
 const (
-	recoveryInterval  = time.Minute
-	staleIntentAge    = 5 * time.Minute
-	orphanObjectGrace = 24 * time.Hour
+	recoveryInterval     = time.Minute
+	notificationInterval = 5 * time.Second
+	staleIntentAge       = 5 * time.Minute
+	orphanObjectGrace    = 24 * time.Hour
 )
 
 func main() {
@@ -73,6 +74,7 @@ func run(args []string) error {
 		objstore.NewPresigner(presignKey, objstore.DefaultPresignTTL),
 	)
 	go runRecoveryLoop(ctx, pdmService)
+	go runNotificationLoop(ctx, pdmService)
 
 	server := &http.Server{
 		Addr: cfg.Addr,
@@ -126,6 +128,28 @@ func runRecoveryLoop(ctx context.Context, svc *service.Service) {
 					"intentsFailed", result.IntentsFailed,
 					"orphanObjectsDeleted", result.OrphanObjectsDeleted,
 				)
+			}
+		}
+	}
+}
+
+func runNotificationLoop(ctx context.Context, svc *service.Service) {
+	ticker := time.NewTicker(notificationInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			result, err := svc.DispatchNotifications(ctx, now.UTC(), 100)
+			if err != nil {
+				slog.Warn("notification dispatch failed", "error", err)
+				continue
+			}
+			if result.Dispatched > 0 || result.Failed > 0 {
+				slog.Info("notification dispatch pass",
+					"due", result.Due, "dispatched", result.Dispatched,
+					"notifications", result.Notifications, "failed", result.Failed)
 			}
 		}
 	}

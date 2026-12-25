@@ -155,6 +155,20 @@ real CAD runtime, an external database, or network access.
   CI job transition, unmatched transition 409, metadata audit events, PR open
   auto assignee/card_status and approval/review workflow transitions with
   event evidence.
+- `internal/pdm/service` notification coverage: controlled-clock outbox
+  debounce (not due before window), coalescing repeated same-actor/target/event
+  updates into one row with merged diff-only summary (`coalesced_count`,
+  lengths/counts, no body), separate rows for distinct event types, recipient
+  resolution/filtering (team members, outsiders excluded, in-revision hidden
+  team excluded), newest-first deterministic list ordering/filters/pagination,
+  read state (single/all ownership), and bounded retry to terminal failed with
+  `notification.failed` audit; hook coverage for issue.* events, pr.* events,
+  repo.checkin/lock_acquired/transferred/force_unlocked/expired/metadata_changed/
+  created, and `notification.dispatched` audit evidence.
+- `internal/pdm/httpapi` notification coverage: authenticated inbox list and
+  filters/validation, read single/all marking, recipient isolation, and live
+  SSE stream via httptest server receiving an `event: notification` frame after
+  dispatch with unauthorized rejected.
 
 ## Future Layers
 

@@ -8,7 +8,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"parametron/internal/pdm/audit"
 	"parametron/internal/pdm/gitstore"
@@ -26,6 +28,7 @@ type Service struct {
 	presigner     *objstore.Presigner
 	locks         *branchLocker
 	pickSemaphore chan struct{}
+	notifications *notificationHub
 }
 
 // New builds a Service over the store, git root, object storage, and presigner.
@@ -37,6 +40,7 @@ func New(st *store.Store, gitRoot string, objects objstore.Store, presigner *obj
 		presigner:     presigner,
 		locks:         newBranchLocker(),
 		pickSemaphore: make(chan struct{}, 4),
+		notifications: newNotificationHub(),
 	}
 }
 
@@ -183,6 +187,15 @@ func (s *Service) CreateRepository(
 		}
 		return model.Repository{}, err
 	}
+	now := time.Now().UTC()
+	s.enqueueNotificationBestEffort(ctx, NotificationEvent{
+		ProjectID: repository.ProjectID, RepoID: repository.ID, ActorID: actor.ID,
+		EventType: "repo.created", TargetType: "repository", TargetID: strconv.FormatInt(repository.ID, 10),
+		Summary: fmt.Sprintf("created repository %s", repository.Slug),
+		Diff: map[string]any{
+			"slug": repository.Slug, "visibility": string(repository.Visibility), "default_branch": repository.DefaultBranch,
+		},
+	}, now)
 	return repository, nil
 }
 

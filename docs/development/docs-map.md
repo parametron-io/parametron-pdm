@@ -37,6 +37,7 @@ are maintained in `parametron-docs`:
 | WorkItem core for Issues with typed fields, relations, and comments | [ADR 0012](../decisions/0012-workitem-core-issues.md) |
 | Pull request lifecycle, reviews, hybrid release merge, and config gating | [ADR 0013](../decisions/0013-pull-request-lifecycle-and-hybrid-merge.md) |
 | Workflow engine for repository lifecycle and Issue/PR automation | [ADR 0014](../decisions/0014-workflow-engine.md) |
+| Native in-app notification engine with outbox, debounce, and SSE | [ADR 0015](../decisions/0015-notification-engine.md) |
 
 ## OpenAPI
 
