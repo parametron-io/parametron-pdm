@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path"
 	"sort"
 	"strings"
@@ -290,13 +291,28 @@ func (s *Service) CheckoutAppend(
 			scope = "file"
 		}
 		expiry := leaseExpiry(policy, now)
-		_, conflicts, err := s.store.AcquireFileLocksWithOptions(ctx, store.AcquireFileLocksParams{
+		acquired, conflicts, err := s.store.AcquireFileLocksWithOptions(ctx, store.AcquireFileLocksParams{
 			RepoID: repo.ID, OwnerID: actor.ID, LockGroupID: groupID, Branch: branch,
 			Scope: scope, Paths: newCandidates, ExpiresAt: expiry,
 			Origin: meta.Origin, IPAddress: meta.IPAddress, Now: now,
 		}, store.AcquireLocksOptions{Partial: input.Partial, AppendToGroup: true})
 		if err != nil {
 			return CheckoutResult{}, err
+		}
+		if len(acquired) > 0 {
+			acquiredPaths := make([]string, 0, len(acquired))
+			for _, lock := range acquired {
+				acquiredPaths = append(acquiredPaths, lock.Path)
+			}
+			sort.Strings(acquiredPaths)
+			s.enqueueNotificationBestEffort(ctx, NotificationEvent{
+				ProjectID: repo.ProjectID, RepoID: repo.ID, ActorID: actor.ID,
+				EventType: "repo.lock_acquired", TargetType: "lock_group", TargetID: groupID,
+				Summary: fmt.Sprintf("locked %d additional file(s) on %s", len(acquiredPaths), branch),
+				Diff: map[string]any{
+					"lock_group_id": groupID, "branch": branch, "scope": scope, "paths": acquiredPaths,
+				},
+			}, now)
 		}
 		if input.Partial {
 			return s.buildCheckoutResult(ctx, repo, actor, branch, baseCommitSHA, scope, groupID, treeFiles, now, true, conflicts, excludedPaths)
@@ -544,6 +560,15 @@ func (s *Service) TransferLock(
 		}
 		return model.FileLock{}, model.NewError("storage_failed", "transfer lock failed")
 	}
+	s.enqueueNotificationBestEffort(ctx, NotificationEvent{
+		ProjectID: repo.ProjectID, RepoID: repo.ID, ActorID: actor.ID,
+		EventType: "repo.lock_transferred", TargetType: "lock_group", TargetID: updated.LockGroupID,
+		Summary: fmt.Sprintf("lock on %s transferred to %s", updated.Path, target.Username),
+		Diff: map[string]any{
+			"lock_id": updated.ID, "lock_group_id": updated.LockGroupID, "path": updated.Path,
+			"from_user_id": lock.OwnerID, "to_user_id": target.ID,
+		},
+	}, now)
 	return updated, nil
 }
 

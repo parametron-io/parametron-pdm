@@ -517,73 +517,76 @@ func (s *Store) TransferLock(ctx context.Context, params TransferLockParams) (mo
 // ReleaseExpiredLocks removes expired lock rows, audit-logs each expiration,
 // and returns the removed count.
 func (s *Store) ReleaseExpiredLocks(ctx context.Context, now time.Time) (int, error) {
+	locks, err := s.ReleaseExpiredLocksWithDetails(ctx, now)
+	return len(locks), err
+}
+
+// ReleaseExpiredLocksWithDetails removes expired lock rows, audit-logs each
+// expiration, and returns the removed lock rows ordered deterministically.
+func (s *Store) ReleaseExpiredLocksWithDetails(ctx context.Context, now time.Time) ([]model.FileLock, error) {
 	if now.IsZero() {
 		now = timeNow()
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, fmt.Errorf("begin expired lock transaction: %w", err)
+		return nil, fmt.Errorf("begin expired lock transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id, repo_id, owner_id, lock_group_id, path, expires_at FROM file_locks WHERE expires_at IS NOT NULL ORDER BY id ASC`,
+		`SELECT id, repo_id, owner_id, lock_group_id, scope, path, expires_at, created_at
+		 FROM file_locks WHERE expires_at IS NOT NULL ORDER BY id ASC`,
 	)
 	if err != nil {
-		return 0, fmt.Errorf("load expiring locks: %w", err)
+		return nil, fmt.Errorf("load expiring locks: %w", err)
 	}
-	type expiredLock struct {
-		id        int64
-		repoID    int64
-		ownerID   int64
-		lockGroup string
-		path      string
-		expiresAt string
-	}
-	expired := make([]expiredLock, 0)
+	expired := make([]model.FileLock, 0)
 	for rows.Next() {
-		var row expiredLock
-		if err := rows.Scan(&row.id, &row.repoID, &row.ownerID, &row.lockGroup, &row.path, &row.expiresAt); err != nil {
-			rows.Close()
-			return 0, fmt.Errorf("scan expiring lock: %w", err)
-		}
-		parsed, err := time.Parse(time.RFC3339Nano, row.expiresAt)
+		lock, err := scanFileLock(rows)
 		if err != nil {
 			rows.Close()
-			return 0, fmt.Errorf("parse lock expiry: %w", err)
+			return nil, fmt.Errorf("scan expiring lock: %w", err)
+		}
+		if lock.ExpiresAt == nil {
+			continue
+		}
+		parsed, err := time.Parse(time.RFC3339Nano, *lock.ExpiresAt)
+		if err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("parse lock expiry: %w", err)
 		}
 		if !parsed.After(now) {
-			expired = append(expired, row)
+			expired = append(expired, lock)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return 0, fmt.Errorf("iterate expiring locks: %w", err)
+		return nil, fmt.Errorf("iterate expiring locks: %w", err)
 	}
 	rows.Close()
-	for _, row := range expired {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM file_locks WHERE id = ?`, row.id); err != nil {
-			return 0, fmt.Errorf("delete expired lock: %w", err)
+	for _, lock := range expired {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM file_locks WHERE id = ?`, lock.ID); err != nil {
+			return nil, fmt.Errorf("delete expired lock: %w", err)
 		}
 		if err := audit.Record(ctx, tx, audit.Event{
 			Action:    "repo.lock_expired",
 			ScopeType: audit.ScopeRepo,
-			ScopeID:   audit.Ptr(row.repoID),
+			ScopeID:   audit.Ptr(lock.RepoID),
 			Origin:    audit.OriginAPI,
 			Metadata: map[string]any{
-				"path":        row.path,
-				"ownerId":     row.ownerID,
-				"lockGroupId": row.lockGroup,
-				"expiresAt":   row.expiresAt,
+				"path":        lock.Path,
+				"ownerId":     lock.OwnerID,
+				"lockGroupId": lock.LockGroupID,
+				"expiresAt":   lock.ExpiresAt,
 			},
 			CreatedAt: now,
 		}); err != nil {
-			return 0, err
+			return nil, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit expired locks: %w", err)
+		return nil, fmt.Errorf("commit expired locks: %w", err)
 	}
-	return len(expired), nil
+	return expired, nil
 }
 
 func loadLockGroupTx(ctx context.Context, tx *sql.Tx, repoID int64, lockGroupID string) ([]model.FileLock, error) {

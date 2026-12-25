@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"parametron/internal/pdm/audit"
@@ -478,12 +480,16 @@ func (s *Service) commitRepoMetadataChanges(
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
+	changedKeys := make([]string, 0)
+	changedValues := map[string]any{}
 	for _, key := range keys {
 		if jsonRawEqual(before[key], working[key]) {
 			continue
 		}
+		changedKeys = append(changedKeys, key)
 		raw, ok := working[key]
 		if !ok || len(raw) == 0 || string(raw) == "null" {
+			changedValues[key] = nil
 			if err := s.store.DeleteRepoMetadataValue(ctx, store.DeleteRepoMetadataValueParams{
 				RepoID: repo.ID, FieldKey: key, UpdatedBy: actorID,
 				Origin: normalizeMetaOrigin(meta), IPAddress: meta.IPAddress, Now: now,
@@ -491,6 +497,12 @@ func (s *Service) commitRepoMetadataChanges(
 				return model.NewError("storage_failed", "delete repository metadata failed")
 			}
 			continue
+		}
+		var decoded any
+		if err := json.Unmarshal(raw, &decoded); err == nil {
+			changedValues[key] = decoded
+		} else {
+			changedValues[key] = string(raw)
 		}
 		if err := s.store.SetRepoMetadataValue(ctx, store.SetRepoMetadataValueParams{
 			RepoID: repo.ID, FieldKey: key, ValueJSON: string(raw), UpdatedBy: actorID,
@@ -503,6 +515,14 @@ func (s *Service) commitRepoMetadataChanges(
 		if err := s.store.RecordAuditEvent(ctx, event); err != nil {
 			return model.NewError("storage_failed", "record workflow audit failed")
 		}
+	}
+	if len(changedKeys) > 0 {
+		s.enqueueNotificationBestEffort(ctx, NotificationEvent{
+			ProjectID: repo.ProjectID, RepoID: repo.ID, ActorID: actorID,
+			EventType: "repo.metadata_changed", TargetType: "repository", TargetID: strconv.FormatInt(repo.ID, 10),
+			Summary: fmt.Sprintf("repository metadata changed: %s", strings.Join(changedKeys, ", ")),
+			Diff:    map[string]any{"fields": changedValues},
+		}, now)
 	}
 	return nil
 }
@@ -859,8 +879,12 @@ func (s *Service) processSubIssuesCompleted(ctx context.Context, wctx workItemCo
 		if err != nil {
 			return err
 		}
-		if _, _, err := s.processIssuePRWorkflowEvent(ctx, wctx, parent, "issue.sub_issues_completed", actor, meta, now); err != nil {
+		updatedParent, outcome, err := s.processIssuePRWorkflowEvent(ctx, wctx, parent, "issue.sub_issues_completed", actor, meta, now)
+		if err != nil {
 			return err
+		}
+		if len(outcome.ChangedFields) > 0 {
+			s.enqueueWorkflowIssueFieldNotification(ctx, wctx, updatedParent, "issue.field_changed", "sub-issues-completed", outcome.ChangedFields, actor, now)
 		}
 	}
 	return nil

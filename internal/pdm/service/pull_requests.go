@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -115,6 +116,16 @@ func (s *Service) CreatePullRequest(ctx context.Context, actor model.User, repoI
 	if err != nil {
 		return model.WorkItem{}, err
 	}
+	s.enqueueNotificationBestEffort(ctx, NotificationEvent{
+		ProjectID: wctx.repo.ProjectID, RepoID: wctx.repo.ID, ActorID: actor.ID,
+		EventType: "pr.opened", TargetType: "work_item", TargetID: strconv.Itoa(updated.Number),
+		WorkItemNumber: updated.Number,
+		Summary:        fmt.Sprintf("opened PR #%d: %s", updated.Number, updated.Title),
+		Diff: map[string]any{
+			"title": updated.Title, "source_branch": updated.SourceBranch,
+			"target_branch": updated.TargetBranch, "head_sha": updated.HeadSHA, "state": "open",
+		},
+	}, now)
 	return updated, nil
 }
 
@@ -237,6 +248,17 @@ func (s *Service) AddPullRequestReview(ctx context.Context, actor model.User, re
 	}
 	if _, _, err := s.processIssuePRWorkflowEvent(ctx, wctx, hydratedPR, "pr.review_submitted", actor, meta, now); err != nil {
 		return model.WorkItemReview{}, err
+	}
+	if status == "approved" {
+		s.enqueueNotificationBestEffort(ctx, NotificationEvent{
+			ProjectID: repo.ProjectID, RepoID: repo.ID, ActorID: actor.ID,
+			EventType: "pr.approved", TargetType: "work_item", TargetID: strconv.Itoa(pr.Number),
+			WorkItemNumber: pr.Number,
+			Summary:        fmt.Sprintf("approved PR #%d", pr.Number),
+			Diff: map[string]any{
+				"review_status": "approved", "commit_sha": commitSHA, "reviewer_id": actor.ID,
+			},
+		}, now)
 	}
 	return review, nil
 }
@@ -675,5 +697,15 @@ func (s *Service) ReleasePullRequest(
 			return model.WorkItem{}, err
 		}
 	}
+	s.enqueueNotificationBestEffort(ctx, NotificationEvent{
+		ProjectID: repo.ProjectID, RepoID: repo.ID, ActorID: actor.ID,
+		EventType: "pr.merged", TargetType: "work_item", TargetID: strconv.Itoa(released.Number),
+		WorkItemNumber: released.Number,
+		Summary:        fmt.Sprintf("merged PR #%d into %s", released.Number, targetBranch),
+		Diff: map[string]any{
+			"state": "released", "merge_commit_sha": mergeCommit, "merge_type": mergeType,
+			"source_branch": sourceBranch, "target_branch": targetBranch,
+		},
+	}, now)
 	return released, nil
 }

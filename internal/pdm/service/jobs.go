@@ -411,6 +411,27 @@ func (s *Service) CompleteRunnerJob(
 		return model.Job{}, err
 	}
 	s.processJobCIWorkflow(ctx, job, meta)
+	repo, repoErr := s.store.GetRepositoryByID(ctx, job.RepoID)
+	if repoErr == nil {
+		eventType := ""
+		switch status {
+		case model.JobPassed:
+			eventType = "ci.passed"
+		case model.JobFailed, model.JobCanceled:
+			eventType = "ci.failed"
+		}
+		if eventType != "" {
+			now := time.Now().UTC()
+			s.enqueueNotificationBestEffort(ctx, NotificationEvent{
+				ProjectID: repo.ProjectID, RepoID: repo.ID,
+				EventType: eventType, TargetType: "job", TargetID: strconv.FormatInt(job.ID, 10),
+				Summary: fmt.Sprintf("CI %s for job #%d", status, job.ID),
+				Diff: map[string]any{
+					"status": string(status), "job_id": job.ID, "commit_sha": job.CommitSHA,
+				},
+			}, now)
+		}
+	}
 	return s.getJob(ctx, job.ID)
 }
 

@@ -177,6 +177,39 @@ the oldest eligible queued job (scope, engine version, adapter capability, and
 license-slot checks) and returns a short-lived job-scoped token used for
 artifact upload targets and completion.
 
+### In-App Notifications, Outbox, and Live Stream
+
+Compiled `notifications/rules.yaml` routes fine-grained events to users/teams
+through a durable outbox with debounce/coalescing, diff-only payloads, and
+visibility/RBAC filtering at dispatch.
+
+```bash
+# List own notifications (newest first; filters read state, event_type, project_id)
+curl -sS -H "$AUTH" \
+  "http://127.0.0.1:8080/api/v1/notifications?read=false&limit=50"
+
+# Mark notifications read
+curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"ids":[1,2]}' http://127.0.0.1:8080/api/v1/notifications/read
+curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' -d '{"all":true}' \
+  http://127.0.0.1:8080/api/v1/notifications/read
+
+# Live stream (Server-Sent Events: `event: notification` frames with JSON data)
+curl -sS -N -H "$AUTH" http://127.0.0.1:8080/api/v1/notifications/stream
+```
+
+The server dispatches due outbox rows every 5 s. Repeated events by the same
+actor/target/rule/event within the rule debounce window (default 45 s, rule
+`debounce_seconds` override) coalesce into one summary with `coalesced_count`;
+per-row failures retry up to 3 times then transition to `failed` with
+`notification.failed` audit; successful dispatch records
+`notification.dispatched`. Summary payloads are diff-only (lengths, counts,
+changed field maps, paths) and never contain full issue bodies. Recipients are
+re-checked at dispatch and list time: hidden `in-revision` repositories and
+unauthorized users/outsiders receive no notifications. `GET` default order is
+newest-first (`id DESC`) with `limit`/`offset` pagination; SSE handshake emits
+`: connected` and streams only notifications dispatched after subscription.
+
 ### Repository Metadata and Workflow Engine
 
 Repository metadata is validated against compiled `metadata/repo.yaml` and

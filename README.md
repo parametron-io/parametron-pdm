@@ -32,8 +32,10 @@ locks with cached reference graphs and compiled lock-policy leases/heartbeat/
 transfer/force-unlock, a WorkItem core for repository-scoped Issues with typed
 fields/relations/comments/linked paths, pull request lifecycle with reviews,
 hybrid release merge and config-repo gating, deterministic workflow
-engine/automation for repo lifecycle and Issue/PR events, and append-only audit
-events. The canonical design and ownership documents live in `parametron-docs`:
+engine/automation for repo lifecycle and Issue/PR events, a native in-app
+notification engine with outbox debounce/coalescing and SSE stream, and
+append-only audit events. The canonical design and ownership documents live in
+`parametron-docs`:
 
 - [PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md)
 - [System Overview](https://github.com/parametron-io/parametron-docs/blob/main/docs/architecture/system-overview.md)
