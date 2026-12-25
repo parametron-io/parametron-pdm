@@ -1,0 +1,116 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"time"
+
+	"parametron/internal/pdm/model"
+	"parametron/internal/pdm/objstore"
+)
+
+// UploadTarget describes a presigned object upload target.
+type UploadTarget struct {
+	SHA256         string `json:"sha256"`
+	SizeBytes      int64  `json:"size_bytes"`
+	UploadURL      string `json:"upload_url"`
+	ExpiresAt      string `json:"expires_at"`
+	AlreadyPresent bool   `json:"already_present"`
+}
+
+// CreateUploadTarget validates repository existence and object digest/size and
+// returns a presigned PUT URL for uploading content into object storage.
+func (s *Service) CreateUploadTarget(ctx context.Context, repoID int64, digest string, sizeBytes int64) (UploadTarget, error) {
+	if _, err := s.store.GetRepositoryByID(ctx, repoID); err != nil {
+		return UploadTarget{}, err
+	}
+	if err := model.ValidateSHA256(digest); err != nil {
+		return UploadTarget{}, err
+	}
+	if sizeBytes < 0 {
+		return UploadTarget{}, model.NewError("invalid_request", "size_bytes must not be negative")
+	}
+
+	now := time.Now().UTC()
+	alreadyPresent := false
+	info, err := s.objects.Stat(ctx, digest)
+	switch {
+	case err == nil:
+		if info.SizeBytes != sizeBytes {
+			return UploadTarget{}, model.NewErrorWithDetails("object_conflict", "existing object size does not match requested size", map[string]any{
+				"sha256":            digest,
+				"existingSizeBytes": info.SizeBytes,
+			})
+		}
+		alreadyPresent = true
+	case errors.Is(err, objstore.ErrObjectNotFound):
+	default:
+		return UploadTarget{}, model.NewError("storage_failed", "object storage stat failed")
+	}
+
+	expires, signature := s.presigner.Sign("PUT", digest, now)
+	return UploadTarget{
+		SHA256:         digest,
+		SizeBytes:      sizeBytes,
+		UploadURL:      fmt.Sprintf("/api/v1/objects/%s?expires=%d&signature=%s", digest, expires, signature),
+		ExpiresAt:      time.Unix(expires, 0).UTC().Format(time.RFC3339),
+		AlreadyPresent: alreadyPresent,
+	}, nil
+}
+
+// PutObject verifies a presigned PUT URL and streams content into object
+// storage, rejecting digest mismatches without creating an object.
+func (s *Service) PutObject(ctx context.Context, digest, expiresRaw, signature string, body io.Reader) (objstore.Info, error) {
+	if err := s.verifyPresign("PUT", digest, expiresRaw, signature); err != nil {
+		return objstore.Info{}, err
+	}
+	info, err := s.objects.Put(ctx, digest, body)
+	if err != nil {
+		switch {
+		case errors.Is(err, objstore.ErrDigestMismatch):
+			return objstore.Info{}, model.NewError("digest_mismatch", "uploaded content does not match sha256")
+		case errors.Is(err, objstore.ErrInvalidDigest):
+			return objstore.Info{}, model.NewError("invalid_sha256", "sha256 must be 64 lowercase hexadecimal characters")
+		default:
+			return objstore.Info{}, model.NewError("storage_failed", "object upload failed")
+		}
+	}
+	return info, nil
+}
+
+// OpenObject verifies a presigned GET URL and returns the object reader and
+// metadata for streaming.
+func (s *Service) OpenObject(ctx context.Context, digest, expiresRaw, signature string) (io.ReadCloser, objstore.Info, error) {
+	if err := s.verifyPresign("GET", digest, expiresRaw, signature); err != nil {
+		return nil, objstore.Info{}, err
+	}
+	info, err := s.objects.Stat(ctx, digest)
+	if err != nil {
+		if errors.Is(err, objstore.ErrObjectNotFound) {
+			return nil, objstore.Info{}, model.NewError("object_not_found", "object not found")
+		}
+		return nil, objstore.Info{}, model.NewError("storage_failed", "object storage read failed")
+	}
+	reader, err := s.objects.Open(ctx, digest)
+	if err != nil {
+		if errors.Is(err, objstore.ErrObjectNotFound) {
+			return nil, objstore.Info{}, model.NewError("object_not_found", "object not found")
+		}
+		return nil, objstore.Info{}, model.NewError("storage_failed", "object storage read failed")
+	}
+	return reader, info, nil
+}
+
+func (s *Service) verifyPresign(method, digest, expiresRaw, signature string) error {
+	if err := s.presigner.Verify(method, digest, expiresRaw, signature, time.Now().UTC()); err != nil {
+		return model.NewError("invalid_presigned_url", "presigned URL is invalid or expired")
+	}
+	return nil
+}
+
+func (s *Service) presignedGetURL(digest string, now time.Time) string {
+	expires, signature := s.presigner.Sign("GET", digest, now)
+	return fmt.Sprintf("/api/v1/objects/%s?expires=%d&signature=%s", digest, expires, signature)
+}

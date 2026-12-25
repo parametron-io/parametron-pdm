@@ -88,3 +88,43 @@ func TestValidateName(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateRepoPath(t *testing.T) {
+	valid := []string{"a.txt", "docs/a.txt", "a/b/c with space.md", "dir/a-b_c.dsl"}
+	for _, path := range valid {
+		if err := ValidateRepoPath(path); err != nil {
+			t.Fatalf("ValidateRepoPath(%q): unexpected error %v", path, err)
+		}
+	}
+	invalid := []string{
+		"", "/abs.txt", "dir/", "a//b", "..", "../escape.txt", "a/../b",
+		"a\\b.txt", "a\nb", "a\x00b", strings.Repeat("a", maxRepoPathLength+1),
+	}
+	for _, path := range invalid {
+		err := ValidateRepoPath(path)
+		if Code(err) != "invalid_path" {
+			t.Fatalf("ValidateRepoPath(%q) code = %q (err=%v), want invalid_path", path, Code(err), err)
+		}
+	}
+}
+
+func TestValidateSHA256AndChangeAction(t *testing.T) {
+	if err := ValidateSHA256(strings.Repeat("a", 64)); err != nil {
+		t.Fatalf("valid sha256 rejected: %v", err)
+	}
+	for _, value := range []string{"", strings.Repeat("A", 64), strings.Repeat("a", 63), strings.Repeat("g", 64)} {
+		if Code(ValidateSHA256(value)) != "invalid_sha256" {
+			t.Fatalf("ValidateSHA256(%q) did not return invalid_sha256", value)
+		}
+	}
+	for _, action := range []ChangeAction{ActionAdd, ActionModify, ActionDelete} {
+		if err := ValidateChangeAction(action); err != nil {
+			t.Fatalf("ValidateChangeAction(%q): %v", action, err)
+		}
+	}
+	for _, action := range []ChangeAction{"", "remove", "update", "ADD"} {
+		if Code(ValidateChangeAction(action)) != "invalid_change" {
+			t.Fatalf("ValidateChangeAction(%q) did not return invalid_change", action)
+		}
+	}
+}

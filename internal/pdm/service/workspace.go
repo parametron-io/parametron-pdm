@@ -1,0 +1,685 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"parametron/internal/pdm/audit"
+	"parametron/internal/pdm/gitstore"
+	"parametron/internal/pdm/model"
+	"parametron/internal/pdm/objstore"
+	"parametron/internal/pdm/store"
+)
+
+type branchLocker struct {
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
+}
+
+func newBranchLocker() *branchLocker {
+	return &branchLocker{locks: make(map[string]*sync.Mutex)}
+}
+
+func (l *branchLocker) lock(key string) func() {
+	l.mu.Lock()
+	mutex, ok := l.locks[key]
+	if !ok {
+		mutex = &sync.Mutex{}
+		l.locks[key] = mutex
+	}
+	l.mu.Unlock()
+	mutex.Lock()
+	return mutex.Unlock
+}
+
+// CheckoutInput is the API input for checkout.
+type CheckoutInput struct {
+	Scope string   `json:"scope"`
+	Paths []string `json:"paths"`
+}
+
+// CheckoutFile describes one repository file in the checkout response.
+type CheckoutFile struct {
+	Path          string `json:"path"`
+	SHA256        string `json:"sha256"`
+	SizeBytes     int64  `json:"size_bytes"`
+	BaseCommitSHA string `json:"base_commit_sha"`
+	Locked        bool   `json:"locked"`
+	Writable      bool   `json:"writable"`
+	LockID        *int64 `json:"lock_id,omitempty"`
+	LockGroupID   string `json:"lock_group_id,omitempty"`
+	DownloadURL   string `json:"download_url"`
+}
+
+// CheckoutResult is the checkout response.
+type CheckoutResult struct {
+	RepoID        int64          `json:"repo_id"`
+	ProjectID     int64          `json:"project_id"`
+	Branch        string         `json:"branch"`
+	BaseCommitSHA string         `json:"base_commit_sha"`
+	LockScope     string         `json:"lock_scope"`
+	LockGroupID   string         `json:"lock_group_id"`
+	Files         []CheckoutFile `json:"files"`
+}
+
+// CheckinInput is the API input for check-in.
+type CheckinInput struct {
+	BaseCommitSHA  string                `json:"base_commit_sha"`
+	IdempotencyKey string                `json:"idempotency_key"`
+	RequestHash    string                `json:"request_hash"`
+	Changes        []model.CheckinChange `json:"changes"`
+}
+
+// CheckinResult is the check-in response shared by fresh and idempotent runs.
+type CheckinResult struct {
+	RepoID         int64    `json:"repo_id"`
+	Branch         string   `json:"branch"`
+	BaseCommitSHA  string   `json:"base_commit_sha"`
+	CommitSHA      string   `json:"commit_sha"`
+	RequestHash    string   `json:"request_hash"`
+	IdempotencyKey string   `json:"idempotency_key"`
+	ChangedPaths   []string `json:"changed_paths"`
+}
+
+// LockReleaseResult is the lock-release response.
+type LockReleaseResult struct {
+	RepoID        int64    `json:"repo_id"`
+	LockGroupID   string   `json:"lock_group_id"`
+	ReleasedPaths []string `json:"released_paths"`
+}
+
+var idempotencyKeyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+var baseCommitPattern = regexp.MustCompile(`^[0-9a-f]{40}(?:[0-9a-f]{24})?$`)
+
+// Checkout validates the file-scope lock request, acquires repository-global
+// locks atomically, and returns the repository tree with per-path lock and
+// writable state plus presigned download URLs.
+func (s *Service) Checkout(
+	ctx context.Context,
+	actor model.User,
+	repoID int64,
+	input CheckoutInput,
+	meta RequestMeta,
+) (CheckoutResult, error) {
+	repo, err := s.store.GetRepositoryByID(ctx, repoID)
+	if err != nil {
+		return CheckoutResult{}, err
+	}
+
+	scope := strings.TrimSpace(input.Scope)
+	if scope == "" {
+		scope = "file"
+	}
+	if scope != "file" {
+		return CheckoutResult{}, model.ErrUnsupportedLockScope
+	}
+
+	if len(input.Paths) == 0 {
+		return CheckoutResult{}, model.NewError("invalid_path", "paths must not be empty")
+	}
+	paths := append([]string(nil), input.Paths...)
+	sort.Strings(paths)
+	for i, path := range paths {
+		if err := model.ValidateRepoPath(path); err != nil {
+			return CheckoutResult{}, err
+		}
+		if i > 0 && paths[i-1] == path {
+			return CheckoutResult{}, model.NewError("invalid_path", "duplicate lock path")
+		}
+	}
+
+	repoDir := gitstore.BarePath(s.gitRoot, repo.ID)
+	headSHA, headExists, err := gitstore.Head(ctx, repoDir, repo.DefaultBranch)
+	if err != nil {
+		return CheckoutResult{}, model.NewError("storage_failed", "read repository head failed")
+	}
+	baseCommitSHA := ""
+	if headExists {
+		baseCommitSHA = headSHA
+	}
+	treeFiles, err := gitstore.ListTreeFiles(ctx, repoDir, baseCommitSHA)
+	if err != nil {
+		return CheckoutResult{}, model.NewError("storage_failed", "read repository tree failed")
+	}
+
+	now := time.Now().UTC()
+	for _, file := range treeFiles {
+		if _, err := s.objects.Stat(ctx, file.SHA256); err != nil {
+			if errors.Is(err, objstore.ErrObjectNotFound) {
+				return CheckoutResult{}, model.NewErrorWithDetails("storage_failed", "referenced object is missing from object storage", map[string]any{
+					"path":   file.Path,
+					"sha256": file.SHA256,
+				})
+			}
+			return CheckoutResult{}, model.NewError("storage_failed", "object storage stat failed")
+		}
+	}
+
+	lockGroupID, err := newLockGroupID()
+	if err != nil {
+		return CheckoutResult{}, model.NewError("storage_failed", "generate lock group id failed")
+	}
+	if _, err := s.store.AcquireFileLocks(ctx, store.AcquireFileLocksParams{
+		RepoID:      repo.ID,
+		OwnerID:     actor.ID,
+		LockGroupID: lockGroupID,
+		Paths:       paths,
+		Origin:      meta.Origin,
+		IPAddress:   meta.IPAddress,
+		Now:         now,
+	}); err != nil {
+		return CheckoutResult{}, err
+	}
+
+	activeLocks, err := s.store.ActiveLocksForRepoOwner(ctx, repo.ID, actor.ID, now)
+	if err != nil {
+		return CheckoutResult{}, model.NewError("storage_failed", "load active locks failed")
+	}
+	locksByPath := make(map[string]model.FileLock, len(activeLocks))
+	for _, lock := range activeLocks {
+		locksByPath[lock.Path] = lock
+	}
+
+	files := make([]CheckoutFile, 0, len(treeFiles))
+	for _, file := range treeFiles {
+		entry := CheckoutFile{
+			Path:          file.Path,
+			SHA256:        file.SHA256,
+			SizeBytes:     file.SizeBytes,
+			BaseCommitSHA: baseCommitSHA,
+			DownloadURL:   s.presignedGetURL(file.SHA256, now),
+		}
+		if lock, ok := locksByPath[file.Path]; ok {
+			lockID := lock.ID
+			entry.Locked = true
+			entry.Writable = true
+			entry.LockID = &lockID
+			entry.LockGroupID = lock.LockGroupID
+		}
+		files = append(files, entry)
+	}
+
+	return CheckoutResult{
+		RepoID:        repo.ID,
+		ProjectID:     repo.ProjectID,
+		Branch:        repo.DefaultBranch,
+		BaseCommitSHA: baseCommitSHA,
+		LockScope:     scope,
+		LockGroupID:   lockGroupID,
+		Files:         files,
+	}, nil
+}
+
+// Checkin validates the request, serializes commits per (repo, branch),
+// executes Prepare -> Git commit -> Finalize, and returns the deterministic
+// commit identity. Reusing an idempotency key with the same request returns the
+// committed result.
+func (s *Service) Checkin(
+	ctx context.Context,
+	actor model.User,
+	repoID int64,
+	input CheckinInput,
+	meta RequestMeta,
+) (CheckinResult, error) {
+	repo, err := s.store.GetRepositoryByID(ctx, repoID)
+	if err != nil {
+		return CheckinResult{}, err
+	}
+	changes, err := validateCheckinChanges(input.Changes)
+	if err != nil {
+		return CheckinResult{}, err
+	}
+	if err := validateIdempotencyKey(input.IdempotencyKey); err != nil {
+		return CheckinResult{}, err
+	}
+	if err := validateBaseCommit(input.BaseCommitSHA); err != nil {
+		return CheckinResult{}, err
+	}
+	requestHash := requestHashFor(repo.ID, input.BaseCommitSHA, changes)
+	if input.RequestHash != "" && input.RequestHash != requestHash {
+		return CheckinResult{}, model.NewError("request_hash_mismatch", "request_hash does not match the check-in request")
+	}
+
+	branch := repo.DefaultBranch
+	repoDir := gitstore.BarePath(s.gitRoot, repo.ID)
+	unlock := s.locks.lock(fmt.Sprintf("%d/%s", repo.ID, branch))
+	defer unlock()
+
+	now := time.Now().UTC()
+	if existing, err := s.store.GetCheckinIntent(ctx, input.IdempotencyKey); err == nil {
+		if existing.RepoID != repo.ID || existing.RequestHash != requestHash {
+			return CheckinResult{}, model.NewError("request_hash_mismatch", "idempotency key was already used with a different request")
+		}
+		switch existing.Status {
+		case "committed":
+			return checkinResultFromIntent(repo, existing), nil
+		case "prepared":
+			commit, findErr := gitstore.FindCommitByIntent(ctx, repoDir, branch, input.IdempotencyKey)
+			if findErr != nil {
+				return CheckinResult{}, model.NewError("storage_failed", "resolve prepared check-in intent failed")
+			}
+			if commit == "" {
+				return CheckinResult{}, model.NewError("intent_prepared", "check-in intent is prepared but not finalized")
+			}
+			var existingChanges []model.CheckinChange
+			if err := json.Unmarshal([]byte(existing.ChangesJSON), &existingChanges); err != nil {
+				return CheckinResult{}, model.NewError("storage_failed", "decode prepared check-in changes failed")
+			}
+			actorID := actor.ID
+			if existing.ActorID != nil && *existing.ActorID > 0 {
+				actorID = *existing.ActorID
+			}
+			origin := meta.Origin
+			if existing.Origin != "" {
+				origin = audit.Origin(existing.Origin)
+			}
+			ipAddress := meta.IPAddress
+			if existing.IPAddress != "" {
+				ipAddress = existing.IPAddress
+			}
+			if err := s.finalizeFromCommit(ctx, repo, existing, commit, existingChanges, actorID, origin, ipAddress, now); err != nil {
+				return CheckinResult{}, err
+			}
+			existing.Status = "committed"
+			existing.CommitSHA = commit
+			return checkinResultFromIntent(repo, existing), nil
+		default:
+			return CheckinResult{}, model.NewError("idempotency_conflict", "check-in intent previously failed; use a new idempotency key")
+		}
+	} else if model.Code(err) != "not_found" {
+		return CheckinResult{}, err
+	}
+
+	headSHA, headExists, err := gitstore.Head(ctx, repoDir, branch)
+	if err != nil {
+		return CheckinResult{}, model.NewError("storage_failed", "read repository head failed")
+	}
+	parent := ""
+	if headExists {
+		switch {
+		case input.BaseCommitSHA == headSHA:
+			parent = headSHA
+		case input.BaseCommitSHA == "":
+			return CheckinResult{}, staleBaseError(headSHA, nil)
+		default:
+			exists, _ := gitstore.CommitExists(ctx, repoDir, input.BaseCommitSHA)
+			if !exists {
+				return CheckinResult{}, staleBaseError(headSHA, nil)
+			}
+			ancestor, err := gitstore.IsAncestor(ctx, repoDir, input.BaseCommitSHA, headSHA)
+			if err != nil {
+				return CheckinResult{}, model.NewError("storage_failed", "compare repository history failed")
+			}
+			if !ancestor {
+				return CheckinResult{}, staleBaseError(headSHA, nil)
+			}
+			changedBetween, err := gitstore.ChangedPaths(ctx, repoDir, input.BaseCommitSHA, headSHA)
+			if err != nil {
+				return CheckinResult{}, model.NewError("storage_failed", "compare repository paths failed")
+			}
+			overlap := overlappingPaths(changes, changedBetween)
+			if len(overlap) > 0 {
+				return CheckinResult{}, staleBaseError(headSHA, overlap)
+			}
+			parent = headSHA
+		}
+	} else {
+		if input.BaseCommitSHA != "" {
+			return CheckinResult{}, staleBaseError("", nil)
+		}
+		parent = ""
+	}
+
+	treePaths, err := gitstore.ListTreePaths(ctx, repoDir, parent)
+	if err != nil {
+		return CheckinResult{}, model.NewError("storage_failed", "read repository tree paths failed")
+	}
+	treePathSet := make(map[string]struct{}, len(treePaths))
+	for _, path := range treePaths {
+		treePathSet[path] = struct{}{}
+	}
+	for _, change := range changes {
+		_, exists := treePathSet[change.Path]
+		switch model.ChangeAction(change.Action) {
+		case model.ActionAdd:
+			if exists {
+				return CheckinResult{}, model.NewErrorWithDetails("path_exists", "path already exists in repository", map[string]any{"path": change.Path})
+			}
+		case model.ActionModify, model.ActionDelete:
+			if !exists {
+				return CheckinResult{}, model.NewErrorWithDetails("path_not_found", "path does not exist in repository", map[string]any{"path": change.Path})
+			}
+		}
+	}
+
+	objects := make([]store.CheckinObject, 0)
+	objectSizes := make(map[string]int64)
+	for _, change := range changes {
+		if change.Action == string(model.ActionDelete) {
+			continue
+		}
+		info, err := s.objects.Stat(ctx, change.SHA256)
+		if err != nil {
+			if errors.Is(err, objstore.ErrObjectNotFound) {
+				return CheckinResult{}, model.NewErrorWithDetails("missing_object", "referenced object is not in object storage", map[string]any{
+					"path":   change.Path,
+					"sha256": change.SHA256,
+				})
+			}
+			return CheckinResult{}, model.NewError("storage_failed", "object storage stat failed")
+		}
+		if _, seen := objectSizes[change.SHA256]; !seen {
+			objectSizes[change.SHA256] = info.SizeBytes
+			objects = append(objects, store.CheckinObject{SHA256: change.SHA256, SizeBytes: info.SizeBytes})
+		}
+	}
+
+	changesJSON, err := canonicalChangesJSON(changes)
+	if err != nil {
+		return CheckinResult{}, model.NewError("storage_failed", "encode check-in changes failed")
+	}
+	if err := s.store.CreateCheckinIntent(ctx, store.CreateCheckinIntentParams{
+		IdempotencyKey: input.IdempotencyKey,
+		RepoID:         repo.ID,
+		RequestHash:    requestHash,
+		BaseCommitSHA:  input.BaseCommitSHA,
+		ChangesJSON:    changesJSON,
+		Changes:        changes,
+		ActorID:        actor.ID,
+		Origin:         meta.Origin,
+		IPAddress:      meta.IPAddress,
+		Now:            now,
+	}); err != nil {
+		return CheckinResult{}, err
+	}
+
+	commitChanges := make([]gitstore.CommitChange, 0, len(changes))
+	for _, change := range changes {
+		commitChange := gitstore.CommitChange{
+			Path:   change.Path,
+			Action: change.Action,
+			SHA256: change.SHA256,
+		}
+		if change.Action != string(model.ActionDelete) {
+			content, err := s.objects.Read(ctx, change.SHA256)
+			if err != nil {
+				_ = s.store.FailCheckinIntent(ctx, input.IdempotencyKey, now)
+				if errors.Is(err, objstore.ErrObjectNotFound) {
+					return CheckinResult{}, model.NewErrorWithDetails("missing_object", "referenced object is not in object storage", map[string]any{
+						"path":   change.Path,
+						"sha256": change.SHA256,
+					})
+				}
+				return CheckinResult{}, model.NewError("storage_failed", "read object content failed")
+			}
+			commitChange.Content = content
+		}
+		commitChanges = append(commitChanges, commitChange)
+	}
+
+	commitSHA, _, err := gitstore.BuildCommit(ctx, gitstore.BuildCommitParams{
+		RepoDir:        repoDir,
+		Parent:         parent,
+		IdempotencyKey: input.IdempotencyKey,
+		AuthorDate:     now,
+		Changes:        commitChanges,
+	})
+	if err != nil {
+		_ = s.store.FailCheckinIntent(ctx, input.IdempotencyKey, now)
+		return CheckinResult{}, model.NewError("storage_failed", "construct git commit failed")
+	}
+	if err := gitstore.UpdateRefCAS(ctx, repoDir, branch, commitSHA, parent); err != nil {
+		_ = s.store.FailCheckinIntent(ctx, input.IdempotencyKey, now)
+		return CheckinResult{}, staleBaseError(headSHA, nil)
+	}
+	if err := s.store.FinalizeCheckin(ctx, store.FinalizeCheckinParams{
+		IdempotencyKey: input.IdempotencyKey,
+		RepoID:         repo.ID,
+		CommitSHA:      commitSHA,
+		Branch:         branch,
+		Changes:        changes,
+		Objects:        objects,
+		ActorID:        actor.ID,
+		Origin:         meta.Origin,
+		IPAddress:      meta.IPAddress,
+		Now:            now,
+	}); err != nil {
+		return CheckinResult{}, model.NewError("storage_failed", "finalize check-in failed")
+	}
+
+	return checkinResult(repo, input.BaseCommitSHA, commitSHA, requestHash, input.IdempotencyKey, changes), nil
+}
+
+// ReleaseLockGroup releases all locks acquired in one checkout lock group.
+func (s *Service) ReleaseLockGroup(
+	ctx context.Context,
+	actor model.User,
+	repoID int64,
+	lockGroupID string,
+	meta RequestMeta,
+) (LockReleaseResult, error) {
+	if strings.TrimSpace(lockGroupID) == "" {
+		return LockReleaseResult{}, model.NewError("invalid_request", "lock group id is required")
+	}
+	repo, err := s.store.GetRepositoryByID(ctx, repoID)
+	if err != nil {
+		return LockReleaseResult{}, err
+	}
+	locks, err := s.store.ReleaseLockGroup(ctx, store.ReleaseLockGroupParams{
+		RepoID:      repo.ID,
+		OwnerID:     actor.ID,
+		LockGroupID: lockGroupID,
+		Origin:      meta.Origin,
+		IPAddress:   meta.IPAddress,
+		Now:         time.Now().UTC(),
+	})
+	if err != nil {
+		return LockReleaseResult{}, err
+	}
+	paths := make([]string, 0, len(locks))
+	for _, lock := range locks {
+		paths = append(paths, lock.Path)
+	}
+	sort.Strings(paths)
+	return LockReleaseResult{
+		RepoID:        repo.ID,
+		LockGroupID:   lockGroupID,
+		ReleasedPaths: paths,
+	}, nil
+}
+
+func validateCheckinChanges(changes []model.CheckinChange) ([]model.CheckinChange, error) {
+	if len(changes) == 0 {
+		return nil, model.NewError("invalid_change", "at least one change is required")
+	}
+	normalized := make([]model.CheckinChange, 0, len(changes))
+	seen := make(map[string]struct{}, len(changes))
+	for _, change := range changes {
+		if err := model.ValidateRepoPath(change.Path); err != nil {
+			return nil, err
+		}
+		if _, ok := seen[change.Path]; ok {
+			return nil, model.NewError("invalid_change", "duplicate change path")
+		}
+		seen[change.Path] = struct{}{}
+		action := model.ChangeAction(change.Action)
+		if err := model.ValidateChangeAction(action); err != nil {
+			return nil, err
+		}
+		switch action {
+		case model.ActionAdd, model.ActionModify:
+			if err := model.ValidateSHA256(change.SHA256); err != nil {
+				return nil, err
+			}
+		case model.ActionDelete:
+			if change.SHA256 != "" {
+				return nil, model.NewError("invalid_change", "delete change must not carry sha256")
+			}
+		}
+		normalized = append(normalized, model.CheckinChange{
+			Path:   change.Path,
+			Action: change.Action,
+			SHA256: change.SHA256,
+		})
+	}
+	sort.Slice(normalized, func(i, j int) bool { return normalized[i].Path < normalized[j].Path })
+	return normalized, nil
+}
+
+func validateIdempotencyKey(key string) error {
+	if !idempotencyKeyPattern.MatchString(key) {
+		return model.NewError("invalid_idempotency_key", "idempotency_key must match ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+	}
+	return nil
+}
+
+func validateBaseCommit(base string) error {
+	if base == "" || baseCommitPattern.MatchString(base) {
+		return nil
+	}
+	return model.NewError("invalid_base_commit", "base_commit_sha must be empty or a full commit object id")
+}
+
+func canonicalChangesJSON(changes []model.CheckinChange) (string, error) {
+	encoded, err := json.Marshal(changes)
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
+}
+
+func requestHashFor(repoID int64, baseCommitSHA string, changes []model.CheckinChange) string {
+	payload := struct {
+		RepoID        int64                 `json:"repo_id"`
+		BaseCommitSHA string                `json:"base_commit_sha"`
+		Changes       []model.CheckinChange `json:"changes"`
+	}{
+		RepoID:        repoID,
+		BaseCommitSHA: baseCommitSHA,
+		Changes:       changes,
+	}
+	encoded, _ := json.Marshal(payload)
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
+}
+
+func overlappingPaths(changes []model.CheckinChange, changedBetween []string) []string {
+	changedSet := make(map[string]struct{}, len(changedBetween))
+	for _, path := range changedBetween {
+		changedSet[path] = struct{}{}
+	}
+	overlap := make([]string, 0)
+	for _, change := range changes {
+		if _, ok := changedSet[change.Path]; ok {
+			overlap = append(overlap, change.Path)
+		}
+	}
+	sort.Strings(overlap)
+	return overlap
+}
+
+func staleBaseError(currentHead string, conflictingPaths []string) error {
+	details := map[string]any{"current_head": currentHead}
+	if len(conflictingPaths) > 0 {
+		details["conflicting_paths"] = conflictingPaths
+	}
+	return model.NewErrorWithDetails("stale_base", "working copy base is stale; fetch latest state before check-in", details)
+}
+
+func checkinResult(repo model.Repository, baseCommitSHA, commitSHA, requestHash, idempotencyKey string, changes []model.CheckinChange) CheckinResult {
+	paths := make([]string, 0, len(changes))
+	for _, change := range changes {
+		paths = append(paths, change.Path)
+	}
+	sort.Strings(paths)
+	return CheckinResult{
+		RepoID:         repo.ID,
+		Branch:         repo.DefaultBranch,
+		BaseCommitSHA:  baseCommitSHA,
+		CommitSHA:      commitSHA,
+		RequestHash:    requestHash,
+		IdempotencyKey: idempotencyKey,
+		ChangedPaths:   paths,
+	}
+}
+
+func checkinResultFromIntent(repo model.Repository, intent model.CheckinIntent) CheckinResult {
+	var changes []model.CheckinChange
+	_ = json.Unmarshal([]byte(intent.ChangesJSON), &changes)
+	paths := make([]string, 0, len(changes))
+	for _, change := range changes {
+		paths = append(paths, change.Path)
+	}
+	sort.Strings(paths)
+	return CheckinResult{
+		RepoID:         repo.ID,
+		Branch:         repo.DefaultBranch,
+		BaseCommitSHA:  intent.BaseCommitSHA,
+		CommitSHA:      intent.CommitSHA,
+		RequestHash:    intent.RequestHash,
+		IdempotencyKey: intent.IdempotencyKey,
+		ChangedPaths:   paths,
+	}
+}
+
+func (s *Service) finalizeFromCommit(
+	ctx context.Context,
+	repo model.Repository,
+	intent model.CheckinIntent,
+	commitSHA string,
+	changes []model.CheckinChange,
+	actorID int64,
+	origin audit.Origin,
+	ipAddress string,
+	now time.Time,
+) error {
+	repoDir := gitstore.BarePath(s.gitRoot, repo.ID)
+	entries, err := gitstore.ListTreeFiles(ctx, repoDir, commitSHA)
+	if err != nil {
+		return model.NewError("storage_failed", "read commit tree failed")
+	}
+	byPath := make(map[string]gitstore.TreeFile, len(entries))
+	for _, entry := range entries {
+		byPath[entry.Path] = entry
+	}
+	objects := make([]store.CheckinObject, 0)
+	seen := make(map[string]struct{})
+	for _, change := range changes {
+		if change.Action == string(model.ActionDelete) {
+			continue
+		}
+		entry, ok := byPath[change.Path]
+		if !ok || entry.SHA256 != change.SHA256 {
+			return model.NewError("storage_failed", "commit tree does not match check-in intent")
+		}
+		if _, ok := seen[change.SHA256]; ok {
+			continue
+		}
+		seen[change.SHA256] = struct{}{}
+		objects = append(objects, store.CheckinObject{SHA256: change.SHA256, SizeBytes: entry.SizeBytes})
+	}
+	if origin == "" {
+		origin = audit.OriginAPI
+	}
+	return s.store.FinalizeCheckin(ctx, store.FinalizeCheckinParams{
+		IdempotencyKey: intent.IdempotencyKey,
+		RepoID:         repo.ID,
+		CommitSHA:      commitSHA,
+		Branch:         repo.DefaultBranch,
+		Changes:        changes,
+		Objects:        objects,
+		ActorID:        actorID,
+		Origin:         origin,
+		IPAddress:      ipAddress,
+		Now:            now,
+	})
+}

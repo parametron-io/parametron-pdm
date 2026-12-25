@@ -4,25 +4,46 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
 	"os"
 	"strings"
 
 	"parametron/internal/pdm/audit"
 	"parametron/internal/pdm/gitstore"
 	"parametron/internal/pdm/model"
+	"parametron/internal/pdm/objstore"
 	"parametron/internal/pdm/store"
 )
 
-// Service coordinates domain validation, persistence, and bare Git repository
-// initialization.
+// Service coordinates domain validation, persistence, object storage, and bare
+// Git repository operations.
 type Service struct {
-	store   *store.Store
-	gitRoot string
+	store     *store.Store
+	gitRoot   string
+	objects   objstore.Store
+	presigner *objstore.Presigner
+	locks     *branchLocker
 }
 
-// New builds a Service over the store and git root directory.
-func New(st *store.Store, gitRoot string) *Service {
-	return &Service{store: st, gitRoot: gitRoot}
+// New builds a Service over the store, git root, object storage, and presigner.
+func New(st *store.Store, gitRoot string, objects objstore.Store, presigner *objstore.Presigner) *Service {
+	return &Service{
+		store:     st,
+		gitRoot:   gitRoot,
+		objects:   objects,
+		presigner: presigner,
+		locks:     newBranchLocker(),
+	}
+}
+
+func newLockGroupID() (string, error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate lock group id: %w", err)
+	}
+	return hex.EncodeToString(buf), nil
 }
 
 // RequestMeta carries request-origin context recorded in audit events.

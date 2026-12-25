@@ -11,17 +11,21 @@ import (
 
 	"parametron/internal/pdm/audit"
 	"parametron/internal/pdm/model"
+	"parametron/internal/pdm/objstore"
 	"parametron/internal/pdm/service"
 	"parametron/internal/pdm/storage"
 	"parametron/internal/pdm/store"
 )
 
 type fixture struct {
-	service *service.Service
-	store   *store.Store
-	db      *storage.DB
-	user    model.User
-	gitRoot string
+	service   *service.Service
+	store     *store.Store
+	db        *storage.DB
+	user      model.User
+	gitRoot   string
+	objRoot   string
+	objects   *objstore.Local
+	presigner *objstore.Presigner
 }
 
 func newFixture(t *testing.T) fixture {
@@ -41,7 +45,19 @@ func newFixture(t *testing.T) fixture {
 		t.Fatalf("EnsureBootstrapUser: %v", err)
 	}
 	gitRoot := filepath.Join(dataDir, "git")
-	return fixture{service: service.New(st, gitRoot), store: st, db: db, user: user, gitRoot: gitRoot}
+	objRoot := filepath.Join(dataDir, "objects")
+	objects := objstore.NewLocal(objRoot)
+	presigner := objstore.NewPresigner([]byte("0123456789abcdef0123456789abcdef"), objstore.DefaultPresignTTL)
+	return fixture{
+		service:   service.New(st, gitRoot, objects, presigner),
+		store:     st,
+		db:        db,
+		user:      user,
+		gitRoot:   gitRoot,
+		objRoot:   objRoot,
+		objects:   objects,
+		presigner: presigner,
+	}
 }
 
 func apiMeta() service.RequestMeta {
@@ -199,7 +215,7 @@ func TestCreateRepositoryRollsBackWhenBareGitInitFails(t *testing.T) {
 	if err := os.WriteFile(blockedRoot, []byte("blocked"), 0o644); err != nil {
 		t.Fatalf("write blocking file: %v", err)
 	}
-	fx.service = service.New(fx.store, blockedRoot)
+	fx.service = service.New(fx.store, blockedRoot, fx.objects, fx.presigner)
 
 	_, err := fx.service.CreateRepository(ctx, fx.user, "customer-a", service.CreateRepositoryInput{Slug: "part-x"}, apiMeta())
 	if model.Code(err) != "storage_failed" {

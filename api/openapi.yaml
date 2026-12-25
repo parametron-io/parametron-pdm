@@ -182,6 +182,229 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+  /api/v1/repos/{repo}/checkout:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+    post:
+      operationId: checkout
+      summary: Acquire file-scope repository-global locks and return the repository tree
+      description: |
+        Atomically acquires file-scope global locks for all requested paths or
+        none (all-or-nothing), then returns the repository tree at the current
+        branch head with per-path SHA-256, base commit, lock/writable state,
+        lock identifiers, and presigned download URLs.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CheckoutRequest"
+      responses:
+        "200":
+          description: Checkout result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckoutResult"
+        "400":
+          description: Invalid request (`invalid_request`, `invalid_path`, `unsupported_lock_scope`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Path locked (`lock_conflict` with lock holder details)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/checkin:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+    post:
+      operationId: checkin
+      summary: Check in changes through write-ahead intent, Git commit, and finalize
+      description: |
+        Validates the change list, lock ownership, object availability, and base
+        commit (re-deriving on disjoint stale bases; otherwise `409 stale_base`),
+        then executes Prepare -> Git commit -> Finalize. Reusing an idempotency
+        key with the same request returns the committed result.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CheckinRequest"
+      responses:
+        "200":
+          description: Check-in result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckinResult"
+        "400":
+          description: Invalid request (`invalid_change`, `invalid_path`, `invalid_sha256`, `invalid_idempotency_key`, `invalid_base_commit`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Conflict (`stale_base`, `lock_not_held`, `lock_conflict`, `idempotency_conflict`, `request_hash_mismatch`, `path_exists`, `path_not_found`, `missing_object`, `intent_prepared`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/objects:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+    post:
+      operationId: createObjectUploadTarget
+      summary: Create a presigned PUT target for content-addressed object upload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ObjectUploadTargetRequest"
+      responses:
+        "200":
+          description: Presigned upload target
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ObjectUploadTarget"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Existing object size mismatch (`object_conflict`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/locks/{group}:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - name: group
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      operationId: releaseLockGroup
+      summary: Release all locks in a lock group owned by the actor
+      responses:
+        "200":
+          description: Lock group released
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LockReleaseResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Lock group is owned by another actor (`forbidden`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/objects/{sha256}:
+    parameters:
+      - name: sha256
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+    put:
+      operationId: putObject
+      security: []
+      summary: Upload content through a presigned PUT URL
+      parameters:
+        - name: expires
+          in: query
+          required: true
+          schema:
+            type: integer
+        - name: signature
+          in: query
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: Object stored
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ObjectInfo"
+        "400":
+          description: Digest mismatch (`digest_mismatch`) or invalid digest (`invalid_sha256`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Invalid or expired presigned URL (`invalid_presigned_url`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    get:
+      operationId: getObject
+      security: []
+      summary: Download content through a presigned GET URL
+      parameters:
+        - name: expires
+          in: query
+          required: true
+          schema:
+            type: integer
+        - name: signature
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Object bytes
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "403":
+          description: Invalid or expired presigned URL (`invalid_presigned_url`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Object not found (`object_not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 components:
   securitySchemes:
     bearerAuth:
@@ -204,6 +427,14 @@ components:
         type: string
         pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$"
         maxLength: 64
+    repoId:
+      name: repo
+      in: path
+      required: true
+      description: Repository database id
+      schema:
+        type: integer
+        minimum: 1
   responses:
     BadRequest:
       description: Invalid request (`invalid_request`, `invalid_slug`, `invalid_name`, `invalid_visibility`)
@@ -304,6 +535,161 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Repository"
+    CheckoutRequest:
+      type: object
+      required: [paths]
+      additionalProperties: false
+      properties:
+        scope:
+          type: string
+          enum: [file]
+          default: file
+        paths:
+          type: array
+          minItems: 1
+          items:
+            type: string
+    CheckoutFile:
+      type: object
+      required: [path, sha256, size_bytes, base_commit_sha, locked, writable, download_url]
+      properties:
+        path:
+          type: string
+        sha256:
+          type: string
+        size_bytes:
+          type: integer
+        base_commit_sha:
+          type: string
+          description: Current branch head commit SHA, or empty string on an unborn branch
+        locked:
+          type: boolean
+        writable:
+          type: boolean
+        lock_id:
+          type: integer
+        lock_group_id:
+          type: string
+        download_url:
+          type: string
+    CheckoutResult:
+      type: object
+      required: [repo_id, project_id, branch, base_commit_sha, lock_scope, lock_group_id, files]
+      properties:
+        repo_id:
+          type: integer
+        project_id:
+          type: integer
+        branch:
+          type: string
+        base_commit_sha:
+          type: string
+        lock_scope:
+          type: string
+          const: file
+        lock_group_id:
+          type: string
+        files:
+          type: array
+          items:
+            $ref: "#/components/schemas/CheckoutFile"
+    CheckinChange:
+      type: object
+      required: [path, action]
+      additionalProperties: false
+      properties:
+        path:
+          type: string
+        action:
+          type: string
+          enum: [add, modify, delete]
+        sha256:
+          type: string
+          description: Required for add/modify; must be absent for delete
+    CheckinRequest:
+      type: object
+      required: [idempotency_key, changes]
+      additionalProperties: false
+      properties:
+        base_commit_sha:
+          type: string
+        idempotency_key:
+          type: string
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+        request_hash:
+          type: string
+          description: Optional client-computed request hash; must match the canonical server hash
+        changes:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/CheckinChange"
+    CheckinResult:
+      type: object
+      required: [repo_id, branch, base_commit_sha, commit_sha, request_hash, idempotency_key, changed_paths]
+      properties:
+        repo_id:
+          type: integer
+        branch:
+          type: string
+        base_commit_sha:
+          type: string
+        commit_sha:
+          type: string
+        request_hash:
+          type: string
+        idempotency_key:
+          type: string
+        changed_paths:
+          type: array
+          items:
+            type: string
+    LockReleaseResult:
+      type: object
+      required: [repo_id, lock_group_id, released_paths]
+      properties:
+        repo_id:
+          type: integer
+        lock_group_id:
+          type: string
+        released_paths:
+          type: array
+          items:
+            type: string
+    ObjectUploadTargetRequest:
+      type: object
+      required: [sha256, size_bytes]
+      additionalProperties: false
+      properties:
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        size_bytes:
+          type: integer
+          minimum: 0
+    ObjectUploadTarget:
+      type: object
+      required: [sha256, size_bytes, upload_url, expires_at, already_present]
+      properties:
+        sha256:
+          type: string
+        size_bytes:
+          type: integer
+        upload_url:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        already_present:
+          type: boolean
+    ObjectInfo:
+      type: object
+      required: [sha256, size_bytes]
+      properties:
+        sha256:
+          type: string
+        size_bytes:
+          type: integer
     ErrorResponse:
       type: object
       required: [error]
@@ -316,3 +702,6 @@ components:
               type: string
             message:
               type: string
+            details:
+              type: object
+              additionalProperties: true

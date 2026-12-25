@@ -79,8 +79,57 @@ The default data directory layout is:
 <data-dir>/
   pdm.db            SQLite database (metadata, locks, intents, audits)
   git/              bare Git repositories (<repo-id>.git)
-  objects/          content-addressed object storage (added by the storage task)
+  objects/          content-addressed object storage (<aa>/<sha256>)
+  presign.key       local HMAC key for presigned object URLs (0600, generated)
 ```
+
+## Workspace Flow (Checkout / Check-in)
+
+Object content is uploaded first through a presigned PUT URL, then locked and
+checked in through the workspace API. All `/api/v1/...` calls require the
+bearer token; presigned `/api/v1/objects/{sha256}` URLs are used without it.
+
+```bash
+REPO=1
+AUTH="Authorization: Bearer dev-token"
+SHA=$(printf 'hello\n' | sha256sum | cut -d' ' -f1)
+SIZE=6
+
+# 1. Request a presigned upload URL and PUT the bytes
+UPLOAD_URL=$(curl -sS -H "$AUTH" -H 'Content-Type: application/json' \
+  -d "{\"sha256\":\"$SHA\",\"size_bytes\":$SIZE}" \
+  http://127.0.0.1:8080/api/v1/repos/$REPO/objects | python3 -c 'import sys,json; print(json.load(sys.stdin)["upload_url"])')
+printf 'hello\n' | curl -sS -X PUT --data-binary @- "http://127.0.0.1:8080$UPLOAD_URL"
+
+# 2. Checkout: atomically lock file paths and receive tree/download links
+curl -sS -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"scope":"file","paths":["docs/a.txt"]}' \
+  http://127.0.0.1:8080/api/v1/repos/$REPO/checkout
+
+# 3. Check-in using base_commit_sha from checkout (empty on an unborn branch)
+curl -sS -H "$AUTH" -H 'Content-Type: application/json' \
+  -d "{\"base_commit_sha\":\"\",\"idempotency_key\":\"first-checkin\",
+       \"changes\":[{\"path\":\"docs/a.txt\",\"action\":\"add\",\"sha256\":\"$SHA\"}]}" \
+  http://127.0.0.1:8080/api/v1/repos/$REPO/checkin
+
+# 4. Release the lock group when the lock is no longer needed
+curl -sS -X DELETE -H "$AUTH" \
+  http://127.0.0.1:8080/api/v1/repos/$REPO/locks/$LOCK_GROUP_ID
+```
+
+Check-in behavior:
+
+- Locks are repository-global (no branch column) and acquired all-or-nothing.
+- Every changed path must be locked by the calling actor; check-in does not
+  release locks, so call `DELETE .../locks/{group}` explicitly when done.
+- `request_hash` is computed deterministically by the server; reusing an
+  idempotency key with the same request returns the same commit.
+- Stale `base_commit_sha` with disjoint changed paths is re-derived on the
+  current head; overlapping changes return `409 stale_base`.
+- Text content is stored raw in Git blobs; binary content is stored as an
+  LFS-style pointer in Git while the bytes remain in object storage.
+- A background recovery pass expires locks, finalizes or fails stale prepared
+  intents, and deletes unreferenced objects older than the grace period.
 
 ## Database Migrations
 

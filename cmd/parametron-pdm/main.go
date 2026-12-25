@@ -14,9 +14,16 @@ import (
 
 	"parametron/internal/pdm/config"
 	"parametron/internal/pdm/httpapi"
+	"parametron/internal/pdm/objstore"
 	"parametron/internal/pdm/service"
 	"parametron/internal/pdm/storage"
 	"parametron/internal/pdm/store"
+)
+
+const (
+	recoveryInterval  = time.Minute
+	staleIntentAge    = 5 * time.Minute
+	orphanObjectGrace = 24 * time.Hour
 )
 
 func main() {
@@ -54,7 +61,18 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("ensure bootstrap user: %w", err)
 	}
-	pdmService := service.New(pdmStore, filepath.Join(cfg.DataDir, "git"))
+	presignKey, err := objstore.LoadOrCreateKey(filepath.Join(cfg.DataDir, "presign.key"))
+	if err != nil {
+		return fmt.Errorf("load presign key: %w", err)
+	}
+	objects := objstore.NewLocal(filepath.Join(cfg.DataDir, "objects"))
+	pdmService := service.New(
+		pdmStore,
+		filepath.Join(cfg.DataDir, "git"),
+		objects,
+		objstore.NewPresigner(presignKey, objstore.DefaultPresignTTL),
+	)
+	go runRecoveryLoop(ctx, pdmService)
 
 	server := &http.Server{
 		Addr: cfg.Addr,
@@ -81,4 +99,33 @@ func run(args []string) error {
 		return err
 	}
 	return nil
+}
+
+func runRecoveryLoop(ctx context.Context, svc *service.Service) {
+	ticker := time.NewTicker(recoveryInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			result, err := svc.RunRecovery(ctx, service.RecoveryOptions{
+				Now:              now.UTC(),
+				IntentStaleAfter: staleIntentAge,
+				OrphanGrace:      orphanObjectGrace,
+			})
+			if err != nil {
+				slog.Warn("recovery pass failed", "error", err)
+				continue
+			}
+			if result.ExpiredLocks > 0 || result.IntentsCommitted > 0 || result.IntentsFailed > 0 || result.OrphanObjectsDeleted > 0 {
+				slog.Info("recovery pass",
+					"expiredLocks", result.ExpiredLocks,
+					"intentsCommitted", result.IntentsCommitted,
+					"intentsFailed", result.IntentsFailed,
+					"orphanObjectsDeleted", result.OrphanObjectsDeleted,
+				)
+			}
+		}
+	}
 }

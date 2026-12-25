@@ -1,0 +1,129 @@
+package objstore
+
+import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// DefaultPresignTTL is the default lifetime of local presigned URLs.
+const DefaultPresignTTL = 15 * time.Minute
+
+var (
+	ErrPresignInvalid = errors.New("invalid presigned URL signature")
+	ErrPresignExpired = errors.New("presigned URL expired")
+)
+
+// Presigner creates and verifies HMAC-signed local presigned URLs. This is the
+// local-mode realization of ServeDirectURL; an S3/MinIO adapter can replace it
+// later behind the same contract.
+type Presigner struct {
+	key []byte
+	ttl time.Duration
+}
+
+// NewPresigner builds a presigner with the given HMAC key and URL lifetime.
+func NewPresigner(key []byte, ttl time.Duration) *Presigner {
+	if ttl <= 0 {
+		ttl = DefaultPresignTTL
+	}
+	copied := make([]byte, len(key))
+	copy(copied, key)
+	return &Presigner{key: copied, ttl: ttl}
+}
+
+// Sign returns the expiry unix timestamp and signature for method and digest.
+func (p *Presigner) Sign(method, digest string, at time.Time) (int64, string) {
+	expires := at.UTC().Add(p.ttl).Unix()
+	return expires, p.Signature(method, digest, expires)
+}
+
+// Signature computes the HMAC signature bound to method, digest, and expiry.
+func (p *Presigner) Signature(method, digest string, expires int64) string {
+	mac := hmac.New(sha256.New, p.key)
+	mac.Write([]byte(method))
+	mac.Write([]byte("\n"))
+	mac.Write([]byte(digest))
+	mac.Write([]byte("\n"))
+	mac.Write([]byte(strconv.FormatInt(expires, 10)))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// Verify validates a presigned URL signature and expiry.
+func (p *Presigner) Verify(method, digest, expiresRaw, signature string, at time.Time) error {
+	if !digestPattern.MatchString(digest) {
+		return ErrPresignInvalid
+	}
+	expires, err := strconv.ParseInt(expiresRaw, 10, 64)
+	if err != nil {
+		return ErrPresignInvalid
+	}
+	expected := p.Signature(method, digest, expires)
+	if subtle.ConstantTimeCompare([]byte(expected), []byte(signature)) != 1 {
+		return ErrPresignInvalid
+	}
+	if at.UTC().Unix() > expires {
+		return ErrPresignExpired
+	}
+	return nil
+}
+
+// LoadOrCreateKey loads a 32-byte hexadecimal signing key from path or creates
+// a new random key with restrictive permissions.
+func LoadOrCreateKey(path string) ([]byte, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("presign key path must not be empty")
+	}
+	if key, err := readKey(path); err == nil {
+		return key, nil
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, fmt.Errorf("create presign key directory: %w", err)
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, fmt.Errorf("generate presign key: %w", err)
+	}
+	encoded := hex.EncodeToString(key) + "\n"
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if os.IsExist(err) {
+			return readKey(path)
+		}
+		return nil, fmt.Errorf("create presign key: %w", err)
+	}
+	if _, err := file.WriteString(encoded); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return nil, fmt.Errorf("write presign key: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return nil, fmt.Errorf("close presign key: %w", err)
+	}
+	return key, nil
+}
+
+func readKey(path string) ([]byte, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	key, err := hex.DecodeString(trimmed)
+	if err != nil || len(key) != 32 {
+		return nil, fmt.Errorf("invalid presign key %q: expected 32-byte hex key", path)
+	}
+	return key, nil
+}

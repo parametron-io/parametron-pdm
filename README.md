@@ -20,7 +20,9 @@ CAD-native operations.
 Initial implementation bootstrap. Implemented so far: `/healthz`, fixed
 bootstrap identity with bearer-token authentication, project and repository
 persistence with visibility ceiling enforcement, bare Git repository
-initialization, and append-only audit events. The canonical design and
+initialization, content-addressed object storage with presigned URLs, global
+file locks, checkout/check-in with write-ahead intents and branch ref CAS,
+recovery/orphan-GC hooks, and append-only audit events. The canonical design and
 ownership documents live in `parametron-docs`:
 
 - [PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md)
@@ -38,8 +40,9 @@ Implementation decisions for this repository are recorded in
 | `internal/pdm/config/` | Server configuration parsing |
 | `internal/pdm/model/` | Domain types, visibility ceiling, slug validation, and stable error codes |
 | `internal/pdm/audit/` | Append-only audit event writer |
-| `internal/pdm/gitstore/` | Bare Git repository initialization on local disk |
-| `internal/pdm/store/` | SQLite persistence and transactional domain writes |
+| `internal/pdm/gitstore/` | Bare Git repository initialization and plumbing commit construction |
+| `internal/pdm/objstore/` | Immutable content-addressed object storage and presigned URLs |
+| `internal/pdm/store/` | SQLite persistence, locks, intents, and audit co-writes |
 | `internal/pdm/service/` | Project and repository flows with bare Git coordination |
 | `internal/pdm/storage/` | SQLite storage, embedded migrations, and core schema |
 | `internal/pdm/httpapi/` | Product-facing HTTP API handlers |

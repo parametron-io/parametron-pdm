@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -57,6 +58,12 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("POST /api/v1/projects/{project}/repos", h.authenticate(http.HandlerFunc(h.createRepository)))
 	mux.Handle("GET /api/v1/projects/{project}/repos", h.authenticate(http.HandlerFunc(h.listRepositories)))
 	mux.Handle("GET /api/v1/projects/{project}/repos/{repo}", h.authenticate(http.HandlerFunc(h.getRepository)))
+	mux.Handle("POST /api/v1/repos/{repo}/checkout", h.authenticate(http.HandlerFunc(h.checkout)))
+	mux.Handle("POST /api/v1/repos/{repo}/checkin", h.authenticate(http.HandlerFunc(h.checkin)))
+	mux.Handle("POST /api/v1/repos/{repo}/objects", h.authenticate(http.HandlerFunc(h.createUploadTarget)))
+	mux.Handle("DELETE /api/v1/repos/{repo}/locks/{group}", h.authenticate(http.HandlerFunc(h.releaseLockGroup)))
+	mux.HandleFunc("PUT /api/v1/objects/{sha256}", h.putObject)
+	mux.HandleFunc("GET /api/v1/objects/{sha256}", h.getObject)
 	return mux
 }
 
@@ -114,8 +121,9 @@ type errorEnvelope struct {
 }
 
 type apiError struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code    string         `json:"code"`
+	Message string         `json:"message"`
+	Details map[string]any `json:"details,omitempty"`
 }
 
 func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
@@ -198,6 +206,121 @@ func (h *Handler) getRepository(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, repository)
 }
 
+func (h *Handler) checkout(w http.ResponseWriter, r *http.Request) {
+	repoID, ok := repositoryIDFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	var req service.CheckoutInput
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	result, err := h.service.Checkout(r.Context(), h.bootstrapUser, repoID, req, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (h *Handler) checkin(w http.ResponseWriter, r *http.Request) {
+	repoID, ok := repositoryIDFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	var req service.CheckinInput
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	result, err := h.service.Checkin(r.Context(), h.bootstrapUser, repoID, req, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+type createUploadTargetRequest struct {
+	SHA256    string `json:"sha256"`
+	SizeBytes int64  `json:"size_bytes"`
+}
+
+func (h *Handler) createUploadTarget(w http.ResponseWriter, r *http.Request) {
+	repoID, ok := repositoryIDFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	var req createUploadTargetRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	target, err := h.service.CreateUploadTarget(r.Context(), repoID, req.SHA256, req.SizeBytes)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, target)
+}
+
+func (h *Handler) releaseLockGroup(w http.ResponseWriter, r *http.Request) {
+	repoID, ok := repositoryIDFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	result, err := h.service.ReleaseLockGroup(r.Context(), h.bootstrapUser, repoID, r.PathValue("group"), requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (h *Handler) putObject(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	info, err := h.service.PutObject(
+		r.Context(), r.PathValue("sha256"), query.Get("expires"), query.Get("signature"), r.Body,
+	)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sha256":     info.SHA256,
+		"size_bytes": info.SizeBytes,
+	})
+}
+
+func (h *Handler) getObject(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	reader, info, err := h.service.OpenObject(
+		r.Context(), r.PathValue("sha256"), query.Get("expires"), query.Get("signature"),
+	)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	defer reader.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.FormatInt(info.SizeBytes, 10))
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, reader)
+}
+
+func repositoryIDFromRequest(r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("repo"), 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+	return id, true
+}
+
 func bearerToken(header string) (string, bool) {
 	parts := strings.SplitN(strings.TrimSpace(header), " ", 2)
 	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
@@ -237,7 +360,11 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 func writeServiceError(w http.ResponseWriter, err error) {
 	var domainErr *model.Error
 	if errors.As(err, &domainErr) {
-		writeError(w, statusForCode(domainErr.Code), domainErr.Code, domainErr.Message)
+		writeJSON(w, statusForCode(domainErr.Code), errorEnvelope{Error: apiError{
+			Code:    domainErr.Code,
+			Message: domainErr.Message,
+			Details: domainErr.Details,
+		}})
 		return
 	}
 	writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
@@ -245,11 +372,17 @@ func writeServiceError(w http.ResponseWriter, err error) {
 
 func statusForCode(code string) int {
 	switch code {
-	case "invalid_slug", "invalid_name", "invalid_visibility", "invalid_request", "visibility_exceeds_project":
+	case "invalid_slug", "invalid_name", "invalid_visibility", "invalid_request", "visibility_exceeds_project",
+		"unsupported_lock_scope", "invalid_path", "invalid_sha256", "invalid_change",
+		"invalid_idempotency_key", "invalid_base_commit", "digest_mismatch":
 		return http.StatusBadRequest
-	case "not_found":
+	case "forbidden", "invalid_presigned_url":
+		return http.StatusForbidden
+	case "not_found", "object_not_found":
 		return http.StatusNotFound
-	case "project_exists", "repository_exists":
+	case "project_exists", "repository_exists", "stale_base", "lock_conflict", "lock_not_held",
+		"idempotency_conflict", "request_hash_mismatch", "path_exists", "path_not_found",
+		"missing_object", "intent_prepared", "object_conflict":
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError
