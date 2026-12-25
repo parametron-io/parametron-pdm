@@ -78,6 +78,10 @@ var (
 	ErrInvalidResolution        = NewError("invalid_resolution", "resolution must be source or target")
 	ErrApprovalRequired         = NewError("approval_required", "config repository pull request requires an approved review")
 	ErrConfigRepoPRRequired     = NewError("config_repo_pr_required", "config repository default branch changes require a pull request")
+	ErrRecordPackageInvalid     = NewError("record_package_invalid", "record package is invalid")
+	ErrRecordPackageConflict    = NewError("record_package_conflict", "record package conflicts with an existing package")
+	ErrRecordPackageNotFound    = NewError("record_package_not_found", "record package not found")
+	ErrRecordNotFound           = NewError("record_not_found", "normalized record not found")
 )
 
 // ConfigRepoSlug is the reserved repository slug for a project's .parametron
@@ -372,6 +376,7 @@ type Job struct {
 	StartedAt             *string         `json:"started_at,omitempty"`
 	FinishedAt            *string         `json:"finished_at,omitempty"`
 	Artifacts             []Artifact      `json:"artifacts,omitempty"`
+	RecordPackageID       *int64          `json:"record_package_id,omitempty"`
 }
 
 // Artifact is one job-scoped stored artifact row.
@@ -386,6 +391,109 @@ type Artifact struct {
 	SHA256      string `json:"sha256"`
 	StorageKey  string `json:"storage_key"`
 	CreatedAt   string `json:"created_at"`
+}
+
+// RecordPackageFileRef describes one uploaded package file object.
+type RecordPackageFileRef struct {
+	ContractPath string `json:"contract_path"`
+	SHA256       string `json:"sha256"`
+	SizeBytes    int64  `json:"size_bytes"`
+}
+
+// RecordPackageUpload is the record package upload portion of job completion.
+type RecordPackageUpload struct {
+	Manifest RecordPackageFileRef   `json:"manifest"`
+	Files    []RecordPackageFileRef `json:"files"`
+}
+
+// RecordPackage is one accepted Engine record package with managed PDM context.
+type RecordPackage struct {
+	ID                int64                       `json:"id"`
+	ProjectID         int64                       `json:"project_id"`
+	RepoID            int64                       `json:"repo_id"`
+	CommitSHA         string                      `json:"commit_sha"`
+	JobID             int64                       `json:"job_id"`
+	RunnerID          *int64                      `json:"runner_id,omitempty"`
+	SchemaVersion     string                      `json:"schema_version"`
+	LayoutVersion     string                      `json:"layout_version"`
+	PackageKey        string                      `json:"package_key"`
+	ManifestSHA256    string                      `json:"manifest_sha256"`
+	Manifest          json.RawMessage             `json:"manifest,omitempty"`
+	Ownership         json.RawMessage             `json:"ownership,omitempty"`
+	RecordCount       int                         `json:"record_count"`
+	RawEvidenceCount  int                         `json:"raw_evidence_count"`
+	ArtifactFileCount int                         `json:"artifact_file_count"`
+	CreatedAt         string                      `json:"created_at"`
+	Records           []NormalizedRecord          `json:"records,omitempty"`
+	RawEvidence       []RecordPackageRawEvidence  `json:"raw_evidence,omitempty"`
+	ArtifactFiles     []RecordPackageArtifactFile `json:"artifact_files,omitempty"`
+}
+
+// NormalizedRecord is one accepted Engine-normalized record durably indexed by PDM.
+type NormalizedRecord struct {
+	ID                  int64                `json:"id"`
+	PackageID           int64                `json:"package_id"`
+	ProjectID           int64                `json:"project_id"`
+	RepoID              int64                `json:"repo_id"`
+	CommitSHA           string               `json:"commit_sha"`
+	JobID               int64                `json:"job_id"`
+	Sequence            int                  `json:"sequence"`
+	Family              string               `json:"family"`
+	OutcomeKey          string               `json:"outcome_key,omitempty"`
+	RecordKey           string               `json:"record_key"`
+	IdentityID          string               `json:"identity_id"`
+	IdentityAlgorithm   string               `json:"identity_algorithm"`
+	ContractPath        string               `json:"contract_path"`
+	Payload             json.RawMessage      `json:"payload,omitempty"`
+	PayloadSHA256       string               `json:"payload_sha256"`
+	Provenance          json.RawMessage      `json:"provenance,omitempty"`
+	SourceRevisionID    string               `json:"source_revision_id,omitempty"`
+	PlanID              string               `json:"plan_id,omitempty"`
+	PlanHash            string               `json:"plan_hash,omitempty"`
+	InputKinds          []string             `json:"input_kinds,omitempty"`
+	InputIdentities     []string             `json:"input_identities,omitempty"`
+	VerificationOutcome string               `json:"verification_outcome,omitempty"`
+	FailureClass        string               `json:"failure_class,omitempty"`
+	CreatedAt           string               `json:"created_at"`
+	ArtifactLinks       []RecordArtifactLink `json:"artifact_links,omitempty"`
+}
+
+// RecordArtifactLink links an artifact record to a PDM artifact payload row.
+type RecordArtifactLink struct {
+	RecordID    int64  `json:"record_id"`
+	ArtifactID  int64  `json:"artifact_id"`
+	Name        string `json:"name"`
+	ContentType string `json:"content_type"`
+	SizeBytes   int64  `json:"size_bytes"`
+	SHA256      string `json:"sha256"`
+	DownloadURL string `json:"download_url,omitempty"`
+}
+
+// RecordPackageRawEvidence is one preserved opaque raw evidence file reference.
+type RecordPackageRawEvidence struct {
+	ID           int64  `json:"id"`
+	PackageID    int64  `json:"package_id"`
+	ProjectID    int64  `json:"project_id"`
+	RepoID       int64  `json:"repo_id"`
+	CommitSHA    string `json:"commit_sha"`
+	JobID        int64  `json:"job_id"`
+	ContractPath string `json:"contract_path"`
+	OutcomeKey   string `json:"outcome_key,omitempty"`
+	SHA256       string `json:"sha256"`
+	SizeBytes    int64  `json:"size_bytes"`
+	DownloadURL  string `json:"download_url,omitempty"`
+	CreatedAt    string `json:"created_at"`
+}
+
+// RecordPackageArtifactFile is one packaged artifact payload file reference.
+type RecordPackageArtifactFile struct {
+	ID           int64  `json:"id"`
+	PackageID    int64  `json:"package_id"`
+	ContractPath string `json:"contract_path"`
+	SHA256       string `json:"sha256"`
+	SizeBytes    int64  `json:"size_bytes"`
+	DownloadURL  string `json:"download_url,omitempty"`
+	CreatedAt    string `json:"created_at"`
 }
 
 // Notification is one in-app notification delivered to a recipient user.

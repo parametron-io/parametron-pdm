@@ -41,6 +41,7 @@ are maintained in `parametron-docs`:
 | Workflow engine for repository lifecycle and Issue/PR automation | [ADR 0014](../decisions/0014-workflow-engine.md) |
 | Native in-app notification engine with outbox, debounce, and SSE | [ADR 0015](../decisions/0015-notification-engine.md) |
 | Engine record-package ingestion boundary (canonical policy pointer) | [ADR 0016](../decisions/0016-record-package-ingestion-boundary.md) |
+| Durable Engine record-package ingestion and query APIs | [ADR 0017](../decisions/0017-record-package-ingestion-and-query.md) |
 
 ## OpenAPI
 

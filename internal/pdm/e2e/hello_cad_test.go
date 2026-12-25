@@ -696,6 +696,46 @@ func TestHelloCADEndToEnd(t *testing.T) {
 				t.Fatalf("record package missing family %q: %+v", family, families)
 			}
 		}
+		if job.RecordPackageID == nil {
+			t.Fatalf("job %d has no ingested record package id", job.ID)
+		}
+		var packageID int64
+		if err := h.db.QueryRowContext(ctx, `SELECT id FROM record_packages WHERE job_id = ?`, job.ID).Scan(&packageID); err != nil || packageID != *job.RecordPackageID {
+			t.Fatalf("job %d record_packages id=%d err=%v, want %d", job.ID, packageID, err, *job.RecordPackageID)
+		}
+		var recordCount, rawCount, artifactFileCount int
+		if err := h.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM normalized_records WHERE package_id = ?`, packageID).Scan(&recordCount); err != nil || recordCount < len(packageManifest.Records) {
+			t.Fatalf("normalized record count = %d err=%v, manifest records = %d", recordCount, err, len(packageManifest.Records))
+		}
+		if err := h.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM record_package_raw_evidence WHERE package_id = ?`, packageID).Scan(&rawCount); err != nil || rawCount == 0 {
+			t.Fatalf("raw evidence count = %d err=%v, want > 0", rawCount, err)
+		}
+		if err := h.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM record_package_artifact_files WHERE package_id = ?`, packageID).Scan(&artifactFileCount); err != nil {
+			t.Fatalf("artifact file count err=%v", err)
+		}
+		storedFamilies := map[string]bool{}
+		rows, err := h.db.QueryContext(ctx, `SELECT DISTINCT family FROM normalized_records WHERE package_id = ?`, packageID)
+		if err != nil {
+			t.Fatalf("query stored families: %v", err)
+		}
+		for rows.Next() {
+			var family string
+			if err := rows.Scan(&family); err != nil {
+				rows.Close()
+				t.Fatalf("scan stored family: %v", err)
+			}
+			storedFamilies[family] = true
+		}
+		rows.Close()
+		for _, family := range []string{"execution", "artifact", "observation", "verification"} {
+			if !storedFamilies[family] {
+				t.Fatalf("stored normalized records missing family %q: %+v", family, storedFamilies)
+			}
+		}
+		var storedManifest string
+		if err := h.db.QueryRowContext(ctx, `SELECT manifest_json FROM record_packages WHERE id = ?`, packageID).Scan(&storedManifest); err != nil || len(storedManifest) == 0 {
+			t.Fatalf("stored manifest missing: err=%v", err)
+		}
 		return report, packageManifest, *stepArtifact
 	}
 	report1, _, stepArtifact1 := verifyJobArtifacts(completed1)

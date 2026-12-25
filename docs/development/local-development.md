@@ -177,6 +177,42 @@ the oldest eligible queued job (scope, engine version, adapter capability, and
 license-slot checks) and returns a short-lived job-scoped token used for
 artifact upload targets and completion.
 
+### Engine Record Packages and Normalized Record Queries
+
+Runner job completion accepts an optional `record_package` descriptor set for
+the Engine `parametron-record-package/` output (manifest plus normalized record,
+raw evidence, and packaged artifact files uploaded through job-scoped object
+targets). PDM validates contract/layout version `1.0`, the six normalized
+families, outcome scoped paths, raw evidence allowlist, Engine identities, and
+package file integrity; accepted packages are stored atomically with job
+completion (`record_package.ingested` audit) and rejected packages return
+deterministic `400 record_package_invalid` details plus a
+`record_package.rejected` audit event without consuming the job token or
+persisting partial records.
+
+```bash
+# Query normalized records for a repository
+curl -sS -H "$AUTH" \
+  "http://127.0.0.1:8080/api/v1/repos/$REPO/records?family=verification&plan_hash=$PLAN_HASH"
+
+# Record detail (payload, provenance, artifact links with download URLs)
+curl -sS -H "$AUTH" "http://127.0.0.1:8080/api/v1/repos/$REPO/records/$RECORD_ID"
+
+# Accepted package detail (manifest, records, raw evidence/artifact download links)
+curl -sS -H "$AUTH" "http://127.0.0.1:8080/api/v1/jobs/$JOB_ID/record-package"
+
+# Project-wide query across visible project repositories
+curl -sS -H "$AUTH" "http://127.0.0.1:8080/api/v1/projects/customer-a/records?repo_id=$REPO"
+```
+
+Record queries support filters `commit_sha`, `job_id`, `package_id`, `family`,
+`outcome_key`, `record_key`, `identity_id`, `contract_path`, `plan_id`,
+`plan_hash`, `source_revision_id`, `input_kind`, `input_identity`,
+`verification_outcome`, `failure_class`, plus `limit` (1..200, default 50) and
+`offset`, ordered deterministically by package id and manifest sequence. Reads
+enforce repo/project visibility and RBAC/workflow narrowing; raw evidence stays
+opaque metadata/object content and is never converted into normalized facts.
+
 ### In-App Notifications, Outbox, and Live Stream
 
 Compiled `notifications/rules.yaml` routes fine-grained events to users/teams

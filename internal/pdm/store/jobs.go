@@ -12,6 +12,7 @@ import (
 
 	"parametron/internal/pdm/audit"
 	"parametron/internal/pdm/model"
+	"parametron/internal/pdm/recordpkg"
 )
 
 // RegisterRunnerParams carries runner registration metadata.
@@ -557,6 +558,7 @@ type CompleteJobParams struct {
 	Failure          *model.JobFailure
 	NormalizedRecord json.RawMessage
 	Artifacts        []CompleteJobArtifact
+	RecordPackage    *recordpkg.Package
 	Origin           audit.Origin
 	IPAddress        string
 	Now              time.Time
@@ -689,6 +691,11 @@ func (s *Store) CompleteJob(ctx context.Context, params CompleteJobParams) error
 		CreatedAt:       now,
 	}); err != nil {
 		return err
+	}
+	if params.RecordPackage != nil {
+		if _, err := insertRecordPackageTx(ctx, tx, job, params.RunnerID, *params.RecordPackage, now, params.Origin, params.IPAddress); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit job completion: %w", err)

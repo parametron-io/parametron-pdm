@@ -142,12 +142,14 @@ esac
 if [ ! -f "$project" ]; then echo "missing project file" >&2; exit 9; fi
 root="$(dirname "$project")"
 if ! grep -q "input-content" "$root/src/input.txt"; then echo "workspace input missing" >&2; exit 10; fi
-mkdir -p "$out/run-fixed/products/Box" "$out/run-fixed/parametron-record-package"
+mkdir -p "$out/run-fixed/products/Box" "$out/run-fixed/parametron-record-package/records" "$out/run-fixed/parametron-record-package/raw"
 printf 'step-bytes\n' > "$out/run-fixed/products/Box/Box.step"
 cat > "$out/run-fixed/prm.report.json" <<EOF
 {"schemaVersion":"1.0","status":"success","artifacts":[{"productId":"Box","type":"step","filename":"Box.step","path":"products/Box/Box.step","checksumSHA256":"%s","sizeBytes":%d}]}
 EOF
-printf '{"schemaVersion":"1.0","packageKey":"test","records":[]}\n' > "$out/run-fixed/parametron-record-package/prm.record-package.json"
+cp "$out/run-fixed/prm.report.json" "$out/run-fixed/parametron-record-package/raw/prm.report.json"
+printf '{"family":"execution","version":"1.0","recordKey":"engine-run:test","identity":{"ID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Algorithm":"sha256-canonical-json-v1","Family":"execution","Version":"1.0"},"provenance":{},"execution":{"outcome":"succeeded"},"jobs":[],"relatedRecords":{}}\n' > "$out/run-fixed/parametron-record-package/records/prm.execution-record.json"
+printf '{"schemaVersion":"1.0","packageKey":"test","layoutVersion":"1.0","ownership":{"producer":"engine","localOutputEmitter":"engine","ingestionTarget":"pdm-server","durableStorageOwner":"pdm-server"},"records":[{"family":"execution","contractPath":"records/prm.execution-record.json","recordKey":"engine-run:test","identityId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],"rawEvidence":[{"contractPath":"raw/prm.report.json"}]}\n' > "$out/run-fixed/parametron-record-package/prm.record-package.json"
 `, digest, len(stepContent))
 	path := filepath.Join(t.TempDir(), "fake-engine")
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {

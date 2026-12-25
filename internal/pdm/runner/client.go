@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"parametron/internal/pdm/model"
 )
 
 // APIError is a PDM protocol error response.
@@ -103,11 +105,12 @@ type ArtifactDescriptor struct {
 
 // Completion is the runner job completion payload.
 type Completion struct {
-	Status           string               `json:"status"`
-	ExitCode         int                  `json:"exit_code"`
-	Failure          *Failure             `json:"failure,omitempty"`
-	NormalizedRecord json.RawMessage      `json:"normalized_record,omitempty"`
-	Artifacts        []ArtifactDescriptor `json:"artifacts,omitempty"`
+	Status           string                     `json:"status"`
+	ExitCode         int                        `json:"exit_code"`
+	Failure          *Failure                   `json:"failure,omitempty"`
+	NormalizedRecord json.RawMessage            `json:"normalized_record,omitempty"`
+	Artifacts        []ArtifactDescriptor       `json:"artifacts,omitempty"`
+	RecordPackage    *model.RecordPackageUpload `json:"record_package,omitempty"`
 }
 
 // Client speaks the PDM runner protocol over outbound HTTP.

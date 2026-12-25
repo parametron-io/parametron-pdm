@@ -129,7 +129,13 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   re-verifying, or inspecting CAD. The canonical boundary lives in
   [PDM Engine Record-Package Ingestion Boundary](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/record-package-ingestion.md)
   and is recorded locally in
-  [ADR 0016](../decisions/0016-record-package-ingestion-boundary.md).
+  [ADR 0016](../decisions/0016-record-package-ingestion-boundary.md). Job
+  completion carries uploaded package descriptors; PDM validates the manifest
+  and package files deterministically (`internal/pdm/recordpkg`), atomically
+  accepts package rows/records/raw evidence/artifact links with job completion,
+  audits `record_package.ingested`/`record_package.rejected`, and serves
+  filtered deterministic record/package query APIs; concrete storage/API
+  decisions are recorded in [ADR 0017](../decisions/0017-record-package-ingestion-and-query.md).
 
 ## Determinism and ordering
 

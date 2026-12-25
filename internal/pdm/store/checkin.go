@@ -552,6 +552,31 @@ func (s *Store) ListReferencedObjectSHAs(ctx context.Context) (map[string]struct
 	}
 	artifactRows.Close()
 
+	for _, query := range []string{
+		`SELECT DISTINCT manifest_sha256 FROM record_packages`,
+		`SELECT DISTINCT payload_sha256 FROM normalized_records`,
+		`SELECT DISTINCT sha256 FROM record_package_raw_evidence`,
+		`SELECT DISTINCT sha256 FROM record_package_artifact_files`,
+	} {
+		rows, queryErr := s.db.QueryContext(ctx, query)
+		if queryErr != nil {
+			return nil, fmt.Errorf("list record package object references: %w", queryErr)
+		}
+		for rows.Next() {
+			var digest string
+			if scanErr := rows.Scan(&digest); scanErr != nil {
+				rows.Close()
+				return nil, fmt.Errorf("scan record package object reference: %w", scanErr)
+			}
+			referenced[digest] = struct{}{}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("iterate record package object references: %w", err)
+		}
+		rows.Close()
+	}
+
 	intentRows, err := s.db.QueryContext(ctx, `SELECT changes_json FROM checkin_intents WHERE status = 'prepared'`)
 	if err != nil {
 		return nil, fmt.Errorf("list prepared intent references: %w", err)

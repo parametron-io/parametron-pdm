@@ -167,8 +167,23 @@ real CAD runtime, an external database, or network access.
   created, and `notification.dispatched` audit evidence.
 - `internal/pdm/httpapi` notification coverage: authenticated inbox list and
   filters/validation, read single/all marking, recipient isolation, and live
-  SSE stream via httptest server receiving an `event: notification` frame after
+  SSE stream via httptest client receiving an `event: notification` frame after
   dispatch with unauthorized rejected.
+- `internal/pdm/recordpkg` and `internal/pdm/service` record-package coverage:
+  manifest/family/outcome-scope/raw-evidence path validation, identity and
+  duplicate rejection codes, object/size/digest integrity, atomic ingestion with
+  job completion, exact payload/provenance/manifest preservation, raw evidence
+  separation, artifact linking and download URLs, deterministic query filters
+  (`family`, `outcome_key`, `identity_id`, `record_key`, `contract_path`,
+  `plan_id`, `plan_hash`, `source_revision_id`, input kind/identity,
+  `verification_outcome`, `failure_class`, job/package/commit) and pagination,
+  rejection audit/retry behavior, and hidden-repository/outsider visibility
+  filtering.
+- `internal/pdm/httpapi` record coverage: repository and project record queries
+  and filters/validation, record/package/job-package detail endpoints, job
+  `record_package_id`, artifact/raw download links, 404/400/401 handling; real
+  Engine CLI Hello CAD e2e asserts durable package/record/raw/artifact-file
+  ingestion and stored family coverage.
 
 ## Future Layers
 

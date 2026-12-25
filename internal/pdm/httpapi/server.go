@@ -111,6 +111,12 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("POST /api/v1/repos/{repo}/jobs", h.authenticate(http.HandlerFunc(h.createJob)))
 	mux.Handle("GET /api/v1/jobs/{id}", h.authenticate(http.HandlerFunc(h.getJob)))
 	mux.Handle("GET /api/v1/projects/{project}/audit-events", h.authenticate(http.HandlerFunc(h.listProjectAuditEvents)))
+	mux.Handle("GET /api/v1/projects/{project}/records", h.authenticate(http.HandlerFunc(h.listProjectRecords)))
+	mux.Handle("GET /api/v1/repos/{repo}/records", h.authenticate(http.HandlerFunc(h.listRepositoryRecords)))
+	mux.Handle("GET /api/v1/repos/{repo}/records/{id}", h.authenticate(http.HandlerFunc(h.getRepositoryRecord)))
+	mux.Handle("GET /api/v1/repos/{repo}/record-packages", h.authenticate(http.HandlerFunc(h.listRepositoryRecordPackages)))
+	mux.Handle("GET /api/v1/repos/{repo}/record-packages/{id}", h.authenticate(http.HandlerFunc(h.getRepositoryRecordPackage)))
+	mux.Handle("GET /api/v1/jobs/{id}/record-package", h.authenticate(http.HandlerFunc(h.getJobRecordPackage)))
 	mux.Handle("POST /api/v1/runner/register", h.authenticateRunner(http.HandlerFunc(h.registerRunner)))
 	mux.Handle("POST /api/v1/runner/heartbeat", h.authenticateRunner(http.HandlerFunc(h.heartbeatRunner)))
 	mux.Handle("POST /api/v1/runner/tasks/pick", h.authenticateRunner(http.HandlerFunc(h.pickTask)))
@@ -831,14 +837,16 @@ func statusForCode(code string) int {
 		"unsupported_workflow", "invalid_branch_name", "invalid_branch_start",
 		"invalid_dependency_graph", "invalid_transfer_target",
 		"invalid_issue_type", "invalid_work_item_fields", "invalid_relation", "invalid_comment",
-		"invalid_pull_request", "invalid_review", "invalid_resolution", "invalid_repo_metadata":
+		"invalid_pull_request", "invalid_review", "invalid_resolution", "invalid_repo_metadata",
+		"record_package_invalid":
 		return http.StatusBadRequest
 	case "forbidden", "invalid_presigned_url":
 		return http.StatusForbidden
 	case "invalid_job_token":
 		return http.StatusUnauthorized
 	case "not_found", "object_not_found", "config_repo_not_found", "team_not_found", "user_not_found", "branch_not_found",
-		"dependency_graph_not_found", "work_item_not_found", "relation_not_found":
+		"dependency_graph_not_found", "work_item_not_found", "relation_not_found",
+		"record_not_found", "record_package_not_found":
 		return http.StatusNotFound
 	case "project_exists", "repository_exists", "stale_base", "lock_conflict", "lock_not_held",
 		"idempotency_conflict", "request_hash_mismatch", "path_exists", "path_not_found",
@@ -846,7 +854,8 @@ func statusForCode(code string) int {
 		"branch_exists", "default_branch_protected", "branch_in_use",
 		"relation_exists", "relation_cycle", "invalid_work_item_state", "conflict",
 		"merge_conflict", "approval_required", "config_repo_pr_required",
-		"workflow_guard_failed", "workflow_transition_not_allowed", "workflow_action_failed":
+		"workflow_guard_failed", "workflow_transition_not_allowed", "workflow_action_failed",
+		"record_package_conflict":
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError
