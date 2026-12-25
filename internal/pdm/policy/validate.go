@@ -402,8 +402,27 @@ func validateRepoWorkflow(workflow *RepoWorkflow, repoFields map[string]FieldSch
 			}
 		}
 		validateGuards(file, path, rule.Guards, diags)
+		hasReadOnly := false
+		hasHide := false
+		hasStatusAction := false
 		for j, action := range rule.Actions {
 			validateWorkflowAction(file, fmt.Sprintf("%s.actions[%d]", path, j), action, "repo", repoFields, nil, teams, diags)
+			switch action.Type {
+			case "set-repo-readonly":
+				hasReadOnly = true
+			case "hide-repo-from-teams":
+				hasHide = true
+			case "set-repo-metadata":
+				if action.Field == "status" {
+					if value, ok := action.Value.(string); ok && strings.TrimSpace(value) != "" {
+						hasStatusAction = true
+					}
+				}
+			}
+		}
+		if (hasReadOnly || hasHide) && !hasStatusAction {
+			addDiag(diags, "invalid_value", file, path+".actions",
+				"set-repo-readonly and hide-repo-from-teams require a set-repo-metadata status action in the same rule")
 		}
 	}
 	return true
@@ -555,6 +574,23 @@ func validateWorkflowAction(
 		}
 		if action.Team != "" {
 			addDiag(diags, "unexpected_field", file, path+".team", "team is not valid for hide-repo-from-teams")
+		}
+	case "set-repo-readonly":
+		if scope != "repo" {
+			addDiag(diags, "invalid_value", file, path+".type", "set-repo-readonly is only valid in repo-lifecycle workflows")
+			return
+		}
+		if action.Field != "" {
+			addDiag(diags, "unexpected_field", file, path+".field", "field is not valid for set-repo-readonly")
+		}
+		if action.Value != nil {
+			addDiag(diags, "unexpected_field", file, path+".value", "value is not valid for set-repo-readonly")
+		}
+		if action.Team != "" {
+			addDiag(diags, "unexpected_field", file, path+".team", "team is not valid for set-repo-readonly")
+		}
+		if len(action.Teams) > 0 {
+			addDiag(diags, "unexpected_field", file, path+".teams", "teams is not valid for set-repo-readonly")
 		}
 	case "set-work-item-field":
 		if scope != "issues-pr" {

@@ -51,7 +51,7 @@ func TestWorkerCancellationReportsCanceledAndKillsProcessGroup(t *testing.T) {
 		t.Fatal("worker did not stop after cancellation")
 	}
 
-	result, err := env.service.GetJob(context.Background(), job.ID)
+	result, err := env.service.GetJob(context.Background(), env.user, job.ID)
 	if err != nil {
 		t.Fatalf("GetJob: %v", err)
 	}

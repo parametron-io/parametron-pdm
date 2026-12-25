@@ -190,7 +190,7 @@ func TestPickJobEligibilityLicenseSlotsAndWorkspace(t *testing.T) {
 			t.Fatalf("unexpected workspace file: %+v", file)
 		}
 	}
-	runningJob, err := fx.service.GetJob(ctx, jobA.ID)
+	runningJob, err := fx.service.GetJob(ctx, fx.user, jobA.ID)
 	if err != nil || runningJob.Status != model.JobRunning || runningJob.RunnerID == nil || *runningJob.RunnerID != registered.ID {
 		t.Fatalf("running job = %+v, %v", runningJob, err)
 	}
@@ -389,7 +389,7 @@ func TestConcurrentPickAssignsJobOnce(t *testing.T) {
 	if pickedCount != 1 {
 		t.Fatalf("picked count = %d, want 1", pickedCount)
 	}
-	assigned, err := fx.service.GetJob(ctx, job.ID)
+	assigned, err := fx.service.GetJob(ctx, fx.user, job.ID)
 	if err != nil || assigned.Status != model.JobRunning || assigned.RunnerID == nil {
 		t.Fatalf("assigned job = %+v, %v", assigned, err)
 	}

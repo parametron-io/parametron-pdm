@@ -113,11 +113,12 @@ paths:
       operationId: validateProjectPolicy
       summary: Validate a .parametron config snapshot without persisting it
       description: |
-        When `files` is provided, validates that complete candidate config file
-        snapshot (path to full file content) and returns deterministic
-        diagnostics. When `files` is omitted or empty, validates the current
-        `.parametron` repository head. Validation never mutates the compiled
-        policy or project degraded state.
+        Requires `policy:admin`. When `files` is provided, validates that
+        complete candidate config file snapshot (path to full file content) and
+        returns deterministic diagnostics; when omitted or empty, validates the
+        current `.parametron` repository head. Validation includes compile-time
+        RBAC protections (`orphaned_binding`, `self_lockout`) and never mutates
+        the compiled policy or project degraded state.
       requestBody:
         required: true
         content:
@@ -213,6 +214,75 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+  /api/v1/projects/{project}/teams/{team}/members:
+    parameters:
+      - $ref: "#/components/parameters/project"
+      - name: team
+        in: path
+        required: true
+        description: Team slug from the compiled .parametron RBAC team catalog
+        schema:
+          type: string
+    get:
+      operationId: listTeamMembers
+      summary: List concrete users assigned to a project team
+      description: Readable by project members and instance admins; unknown teams return team_not_found.
+      responses:
+        "200":
+          description: Team membership list ordered by user id
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamMembersResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Project-visible membership required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      operationId: replaceTeamMembers
+      summary: Bulk-replace concrete user assignments for a project team
+      description: Requires policy:admin; replaces team membership with the union of user_ids and usernames.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReplaceTeamMembersRequest"
+      responses:
+        "200":
+          description: Updated team membership list ordered by user id
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamMembersResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: policy:admin permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Unknown project, team (team_not_found), or user (user_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Membership change would leave no active policy:admin actor (self_lockout)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/repos/{repo}/checkout:
     parameters:
       - $ref: "#/components/parameters/repoId"
@@ -682,8 +752,9 @@ paths:
       operationId: listProjectAuditEvents
       summary: List project-scoped and repository-scoped audit events
       description: |
-        Returns append-only audit events for the project and its repositories in
-        ascending event-id order. Optional `action` filters by exact action name.
+        Requires `policy:admin`. Returns append-only audit events for the
+        project and its repositories in ascending event-id order. Optional
+        `action` filters by exact action name.
       parameters:
         - name: action
           in: query
@@ -833,7 +904,7 @@ components:
       properties:
         code:
           type: string
-          description: Stable diagnostic code (for example missing_file, invalid_yaml, unknown_field, duplicate_key, invalid_value, invalid_pattern, missing_required, duplicate_value, unknown_reference, unexpected_field)
+          description: Stable diagnostic code (for example missing_file, invalid_yaml, unknown_field, duplicate_key, invalid_value, invalid_pattern, missing_required, duplicate_value, unknown_reference, unexpected_field, orphaned_binding, self_lockout)
         file:
           type: string
         path:
@@ -850,6 +921,53 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/PolicyDiagnostic"
+    ReplaceTeamMembersRequest:
+      type: object
+      additionalProperties: false
+      description: Bulk replacement membership request; user_ids and usernames are unioned and deduplicated.
+      properties:
+        user_ids:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+        usernames:
+          type: array
+          items:
+            type: string
+    ProjectTeamMember:
+      type: object
+      required: [id, projectId, teamSlug, userId, username, email, createdAt]
+      properties:
+        id:
+          type: integer
+        projectId:
+          type: integer
+        teamSlug:
+          type: string
+        userId:
+          type: integer
+        username:
+          type: string
+        email:
+          type: string
+        assignedBy:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+    TeamMembersResult:
+      type: object
+      required: [project_slug, team_slug, members]
+      properties:
+        project_slug:
+          type: string
+        team_slug:
+          type: string
+        members:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectTeamMember"
     CreateRepositoryRequest:
       type: object
       required: [slug]

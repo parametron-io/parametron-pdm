@@ -187,7 +187,7 @@ func TestWorkerExecutesEngineJobEndToEnd(t *testing.T) {
 		t.Fatalf("worker run: %v", err)
 	}
 
-	result, err := env.service.GetJob(context.Background(), job.ID)
+	result, err := env.service.GetJob(context.Background(), env.user, job.ID)
 	if err != nil {
 		t.Fatalf("GetJob: %v", err)
 	}
@@ -231,7 +231,7 @@ func TestWorkerReportsEngineFailure(t *testing.T) {
 	if err := runner.NewWorker(cfg).Run(context.Background()); err != nil {
 		t.Fatalf("worker run: %v", err)
 	}
-	result, err := env.service.GetJob(context.Background(), job.ID)
+	result, err := env.service.GetJob(context.Background(), env.user, job.ID)
 	if err != nil {
 		t.Fatalf("GetJob: %v", err)
 	}
@@ -256,7 +256,7 @@ func TestWorkerReportsTimeout(t *testing.T) {
 	if elapsed := time.Since(started); elapsed > 3*time.Second {
 		t.Fatalf("timeout took too long: %v", elapsed)
 	}
-	result, err := env.service.GetJob(context.Background(), job.ID)
+	result, err := env.service.GetJob(context.Background(), env.user, job.ID)
 	if err != nil {
 		t.Fatalf("GetJob: %v", err)
 	}
@@ -273,7 +273,7 @@ func TestWorkerReportsInvalidEngineOutput(t *testing.T) {
 	if err := runner.NewWorker(cfg).Run(context.Background()); err != nil {
 		t.Fatalf("worker run: %v", err)
 	}
-	result, err := env.service.GetJob(context.Background(), job.ID)
+	result, err := env.service.GetJob(context.Background(), env.user, job.ID)
 	if err != nil {
 		t.Fatalf("GetJob: %v", err)
 	}

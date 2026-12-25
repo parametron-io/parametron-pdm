@@ -240,8 +240,16 @@ type MetadataPolicy struct {
 
 // WorkflowPolicy is the compiled workflow section.
 type WorkflowPolicy struct {
-	RepoLifecycle []RepoWorkflowRule    `json:"repo_lifecycle"`
-	IssuesPR      []IssuePRWorkflowRule `json:"issues_pr"`
+	RepoLifecycle          []RepoWorkflowRule     `json:"repo_lifecycle"`
+	RepoLifecycleNarrowing RepoLifecycleNarrowing `json:"repo_lifecycle_narrowing"`
+	IssuesPR               []IssuePRWorkflowRule  `json:"issues_pr"`
+}
+
+// RepoLifecycleNarrowing is derived from repository lifecycle workflow rules:
+// statuses that make the repository read-only and teams hidden per status.
+type RepoLifecycleNarrowing struct {
+	ReadOnlyStates     []string            `json:"read_only_states"`
+	HiddenTeamsByState map[string][]string `json:"hidden_teams_by_state"`
 }
 
 // NotificationPolicy is the compiled notification policy.

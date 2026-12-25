@@ -24,6 +24,7 @@ import (
 type testEnv struct {
 	handler     http.Handler
 	db          *storage.DB
+	st          *store.Store
 	user        model.User
 	gitRoot     string
 	objRoot     string
@@ -34,6 +35,11 @@ type testEnv struct {
 }
 
 func newTestEnv(t *testing.T) testEnv {
+	t.Helper()
+	return newTestEnvWithAuthenticator(t, nil)
+}
+
+func newTestEnvWithAuthenticator(t *testing.T, authenticator func(token string) (model.User, bool)) testEnv {
 	t.Helper()
 	dataDir := t.TempDir()
 	db, err := storage.Open(filepath.Join(dataDir, "pdm.db"))
@@ -56,15 +62,17 @@ func newTestEnv(t *testing.T) testEnv {
 	token := "test-token"
 	runnerToken := "runner-token"
 	handler := NewHandler(Config{
-		DB:             db,
-		Service:        service.New(st, gitRoot, objects, presigner),
-		BootstrapToken: token,
-		RunnerToken:    runnerToken,
-		BootstrapUser:  user,
+		DB:                 db,
+		Service:            service.New(st, gitRoot, objects, presigner),
+		BootstrapToken:     token,
+		RunnerToken:        runnerToken,
+		BootstrapUser:      user,
+		TokenAuthenticator: authenticator,
 	})
 	return testEnv{
 		handler:     handler,
 		db:          db,
+		st:          st,
 		user:        user,
 		gitRoot:     gitRoot,
 		objRoot:     objRoot,

@@ -114,6 +114,9 @@ func (s *Service) Checkout(
 	if err != nil {
 		return CheckoutResult{}, err
 	}
+	if _, err := s.requireLoadedRepoPermission(ctx, actor, repo, PermissionRepoCheckout); err != nil {
+		return CheckoutResult{}, err
+	}
 
 	scope := strings.TrimSpace(input.Scope)
 	if scope == "" {
@@ -232,6 +235,9 @@ func (s *Service) Checkin(
 ) (CheckinResult, error) {
 	repo, err := s.store.GetRepositoryByID(ctx, repoID)
 	if err != nil {
+		return CheckinResult{}, err
+	}
+	if _, err := s.requireLoadedRepoPermission(ctx, actor, repo, PermissionRepoCheckin); err != nil {
 		return CheckinResult{}, err
 	}
 	changes, err := validateCheckinChanges(input.Changes)
@@ -478,6 +484,16 @@ func (s *Service) ReleaseLockGroup(
 	repo, err := s.store.GetRepositoryByID(ctx, repoID)
 	if err != nil {
 		return LockReleaseResult{}, err
+	}
+	decision, err := s.repoAccessDecisionForRepo(ctx, actor, repo)
+	if err != nil {
+		return LockReleaseResult{}, err
+	}
+	if repo.IsConfigRepo && !decision.allowsIgnoringReadOnly(PermissionPolicyAdmin) {
+		return LockReleaseResult{}, model.ErrForbidden
+	}
+	if !decision.allowsIgnoringReadOnly(PermissionRepoCheckout) && !decision.allowsIgnoringReadOnly(PermissionRepoWrite) {
+		return LockReleaseResult{}, model.ErrForbidden
 	}
 	locks, err := s.store.ReleaseLockGroup(ctx, store.ReleaseLockGroupParams{
 		RepoID:      repo.ID,

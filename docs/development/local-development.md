@@ -177,6 +177,38 @@ the oldest eligible queued job (scope, engine version, adapter capability, and
 license-slot checks) and returns a short-lived job-scoped token used for
 artifact upload targets and completion.
 
+### RBAC, Team Membership, and Workflow Narrowing
+
+Authorization uses the compiled `.parametron` RBAC policy. The fixed bootstrap
+token maps to the instance-admin bootstrap identity and keeps full access.
+Additional non-bootstrap actors are resolved through the handler's pluggable
+`TokenAuthenticator` boundary (password login/sessions remain out of scope).
+
+Team membership APIs (project members can read; `policy:admin` required to
+assign):
+
+```bash
+# Bulk replace team members by user ids and/or usernames
+curl -sS -X PUT -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"usernames":["alice","bob"]}' \
+  http://127.0.0.1:8080/api/v1/projects/$PROJECT/teams/mechanical/members
+
+# Read concrete team assignments
+curl -sS -H "$AUTH" \
+  http://127.0.0.1:8080/api/v1/projects/$PROJECT/teams/mechanical/members
+```
+
+Effective permissions are the RBAC ceiling (project owner `project_owner` role
+or team role permissions) intersected with workflow-state narrowing from the
+compiled repository lifecycle policy. The default template hides `in-revision`
+repositories from `product-team` and makes `done` repositories read-only
+(`set-repo-readonly` action). Repository state values live in
+`repo_metadata_values` (field `status`); metadata transitions and workflow
+guards arrive with the workflow engine task. Forbidden actions return
+deterministic `403 forbidden`; hidden repositories are omitted from lists.
+Validation and compilation reject config changes with `orphaned_binding` or
+`self_lockout` diagnostics, keeping the last working compiled policy active.
+
 ### Project `.parametron` Configuration and Policy Validation
 
 Creating a project bootstraps a reserved `.parametron` repository containing

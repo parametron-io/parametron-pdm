@@ -410,11 +410,30 @@ func (s *Service) CompleteRunnerJob(
 	}); err != nil {
 		return model.Job{}, err
 	}
-	return s.GetJob(ctx, job.ID)
+	return s.getJob(ctx, job.ID)
 }
 
-// GetJob returns one job with its artifacts.
-func (s *Service) GetJob(ctx context.Context, jobID int64) (model.Job, error) {
+// GetJob returns one job with its artifacts when the actor may read the repo.
+func (s *Service) GetJob(ctx context.Context, actor model.User, jobID int64) (model.Job, error) {
+	job, err := s.store.GetJob(ctx, jobID)
+	if err != nil {
+		return model.Job{}, err
+	}
+	repo, err := s.store.GetRepositoryByID(ctx, job.RepoID)
+	if err != nil {
+		return model.Job{}, err
+	}
+	decision, err := s.repoAccessDecisionForRepo(ctx, actor, repo)
+	if err != nil {
+		return model.Job{}, err
+	}
+	if !decision.allows(PermissionRepoRead) {
+		return model.Job{}, model.ErrForbidden
+	}
+	return s.getJob(ctx, jobID)
+}
+
+func (s *Service) getJob(ctx context.Context, jobID int64) (model.Job, error) {
 	job, err := s.store.GetJob(ctx, jobID)
 	if err != nil {
 		return model.Job{}, err
@@ -428,11 +447,14 @@ func (s *Service) GetJob(ctx context.Context, jobID int64) (model.Job, error) {
 }
 
 // ListProjectAuditEvents returns project and repository audit events for the
-// project slug in ascending id order.
-func (s *Service) ListProjectAuditEvents(ctx context.Context, projectSlug, action string) ([]model.AuditEvent, error) {
-	project, err := s.store.GetProjectBySlug(ctx, projectSlug)
+// project slug in ascending id order. Requires policy:admin.
+func (s *Service) ListProjectAuditEvents(ctx context.Context, actor model.User, projectSlug, action string) ([]model.AuditEvent, error) {
+	project, access, err := s.getProjectForActor(ctx, actor, projectSlug)
 	if err != nil {
 		return nil, err
+	}
+	if !access.Visible || !access.allows(PermissionPolicyAdmin) {
+		return nil, model.ErrForbidden
 	}
 	return s.store.ListProjectAuditEvents(ctx, project.ID, strings.TrimSpace(action))
 }
@@ -457,6 +479,9 @@ func (s *Service) CreateJob(
 ) (model.Job, error) {
 	repo, err := s.store.GetRepositoryByID(ctx, repoID)
 	if err != nil {
+		return model.Job{}, err
+	}
+	if _, err := s.requireLoadedRepoPermission(ctx, actor, repo, PermissionRepoWrite); err != nil {
 		return model.Job{}, err
 	}
 	workflowName := strings.TrimSpace(input.WorkflowName)

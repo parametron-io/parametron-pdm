@@ -34,6 +34,7 @@ rules:
       - type: set-repo-metadata
         field: status
         value: done
+      - type: set-repo-readonly
   - name: start-revision
     event: manual.transition
     when:

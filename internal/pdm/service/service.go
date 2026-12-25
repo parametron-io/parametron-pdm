@@ -80,6 +80,9 @@ func (s *Service) CreateProject(
 	if err := model.ValidateName(input.Name); err != nil {
 		return model.Project{}, err
 	}
+	if actor.ID <= 0 {
+		return model.Project{}, model.ErrForbidden
+	}
 	visibility, err := model.ParseVisibility(input.Visibility)
 	if err != nil {
 		return model.Project{}, err
@@ -98,14 +101,35 @@ func (s *Service) CreateProject(
 	return s.bootstrapProjectConfiguration(ctx, actor, created, meta)
 }
 
-// GetProject returns one project by slug.
-func (s *Service) GetProject(ctx context.Context, slug string) (model.Project, error) {
-	return s.store.GetProjectBySlug(ctx, slug)
+// GetProject returns one project by slug when the actor may see it.
+func (s *Service) GetProject(ctx context.Context, actor model.User, slug string) (model.Project, error) {
+	project, access, err := s.getProjectForActor(ctx, actor, slug)
+	if err != nil {
+		return model.Project{}, err
+	}
+	if !access.Visible {
+		return model.Project{}, model.ErrForbidden
+	}
+	return project, nil
 }
 
-// ListProjects returns all projects in deterministic order.
-func (s *Service) ListProjects(ctx context.Context) ([]model.Project, error) {
-	return s.store.ListProjects(ctx)
+// ListProjects returns visible projects in deterministic order for the actor.
+func (s *Service) ListProjects(ctx context.Context, actor model.User) ([]model.Project, error) {
+	projects, err := s.store.ListProjects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	visible := make([]model.Project, 0, len(projects))
+	for _, project := range projects {
+		access, err := s.evaluateProjectAccess(ctx, actor, project)
+		if err != nil {
+			return nil, err
+		}
+		if access.Visible {
+			visible = append(visible, project)
+		}
+	}
+	return visible, nil
 }
 
 // CreateRepository validates input, creates the repository row, initializes its
@@ -127,6 +151,13 @@ func (s *Service) CreateRepository(
 	visibility, err := model.ParseVisibility(input.Visibility)
 	if err != nil {
 		return model.Repository{}, err
+	}
+	_, access, err := s.getProjectForActor(ctx, actor, projectSlug)
+	if err != nil {
+		return model.Repository{}, err
+	}
+	if !access.Visible || !access.allows(PermissionRepoAdmin) {
+		return model.Repository{}, model.ErrForbidden
 	}
 
 	createdPath := ""
@@ -155,12 +186,48 @@ func (s *Service) CreateRepository(
 	return repository, nil
 }
 
-// GetRepository returns one repository by project slug and repository slug.
-func (s *Service) GetRepository(ctx context.Context, projectSlug, repoSlug string) (model.Repository, error) {
-	return s.store.GetRepositoryBySlug(ctx, projectSlug, repoSlug)
+// GetRepository returns one readable repository by project slug and repo slug.
+func (s *Service) GetRepository(ctx context.Context, actor model.User, projectSlug, repoSlug string) (model.Repository, error) {
+	repo, err := s.store.GetRepositoryBySlug(ctx, projectSlug, repoSlug)
+	if err != nil {
+		return model.Repository{}, err
+	}
+	project, err := s.store.GetProjectByID(ctx, repo.ProjectID)
+	if err != nil {
+		return model.Repository{}, err
+	}
+	decision, err := s.evaluateRepoAccess(ctx, actor, repo, project)
+	if err != nil {
+		return model.Repository{}, err
+	}
+	if !decision.Visible || !decision.ReadAllowed {
+		return model.Repository{}, model.ErrForbidden
+	}
+	return repo, nil
 }
 
-// ListRepositories returns a project's repositories in deterministic order.
-func (s *Service) ListRepositories(ctx context.Context, projectSlug string) ([]model.Repository, error) {
-	return s.store.ListRepositories(ctx, projectSlug)
+// ListRepositories returns readable repositories of a project in deterministic order.
+func (s *Service) ListRepositories(ctx context.Context, actor model.User, projectSlug string) ([]model.Repository, error) {
+	_, access, err := s.getProjectForActor(ctx, actor, projectSlug)
+	if err != nil {
+		return nil, err
+	}
+	if !access.Visible {
+		return nil, model.ErrForbidden
+	}
+	repositories, err := s.store.ListRepositories(ctx, projectSlug)
+	if err != nil {
+		return nil, err
+	}
+	visible := make([]model.Repository, 0, len(repositories))
+	for _, repository := range repositories {
+		decision, err := s.evaluateRepoAccessWithAccess(ctx, actor, repository, access)
+		if err != nil {
+			return nil, err
+		}
+		if decision.Visible && decision.ReadAllowed {
+			visible = append(visible, repository)
+		}
+	}
+	return visible, nil
 }

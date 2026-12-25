@@ -127,7 +127,7 @@ func TestCreateRepositoryInitializesBareGitAndDefaultsToPrivate(t *testing.T) {
 		t.Fatalf("bare repository must not contain a .git directory")
 	}
 
-	loaded, err := fx.service.GetRepository(ctx, "customer-a", "part-x")
+	loaded, err := fx.service.GetRepository(ctx, fx.user, "customer-a", "part-x")
 	if err != nil || loaded != repository {
 		t.Fatalf("GetRepository = %+v, %v", loaded, err)
 	}
@@ -194,7 +194,7 @@ func TestCreateRepositoryEnforcesVisibilityCeiling(t *testing.T) {
 			t.Fatalf("project=%s repo=%s: code = %q, want visibility_exceeds_project (err=%v)",
 				tc.project, tc.repo, model.Code(err), err)
 		}
-		if _, getErr := fx.service.GetRepository(ctx, projectSlug, "repo"); model.Code(getErr) != "not_found" {
+		if _, getErr := fx.service.GetRepository(ctx, fx.user, projectSlug, "repo"); model.Code(getErr) != "not_found" {
 			t.Fatalf("project=%s repo=%s: repository row should not exist", tc.project, tc.repo)
 		}
 	}
@@ -221,7 +221,7 @@ func TestCreateRepositoryRollsBackWhenBareGitInitFails(t *testing.T) {
 	if model.Code(err) != "storage_failed" {
 		t.Fatalf("code = %q, want storage_failed (err=%v)", model.Code(err), err)
 	}
-	if _, err := fx.service.GetRepository(ctx, "customer-a", "part-x"); model.Code(err) != "not_found" {
+	if _, err := fx.service.GetRepository(ctx, fx.user, "customer-a", "part-x"); model.Code(err) != "not_found" {
 		t.Fatalf("repository row should be rolled back; code=%q err=%v", model.Code(err), err)
 	}
 	var repoAuditCount int
