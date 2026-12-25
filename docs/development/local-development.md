@@ -177,6 +177,32 @@ the oldest eligible queued job (scope, engine version, adapter capability, and
 license-slot checks) and returns a short-lived job-scoped token used for
 artifact upload targets and completion.
 
+### Branches and Branch-Aware Flows
+
+Repositories expose branch refs through
+`GET/POST /api/v1/repos/{repo}/branches` and
+`GET/DELETE /api/v1/repos/{repo}/branches/{name}`. The default branch is always
+listed (even when unborn) and cannot be deleted; non-default branch deletion
+uses ref CAS and is blocked while a prepared check-in intent targets the branch.
+
+```bash
+# Create a branch from the default branch head or a commit/branch start point
+curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"name":"feature/x","start_point":"main"}' \
+  http://127.0.0.1:8080/api/v1/repos/$REPO/branches
+
+# Checkout/checkin on a branch (omit branch for the default branch)
+curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"branch":"feature/x","paths":["docs/a.txt"]}' \
+  http://127.0.0.1:8080/api/v1/repos/$REPO/checkout
+```
+
+Check-in request hashes and intents include the branch; locks remain
+repository-global across branches, so the same path locked on one branch
+conflicts with another branch. `POST /api/v1/repos/{repo}/jobs` accepts
+optional `branch` and resolves that branch head when `commit_sha` is omitted;
+Runner execution stays commit-addressed.
+
 ### RBAC, Team Membership, and Workflow Narrowing
 
 Authorization uses the compiled `.parametron` RBAC policy. The fixed bootstrap

@@ -223,6 +223,7 @@ func scanRunner(row scanner) (model.Runner, error) {
 type CreateJobParams struct {
 	RepoID                int64
 	CommitSHA             string
+	Branch                string
 	WorkItemID            *int64
 	TriggerEvent          string
 	WorkflowName          string
@@ -288,6 +289,7 @@ func (s *Store) CreateJob(ctx context.Context, params CreateJobParams) (model.Jo
 		Metadata: map[string]any{
 			"jobId":        id,
 			"commitSha":    params.CommitSHA,
+			"branch":       params.Branch,
 			"workflowName": params.WorkflowName,
 			"triggerEvent": params.TriggerEvent,
 		},

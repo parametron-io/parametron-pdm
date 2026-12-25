@@ -55,6 +55,11 @@ var (
 	ErrTeamNotFound             = NewError("team_not_found", "team is not defined in project policy")
 	ErrUserNotFound             = NewError("user_not_found", "user not found")
 	ErrSelfLockout              = NewError("self_lockout", "operation would leave no active policy:admin actor")
+	ErrBranchNotFound           = NewError("branch_not_found", "branch not found")
+	ErrBranchExists             = NewError("branch_exists", "branch already exists")
+	ErrDefaultBranchProtected   = NewError("default_branch_protected", "default branch cannot be deleted")
+	ErrInvalidBranchStart       = NewError("invalid_branch_start", "branch start point must resolve to an existing branch or commit")
+	ErrBranchInUse              = NewError("branch_in_use", "branch has a prepared check-in intent")
 )
 
 // ConfigRepoSlug is the reserved repository slug for a project's .parametron
@@ -116,6 +121,32 @@ func ValidateVisibilityCeiling(project, repository Visibility) error {
 }
 
 var slugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+
+var branchNamePattern = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+
+const maxBranchNameLength = 255
+
+// ValidateBranchName validates branch names against deterministic git-safe
+// rules (no control/glob characters, no leading dash or dot segments, no
+// consecutive dots/slashes, no @{, no .lock suffix, and not HEAD/@).
+func ValidateBranchName(name string) error {
+	invalid := NewError("invalid_branch_name", "branch name is invalid")
+	if name == "" || len(name) > maxBranchNameLength || name == "HEAD" || name == "@" || !branchNamePattern.MatchString(name) {
+		return invalid
+	}
+	if strings.HasPrefix(name, "-") || strings.HasPrefix(name, "/") || strings.HasSuffix(name, "/") || strings.HasSuffix(name, ".") {
+		return invalid
+	}
+	if strings.Contains(name, "..") || strings.Contains(name, "//") || strings.Contains(name, "@{") || strings.Contains(name, "\x7f") {
+		return invalid
+	}
+	for _, segment := range strings.Split(name, "/") {
+		if segment == "" || strings.HasPrefix(segment, ".") || strings.HasSuffix(segment, ".lock") {
+			return invalid
+		}
+	}
+	return nil
+}
 
 const maxSlugLength = 64
 
@@ -210,6 +241,7 @@ type FileLock struct {
 type CheckinIntent struct {
 	IdempotencyKey string
 	RepoID         int64
+	Branch         string
 	RequestHash    string
 	BaseCommitSHA  string
 	CommitSHA      string
@@ -379,4 +411,11 @@ type ProjectTeamMember struct {
 	Email      string `json:"email"`
 	AssignedBy *int64 `json:"assignedBy,omitempty"`
 	CreatedAt  string `json:"createdAt"`
+}
+
+// Branch is one repository branch ref with its current head commit.
+type Branch struct {
+	Name          string `json:"name"`
+	HeadCommitSHA string `json:"head_commit_sha,omitempty"`
+	Default       bool   `json:"default"`
 }

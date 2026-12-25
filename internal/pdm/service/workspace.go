@@ -43,8 +43,9 @@ func (l *branchLocker) lock(key string) func() {
 
 // CheckoutInput is the API input for checkout.
 type CheckoutInput struct {
-	Scope string   `json:"scope"`
-	Paths []string `json:"paths"`
+	Scope  string   `json:"scope"`
+	Branch string   `json:"branch,omitempty"`
+	Paths  []string `json:"paths"`
 }
 
 // CheckoutFile describes one repository file in the checkout response.
@@ -73,6 +74,7 @@ type CheckoutResult struct {
 
 // CheckinInput is the API input for check-in.
 type CheckinInput struct {
+	Branch         string                `json:"branch,omitempty"`
 	BaseCommitSHA  string                `json:"base_commit_sha"`
 	IdempotencyKey string                `json:"idempotency_key"`
 	RequestHash    string                `json:"request_hash"`
@@ -99,6 +101,25 @@ type LockReleaseResult struct {
 
 var idempotencyKeyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 var baseCommitPattern = regexp.MustCompile(`^[0-9a-f]{40}(?:[0-9a-f]{24})?$`)
+
+func (s *Service) resolveBranchSelection(ctx context.Context, repo model.Repository, requested string) (branch, head string, exists bool, err error) {
+	branch = strings.TrimSpace(requested)
+	if branch == "" {
+		branch = repo.DefaultBranch
+	}
+	if err := model.ValidateBranchName(branch); err != nil {
+		return "", "", false, err
+	}
+	repoDir := gitstore.BarePath(s.gitRoot, repo.ID)
+	head, exists, err = gitstore.Head(ctx, repoDir, branch)
+	if err != nil {
+		return "", "", false, model.NewError("storage_failed", "read repository head failed")
+	}
+	if !exists && branch != repo.DefaultBranch {
+		return "", "", false, model.ErrBranchNotFound
+	}
+	return branch, head, exists, nil
+}
 
 // Checkout validates the file-scope lock request, acquires repository-global
 // locks atomically, and returns the repository tree with per-path lock and
@@ -140,11 +161,11 @@ func (s *Service) Checkout(
 		}
 	}
 
-	repoDir := gitstore.BarePath(s.gitRoot, repo.ID)
-	headSHA, headExists, err := gitstore.Head(ctx, repoDir, repo.DefaultBranch)
+	branch, headSHA, headExists, err := s.resolveBranchSelection(ctx, repo, input.Branch)
 	if err != nil {
-		return CheckoutResult{}, model.NewError("storage_failed", "read repository head failed")
+		return CheckoutResult{}, err
 	}
+	repoDir := gitstore.BarePath(s.gitRoot, repo.ID)
 	baseCommitSHA := ""
 	if headExists {
 		baseCommitSHA = headSHA
@@ -175,6 +196,7 @@ func (s *Service) Checkout(
 		RepoID:      repo.ID,
 		OwnerID:     actor.ID,
 		LockGroupID: lockGroupID,
+		Branch:      branch,
 		Paths:       paths,
 		Origin:      meta.Origin,
 		IPAddress:   meta.IPAddress,
@@ -214,7 +236,7 @@ func (s *Service) Checkout(
 	return CheckoutResult{
 		RepoID:        repo.ID,
 		ProjectID:     repo.ProjectID,
-		Branch:        repo.DefaultBranch,
+		Branch:        branch,
 		BaseCommitSHA: baseCommitSHA,
 		LockScope:     scope,
 		LockGroupID:   lockGroupID,
@@ -240,6 +262,10 @@ func (s *Service) Checkin(
 	if _, err := s.requireLoadedRepoPermission(ctx, actor, repo, PermissionRepoCheckin); err != nil {
 		return CheckinResult{}, err
 	}
+	branch, headSHA, headExists, err := s.resolveBranchSelection(ctx, repo, input.Branch)
+	if err != nil {
+		return CheckinResult{}, err
+	}
 	changes, err := validateCheckinChanges(input.Changes)
 	if err != nil {
 		return CheckinResult{}, err
@@ -250,12 +276,11 @@ func (s *Service) Checkin(
 	if err := validateBaseCommit(input.BaseCommitSHA); err != nil {
 		return CheckinResult{}, err
 	}
-	requestHash := requestHashFor(repo.ID, input.BaseCommitSHA, changes)
+	requestHash := requestHashFor(repo.ID, branch, input.BaseCommitSHA, changes)
 	if input.RequestHash != "" && input.RequestHash != requestHash {
 		return CheckinResult{}, model.NewError("request_hash_mismatch", "request_hash does not match the check-in request")
 	}
 
-	branch := repo.DefaultBranch
 	repoDir := gitstore.BarePath(s.gitRoot, repo.ID)
 	unlock := s.locks.lock(fmt.Sprintf("%d/%s", repo.ID, branch))
 	defer unlock()
@@ -305,9 +330,12 @@ func (s *Service) Checkin(
 		return CheckinResult{}, err
 	}
 
-	headSHA, headExists, err := gitstore.Head(ctx, repoDir, branch)
+	headSHA, headExists, err = gitstore.Head(ctx, repoDir, branch)
 	if err != nil {
 		return CheckinResult{}, model.NewError("storage_failed", "read repository head failed")
+	}
+	if !headExists && branch != repo.DefaultBranch {
+		return CheckinResult{}, model.ErrBranchNotFound
 	}
 	parent := ""
 	if headExists {
@@ -396,6 +424,7 @@ func (s *Service) Checkin(
 	if err := s.store.CreateCheckinIntent(ctx, store.CreateCheckinIntentParams{
 		IdempotencyKey: input.IdempotencyKey,
 		RepoID:         repo.ID,
+		Branch:         branch,
 		RequestHash:    requestHash,
 		BaseCommitSHA:  input.BaseCommitSHA,
 		ChangesJSON:    changesJSON,
@@ -461,13 +490,13 @@ func (s *Service) Checkin(
 	}); err != nil {
 		return CheckinResult{}, model.NewError("storage_failed", "finalize check-in failed")
 	}
-	if repo.IsConfigRepo {
+	if repo.IsConfigRepo && branch == repo.DefaultBranch {
 		if _, err := s.compileConfigRepoCommit(ctx, repo.ProjectID, repo.ID, commitSHA, actor.ID, meta); err != nil {
 			return CheckinResult{}, err
 		}
 	}
 
-	return checkinResult(repo, input.BaseCommitSHA, commitSHA, requestHash, input.IdempotencyKey, changes), nil
+	return checkinResult(repo, branch, input.BaseCommitSHA, commitSHA, requestHash, input.IdempotencyKey, changes), nil
 }
 
 // ReleaseLockGroup releases all locks acquired in one checkout lock group.
@@ -578,13 +607,15 @@ func canonicalChangesJSON(changes []model.CheckinChange) (string, error) {
 	return string(encoded), nil
 }
 
-func requestHashFor(repoID int64, baseCommitSHA string, changes []model.CheckinChange) string {
+func requestHashFor(repoID int64, branch, baseCommitSHA string, changes []model.CheckinChange) string {
 	payload := struct {
 		RepoID        int64                 `json:"repo_id"`
+		Branch        string                `json:"branch"`
 		BaseCommitSHA string                `json:"base_commit_sha"`
 		Changes       []model.CheckinChange `json:"changes"`
 	}{
 		RepoID:        repoID,
+		Branch:        branch,
 		BaseCommitSHA: baseCommitSHA,
 		Changes:       changes,
 	}
@@ -616,7 +647,7 @@ func staleBaseError(currentHead string, conflictingPaths []string) error {
 	return model.NewErrorWithDetails("stale_base", "working copy base is stale; fetch latest state before check-in", details)
 }
 
-func checkinResult(repo model.Repository, baseCommitSHA, commitSHA, requestHash, idempotencyKey string, changes []model.CheckinChange) CheckinResult {
+func checkinResult(repo model.Repository, branch, baseCommitSHA, commitSHA, requestHash, idempotencyKey string, changes []model.CheckinChange) CheckinResult {
 	paths := make([]string, 0, len(changes))
 	for _, change := range changes {
 		paths = append(paths, change.Path)
@@ -624,7 +655,7 @@ func checkinResult(repo model.Repository, baseCommitSHA, commitSHA, requestHash,
 	sort.Strings(paths)
 	return CheckinResult{
 		RepoID:         repo.ID,
-		Branch:         repo.DefaultBranch,
+		Branch:         branch,
 		BaseCommitSHA:  baseCommitSHA,
 		CommitSHA:      commitSHA,
 		RequestHash:    requestHash,
@@ -641,9 +672,13 @@ func checkinResultFromIntent(repo model.Repository, intent model.CheckinIntent) 
 		paths = append(paths, change.Path)
 	}
 	sort.Strings(paths)
+	branch := intent.Branch
+	if strings.TrimSpace(branch) == "" {
+		branch = repo.DefaultBranch
+	}
 	return CheckinResult{
 		RepoID:         repo.ID,
-		Branch:         repo.DefaultBranch,
+		Branch:         branch,
 		BaseCommitSHA:  intent.BaseCommitSHA,
 		CommitSHA:      intent.CommitSHA,
 		RequestHash:    intent.RequestHash,
@@ -691,11 +726,15 @@ func (s *Service) finalizeFromCommit(
 	if origin == "" {
 		origin = audit.OriginAPI
 	}
+	branch := strings.TrimSpace(intent.Branch)
+	if branch == "" {
+		branch = repo.DefaultBranch
+	}
 	if err := s.store.FinalizeCheckin(ctx, store.FinalizeCheckinParams{
 		IdempotencyKey: intent.IdempotencyKey,
 		RepoID:         repo.ID,
 		CommitSHA:      commitSHA,
-		Branch:         repo.DefaultBranch,
+		Branch:         branch,
 		Changes:        changes,
 		Objects:        objects,
 		ActorID:        actorID,
@@ -705,7 +744,7 @@ func (s *Service) finalizeFromCommit(
 	}); err != nil {
 		return err
 	}
-	if repo.IsConfigRepo {
+	if repo.IsConfigRepo && branch == repo.DefaultBranch {
 		if _, err := s.compileConfigRepoCommit(ctx, repo.ProjectID, repo.ID, commitSHA, actorID, RequestMeta{
 			Origin: origin, IPAddress: ipAddress,
 		}); err != nil {

@@ -35,6 +35,7 @@ type AcquireFileLocksParams struct {
 	RepoID      int64
 	OwnerID     int64
 	LockGroupID string
+	Branch      string
 	Paths       []string
 	ExpiresAt   *time.Time
 	Origin      audit.Origin
@@ -152,6 +153,7 @@ func (s *Store) AcquireFileLocks(ctx context.Context, params AcquireFileLocksPar
 		Metadata: map[string]any{
 			"lockGroupId": params.LockGroupID,
 			"scope":       "file",
+			"branch":      params.Branch,
 			"paths":       paths,
 		},
 		CreatedAt: now,
@@ -373,6 +375,7 @@ func scanFileLock(row scanner) (model.FileLock, error) {
 type CreateCheckinIntentParams struct {
 	IdempotencyKey string
 	RepoID         int64
+	Branch         string
 	RequestHash    string
 	BaseCommitSHA  string
 	ChangesJSON    string
@@ -407,11 +410,15 @@ func (s *Store) CreateCheckinIntent(ctx context.Context, params CreateCheckinInt
 		}
 	}
 	createdAt := formatTimestamp(now)
+	branch := strings.TrimSpace(params.Branch)
+	if branch == "" {
+		branch = "main"
+	}
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO checkin_intents
-			(idempotency_key, repo_id, request_hash, base_commit_sha, changes_json, status, actor_id, origin, ip_address, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, 'prepared', ?, ?, ?, ?, ?)`,
-		params.IdempotencyKey, params.RepoID, params.RequestHash, params.BaseCommitSHA, params.ChangesJSON,
+			(idempotency_key, repo_id, branch, request_hash, base_commit_sha, changes_json, status, actor_id, origin, ip_address, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, 'prepared', ?, ?, ?, ?, ?)`,
+		params.IdempotencyKey, params.RepoID, branch, params.RequestHash, params.BaseCommitSHA, params.ChangesJSON,
 		params.ActorID, string(params.Origin), params.IPAddress, createdAt, createdAt,
 	)
 	if err != nil {
@@ -458,7 +465,7 @@ type queryRower interface {
 
 func getCheckinIntent(ctx context.Context, db queryRower, idempotencyKey string) (model.CheckinIntent, error) {
 	row := db.QueryRowContext(ctx,
-		`SELECT idempotency_key, repo_id, request_hash, base_commit_sha, commit_sha, changes_json, status,
+		`SELECT idempotency_key, repo_id, branch, request_hash, base_commit_sha, commit_sha, changes_json, status,
 		        actor_id, origin, ip_address, created_at, updated_at
 		 FROM checkin_intents WHERE idempotency_key = ?`, idempotencyKey,
 	)
@@ -468,7 +475,7 @@ func getCheckinIntent(ctx context.Context, db queryRower, idempotencyKey string)
 	var origin sql.NullString
 	var ipAddress sql.NullString
 	err := row.Scan(
-		&intent.IdempotencyKey, &intent.RepoID, &intent.RequestHash, &intent.BaseCommitSHA,
+		&intent.IdempotencyKey, &intent.RepoID, &intent.Branch, &intent.RequestHash, &intent.BaseCommitSHA,
 		&commitSHA, &intent.ChangesJSON, &intent.Status, &actorID, &origin, &ipAddress,
 		&intent.CreatedAt, &intent.UpdatedAt,
 	)
@@ -491,7 +498,7 @@ func getCheckinIntent(ctx context.Context, db queryRower, idempotencyKey string)
 // ListPreparedIntents lists all prepared intents ordered deterministically.
 func (s *Store) ListPreparedIntents(ctx context.Context) ([]model.CheckinIntent, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT idempotency_key, repo_id, request_hash, base_commit_sha, commit_sha, changes_json, status,
+		`SELECT idempotency_key, repo_id, branch, request_hash, base_commit_sha, commit_sha, changes_json, status,
 		        actor_id, origin, ip_address, created_at, updated_at
 		 FROM checkin_intents WHERE status = 'prepared' ORDER BY created_at ASC, idempotency_key ASC`,
 	)
@@ -508,7 +515,7 @@ func (s *Store) ListPreparedIntents(ctx context.Context) ([]model.CheckinIntent,
 		var origin sql.NullString
 		var ipAddress sql.NullString
 		if err := rows.Scan(
-			&intent.IdempotencyKey, &intent.RepoID, &intent.RequestHash, &intent.BaseCommitSHA,
+			&intent.IdempotencyKey, &intent.RepoID, &intent.Branch, &intent.RequestHash, &intent.BaseCommitSHA,
 			&commitSHA, &intent.ChangesJSON, &intent.Status, &actorID, &origin, &ipAddress,
 			&intent.CreatedAt, &intent.UpdatedAt,
 		); err != nil {
@@ -632,6 +639,10 @@ func (s *Store) FinalizeCheckin(ctx context.Context, params FinalizeCheckinParam
 	}
 	sort.Strings(paths)
 
+	branch := strings.TrimSpace(params.Branch)
+	if branch == "" {
+		branch = intent.Branch
+	}
 	if err := audit.Record(ctx, tx, audit.Event{
 		Action:    "repo.checkin",
 		ActorID:   optionalActorID(params.ActorID),
@@ -642,7 +653,7 @@ func (s *Store) FinalizeCheckin(ctx context.Context, params FinalizeCheckinParam
 		Metadata: map[string]any{
 			"commitSha":      params.CommitSHA,
 			"baseCommitSha":  intent.BaseCommitSHA,
-			"branch":         params.Branch,
+			"branch":         branch,
 			"idempotencyKey": params.IdempotencyKey,
 			"paths":          paths,
 		},
@@ -736,4 +747,20 @@ func (s *Store) ListReferencedObjectSHAs(ctx context.Context) (map[string]struct
 		return nil, fmt.Errorf("iterate prepared intent references: %w", err)
 	}
 	return referenced, nil
+}
+
+// HasPreparedCheckinIntentForBranch reports whether a prepared check-in intent
+// exists for the repository and branch.
+func (s *Store) HasPreparedCheckinIntentForBranch(ctx context.Context, repoID int64, branch string) (bool, error) {
+	if strings.TrimSpace(branch) == "" {
+		branch = "main"
+	}
+	var count int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM checkin_intents WHERE repo_id = ? AND branch = ? AND status = 'prepared'`,
+		repoID, branch,
+	).Scan(&count); err != nil {
+		return false, fmt.Errorf("check prepared intents for branch: %w", err)
+	}
+	return count > 0, nil
 }

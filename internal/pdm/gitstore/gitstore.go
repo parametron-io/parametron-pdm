@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"parametron/internal/pdm/model"
 )
 
 // InitBare initializes a bare Git repository at <gitRoot>/<repoID>.git with the
@@ -47,11 +49,5 @@ func InitBare(ctx context.Context, gitRoot string, repoID int64, defaultBranch s
 }
 
 func validateBranch(branch string) error {
-	if branch == "" || strings.HasPrefix(branch, "-") {
-		return fmt.Errorf("invalid branch name %q", branch)
-	}
-	if strings.Contains(branch, "..") || strings.ContainsAny(branch, " \t\r\n~^:?*[\\") {
-		return fmt.Errorf("invalid branch name %q", branch)
-	}
-	return nil
+	return model.ValidateBranchName(branch)
 }

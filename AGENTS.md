@@ -66,6 +66,12 @@ Do not duplicate those documents here; link to them instead.
   authorization must never bypass the compiled policy. Compile protections must
   reject orphaned bindings and self-lockout with stable diagnostics while
   keeping the last working policy active.
+- **Branch boundary:** Branch refs live only in bare Git and are validated with
+  deterministic git-safe names. The default branch is protected from deletion;
+  non-default deletion uses ref CAS and refuses branches with prepared check-in
+  intents. Locks stay repository-global across branches. Check-in request
+  hashes, intents, recovery, and audit metadata include the branch; config
+  policy only recompiles for default-branch commits until PR release gating.
 - **Non-blocking compile failure:** Once a config commit is finalized, policy
   compilation failure must not lose the commit or the last working compiled
   policy: set `degradedPolicy`, keep the previous snapshot, and record

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"parametron/internal/pdm/audit"
 	"parametron/internal/pdm/model"
 )
 
@@ -61,4 +62,20 @@ func (s *Store) ListProjectAuditEvents(ctx context.Context, projectID int64, act
 		return nil, fmt.Errorf("iterate audit events: %w", err)
 	}
 	return events, nil
+}
+
+// RecordAuditEvent writes one append-only audit event in its own transaction.
+func (s *Store) RecordAuditEvent(ctx context.Context, event audit.Event) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin audit transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := audit.Record(ctx, tx, event); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit audit event: %w", err)
+	}
+	return nil
 }
