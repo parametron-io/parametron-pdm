@@ -390,6 +390,63 @@ func (s *Store) SetRepoMetadataValue(ctx context.Context, params SetRepoMetadata
 	return nil
 }
 
+// DeleteRepoMetadataValueParams carries one repository metadata field reset.
+type DeleteRepoMetadataValueParams struct {
+	RepoID    int64
+	FieldKey  string
+	UpdatedBy int64
+	Origin    audit.Origin
+	IPAddress string
+	Now       time.Time
+}
+
+// DeleteRepoMetadataValue removes one stored repository metadata override and
+// records a repo.metadata_changed audit event with a null value.
+func (s *Store) DeleteRepoMetadataValue(ctx context.Context, params DeleteRepoMetadataValueParams) error {
+	if params.RepoID <= 0 || strings.TrimSpace(params.FieldKey) == "" {
+		return model.NewError("invalid_request", "repository id and field key are required")
+	}
+	now := params.Now
+	if now.IsZero() {
+		now = timeNow()
+	}
+	origin := params.Origin
+	if origin == "" {
+		origin = audit.OriginAPI
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin repo metadata delete transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM repo_metadata_values WHERE repo_id = ? AND field_key = ?`,
+		params.RepoID, params.FieldKey,
+	); err != nil {
+		return fmt.Errorf("delete repo metadata value: %w", err)
+	}
+	if err := audit.Record(ctx, tx, audit.Event{
+		Action:    "repo.metadata_changed",
+		ActorID:   optionalActorID(params.UpdatedBy),
+		ScopeType: audit.ScopeRepo,
+		ScopeID:   audit.Ptr(params.RepoID),
+		Origin:    origin,
+		IPAddress: params.IPAddress,
+		Metadata: map[string]any{
+			"fieldKey": params.FieldKey,
+			"value":    nil,
+			"removed":  true,
+		},
+		CreatedAt: now,
+	}); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit repo metadata delete: %w", err)
+	}
+	return nil
+}
+
 // GetRepoMetadataValues returns all stored metadata values for a repository
 // keyed by field key.
 func (s *Store) GetRepoMetadataValues(ctx context.Context, repoID int64) (map[string]json.RawMessage, error) {

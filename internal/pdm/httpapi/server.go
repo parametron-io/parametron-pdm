@@ -72,6 +72,8 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("GET /api/v1/projects/{project}/repos/{repo}", h.authenticate(http.HandlerFunc(h.getRepository)))
 	mux.Handle("GET /api/v1/projects/{project}/teams/{team}/members", h.authenticate(http.HandlerFunc(h.listTeamMembers)))
 	mux.Handle("PUT /api/v1/projects/{project}/teams/{team}/members", h.authenticate(http.HandlerFunc(h.replaceTeamMembers)))
+	mux.Handle("GET /api/v1/repos/{repo}/metadata", h.authenticate(http.HandlerFunc(h.getRepositoryMetadata)))
+	mux.Handle("PATCH /api/v1/repos/{repo}/metadata", h.authenticate(http.HandlerFunc(h.patchRepositoryMetadata)))
 	mux.Handle("GET /api/v1/repos/{repo}/branches", h.authenticate(http.HandlerFunc(h.listBranches)))
 	mux.Handle("POST /api/v1/repos/{repo}/branches", h.authenticate(http.HandlerFunc(h.createBranch)))
 	mux.Handle("GET /api/v1/repos/{repo}/branches/{name...}", h.authenticate(http.HandlerFunc(h.getBranch)))
@@ -826,7 +828,7 @@ func statusForCode(code string) int {
 		"unsupported_workflow", "invalid_branch_name", "invalid_branch_start",
 		"invalid_dependency_graph", "invalid_transfer_target",
 		"invalid_issue_type", "invalid_work_item_fields", "invalid_relation", "invalid_comment",
-		"invalid_pull_request", "invalid_review", "invalid_resolution":
+		"invalid_pull_request", "invalid_review", "invalid_resolution", "invalid_repo_metadata":
 		return http.StatusBadRequest
 	case "forbidden", "invalid_presigned_url":
 		return http.StatusForbidden
@@ -840,7 +842,8 @@ func statusForCode(code string) int {
 		"missing_object", "intent_prepared", "object_conflict", "invalid_job_state", "self_lockout",
 		"branch_exists", "default_branch_protected", "branch_in_use",
 		"relation_exists", "relation_cycle", "invalid_work_item_state", "conflict",
-		"merge_conflict", "approval_required", "config_repo_pr_required":
+		"merge_conflict", "approval_required", "config_repo_pr_required",
+		"workflow_guard_failed", "workflow_transition_not_allowed", "workflow_action_failed":
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError

@@ -94,6 +94,17 @@ Do not duplicate those documents here; link to them instead.
   (`config_repo_pr_required`); config PRs require policy:admin review/approval
   on release and recompile with degraded fallback/audit on invalid policy or
   protection diagnostics.
+- **Workflow boundary:** compiled repo-lifecycle and issues-pr rules evaluate
+  in declared order against evolving working metadata/fields; guard failures
+  return `409 workflow_guard_failed` with workflow/event/rule/guard context,
+  invalid metadata returns `400 invalid_repo_metadata`, and unmatched status
+  transitions return `409 workflow_transition_not_allowed`. Actions set repo
+  metadata/read-only/visibility narrowing, set Issue/PR typed fields, and
+  assign reviewers; workflow updates emit `workflow.rule_applied`/
+  `workflow.guard_failed` plus standard domain events (`*.field_changed` with
+  `source:"workflow"`, `*.reviewer_assigned`). Workflow evaluation must never
+  widen RBAC or visibility ceilings; PR events re-check config repo policy admin
+  permissions.
 - **Non-blocking compile failure:** Once a config commit is finalized, policy
   compilation failure must not lose the commit or the last working compiled
   policy: set `degradedPolicy`, keep the previous snapshot, and record

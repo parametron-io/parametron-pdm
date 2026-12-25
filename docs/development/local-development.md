@@ -177,6 +177,42 @@ the oldest eligible queued job (scope, engine version, adapter capability, and
 license-slot checks) and returns a short-lived job-scoped token used for
 artifact upload targets and completion.
 
+### Repository Metadata and Workflow Engine
+
+Repository metadata is validated against compiled `metadata/repo.yaml` and
+evaluated through compiled `workflows/repo-lifecycle.yaml` rules (guards and
+actions) on `PATCH /api/v1/repos/{repo}/metadata`; `GET` returns effective
+values (defaults overlaid by stored values).
+
+```bash
+# Set metadata / request a manual status transition
+curl -sS -X PATCH -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"status":"in-review","priority":"high"}' \
+  http://127.0.0.1:8080/api/v1/repos/$REPO/metadata
+
+# Read effective metadata
+curl -sS -H "$AUTH" http://127.0.0.1:8080/api/v1/repos/$REPO/metadata
+```
+
+Rules evaluate in declared order; conditions are checked against evolving
+working metadata. Guard failures return `409 workflow_guard_failed` with
+`workflow`, `event`, `rule`, `guard`, `failedGuards`, and details; unmatched
+status transitions return `409 workflow_transition_not_allowed`; invalid fields
+return `400 invalid_repo_metadata` diagnostics. Guards are `locks_empty`,
+`ci_passed` (latest PR/repo job passed), `metadata_required`,
+`blocking-issues-closed`, and `sub-issues-completed`. Actions are
+`set-repo-metadata`, `set-repo-readonly`, `hide-repo-from-teams`,
+`set-work-item-field`, and `assign-reviewer` (first team member by user id).
+Events include `repo.first_checkin`, `manual.transition`, `pr.approved`,
+`issue.opened`, `issue.field_changed`, `issue.sub_issues_completed`,
+`pr.opened`, `pr.review_submitted`, `pr.ci_completed`, and `pr.merged`; PR
+release is blocked by open blocking issues or sub-issues via compiled guards;
+PR open assigns the reviewer and sets `card_status`, review submission advances
+`card_status`, and field changes trigger automation with `source: workflow`
+domain events. Audit evidence is recorded as `workflow.rule_applied` and
+`workflow.guard_failed` plus standard `repo.metadata_changed`/`*.field_changed`
+events.
+
 ### Pull Requests, Reviews, Hybrid Release, and Config Gating
 
 Open PRs from a source branch into a target branch, review with `repo:approve`

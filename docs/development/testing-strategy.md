@@ -140,6 +140,21 @@ real CAD runtime, an external database, or network access.
   with resolution release, release RBAC/branch cleanup, config repo direct
   check-in 409, PR targeting default branch, approval-required gating, review
   permission, successful config release recompile, and PR event presence.
+- `internal/pdm/service` workflow coverage: repo lifecycle first-checkin and
+  manual transitions with locks_empty/ci_passed/metadata_required guard
+  pass/fail and rule-context errors, read-only done state and in-revision
+  hidden visibility narrowing, unmatched transition rejection,
+  repo.metadata_changed/workflow audit evidence, PR auto reviewer/card_status
+  on open and review submission, issue.opened/field_changed deterministic rule
+  ordering and typed field updates, issue.sub_issues_completed on closing last
+  child, PR release blocked by open blocking issues/sub-issues then released,
+  metadata validation diagnostics, and compile-time rejection of unknown
+  actions/guards/fields.
+- `internal/pdm/httpapi` workflow coverage: GET/PATCH metadata effective values
+  and validation errors, workflow_guard_failed 409 rule/guard context, passed
+  CI job transition, unmatched transition 409, metadata audit events, PR open
+  auto assignee/card_status and approval/review workflow transitions with
+  event evidence.
 
 ## Future Layers
 

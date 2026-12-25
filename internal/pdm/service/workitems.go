@@ -484,7 +484,15 @@ func (s *Service) CreateIssue(ctx context.Context, actor model.User, repoID int6
 	if err != nil {
 		return model.WorkItem{}, wrapWorkItemStorage(err)
 	}
-	return s.hydrateWorkItem(ctx, item)
+	hydrated, err := s.hydrateWorkItem(ctx, item)
+	if err != nil {
+		return model.WorkItem{}, err
+	}
+	updated, _, err := s.processIssuePRWorkflowEvent(ctx, wctx, hydrated, "issue.opened", actor, meta, now)
+	if err != nil {
+		return model.WorkItem{}, err
+	}
+	return updated, nil
 }
 
 // ListWorkItems lists repository work items deterministically by number.
@@ -702,7 +710,25 @@ func (s *Service) PatchWorkItem(ctx context.Context, actor model.User, repoID in
 	if err != nil {
 		return model.WorkItem{}, wrapWorkItemStorage(err)
 	}
-	return s.hydrateWorkItem(ctx, reloaded)
+	hydrated, err := s.hydrateWorkItem(ctx, reloaded)
+	if err != nil {
+		return model.WorkItem{}, err
+	}
+	if existing.Kind == "issue" {
+		if len(fieldChangeKeys) > 0 {
+			updated, _, wfErr := s.processIssuePRWorkflowEvent(ctx, wctx, hydrated, "issue.field_changed", actor, meta, now)
+			if wfErr != nil {
+				return model.WorkItem{}, wfErr
+			}
+			hydrated = updated
+		}
+		if stateChanged && newState == "closed" {
+			if err := s.processSubIssuesCompleted(ctx, wctx, hydrated, actor, meta, now); err != nil {
+				return model.WorkItem{}, err
+			}
+		}
+	}
+	return hydrated, nil
 }
 
 // CloseWorkItem transitions an issue to closed (idempotent).
