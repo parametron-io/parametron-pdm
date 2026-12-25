@@ -1,0 +1,66 @@
+apiVersion: parametron.pdm/v1
+kind: RolePolicy
+permissions:
+  - repo:read
+  - repo:write
+  - repo:checkout
+  - repo:checkin
+  - repo:approve
+  - repo:admin
+  - policy:admin
+  - locks:force_unlock
+  - locks:transfer
+  - work-items:read
+  - work-items:write
+  - notifications:read
+  - notifications:manage
+roles:
+  project_owner:
+    permissions:
+      - repo:read
+      - repo:write
+      - repo:checkout
+      - repo:checkin
+      - repo:approve
+      - repo:admin
+      - policy:admin
+      - locks:force_unlock
+      - locks:transfer
+      - work-items:read
+      - work-items:write
+      - notifications:read
+      - notifications:manage
+  policy_admin:
+    permissions:
+      - repo:read
+      - repo:write
+      - repo:checkout
+      - repo:checkin
+      - repo:approve
+      - repo:admin
+      - policy:admin
+      - locks:force_unlock
+      - work-items:read
+      - work-items:write
+      - notifications:read
+  mechanical:
+    permissions:
+      - repo:read
+      - repo:checkout
+      - repo:checkin
+      - work-items:read
+      - work-items:write
+      - notifications:read
+  product_team:
+    permissions:
+      - repo:read
+      - work-items:read
+      - notifications:read
+  manager:
+    permissions:
+      - repo:read
+      - repo:approve
+      - locks:transfer
+      - work-items:read
+      - work-items:write
+      - notifications:read

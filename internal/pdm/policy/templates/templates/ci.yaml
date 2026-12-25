@@ -1,0 +1,8 @@
+apiVersion: parametron.pdm/v1
+kind: JobTemplate
+jobs:
+  - name: default
+    workflow: engine
+    required_engine_version: ""
+    required_adapters:
+      - freecad

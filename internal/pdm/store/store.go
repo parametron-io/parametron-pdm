@@ -184,7 +184,8 @@ func (s *Store) CreateProject(ctx context.Context, params CreateProjectParams) (
 // GetProjectBySlug loads one project by slug.
 func (s *Store) GetProjectBySlug(ctx context.Context, slug string) (model.Project, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, slug, name, owner_id, visibility, created_at FROM projects WHERE slug = ?`, slug,
+		`SELECT id, slug, name, owner_id, visibility, config_repo_id, degraded_policy, created_at
+		 FROM projects WHERE slug = ?`, slug,
 	)
 	project, err := scanProject(row)
 	if err != nil {
@@ -199,7 +200,8 @@ func (s *Store) GetProjectBySlug(ctx context.Context, slug string) (model.Projec
 // ListProjects returns all projects ordered deterministically by slug.
 func (s *Store) ListProjects(ctx context.Context) ([]model.Project, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, slug, name, owner_id, visibility, created_at FROM projects ORDER BY slug ASC`,
+		`SELECT id, slug, name, owner_id, visibility, config_repo_id, degraded_policy, created_at
+		 FROM projects ORDER BY slug ASC`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list projects: %w", err)
@@ -226,6 +228,7 @@ type CreateRepositoryParams struct {
 	Slug          string
 	DefaultBranch string
 	Visibility    model.Visibility
+	IsConfigRepo  bool
 	ActorID       int64
 	Origin        audit.Origin
 	IPAddress     string
@@ -243,7 +246,11 @@ func (s *Store) CreateRepository(
 	if err := model.ValidateSlug(params.ProjectSlug); err != nil {
 		return model.Repository{}, err
 	}
-	if err := model.ValidateSlug(params.Slug); err != nil {
+	if params.IsConfigRepo {
+		if params.Slug != model.ConfigRepoSlug {
+			return model.Repository{}, model.NewError("invalid_slug", "config repository slug must be .parametron")
+		}
+	} else if err := model.ValidateSlug(params.Slug); err != nil {
 		return model.Repository{}, err
 	}
 	if err := model.ValidateVisibility(params.Visibility); err != nil {
@@ -286,10 +293,14 @@ func (s *Store) CreateRepository(
 
 	now := timeNow()
 	createdAt := formatTimestamp(now)
+	isConfigRepo := 0
+	if params.IsConfigRepo {
+		isConfigRepo = 1
+	}
 	result, err := tx.ExecContext(ctx,
 		`INSERT INTO repositories (project_id, slug, default_branch, visibility, is_config_repo, created_at)
-		 VALUES (?, ?, ?, ?, 0, ?)`,
-		projectID, params.Slug, params.DefaultBranch, string(params.Visibility), createdAt,
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, params.Slug, params.DefaultBranch, string(params.Visibility), isConfigRepo, createdAt,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -300,6 +311,11 @@ func (s *Store) CreateRepository(
 	id, err := result.LastInsertId()
 	if err != nil {
 		return model.Repository{}, fmt.Errorf("resolve repository id: %w", err)
+	}
+	if params.IsConfigRepo {
+		if _, err := tx.ExecContext(ctx, `UPDATE projects SET config_repo_id = ? WHERE id = ?`, id, projectID); err != nil {
+			return model.Repository{}, fmt.Errorf("link project config repository: %w", err)
+		}
 	}
 
 	if beforeCommit != nil {
@@ -321,6 +337,7 @@ func (s *Store) CreateRepository(
 			"projectSlug":   params.ProjectSlug,
 			"visibility":    string(params.Visibility),
 			"defaultBranch": params.DefaultBranch,
+			"isConfigRepo":  params.IsConfigRepo,
 		},
 		CreatedAt: now,
 	}); err != nil {
@@ -336,7 +353,7 @@ func (s *Store) CreateRepository(
 		Slug:          params.Slug,
 		DefaultBranch: params.DefaultBranch,
 		Visibility:    params.Visibility,
-		IsConfigRepo:  false,
+		IsConfigRepo:  params.IsConfigRepo,
 		CreatedAt:     createdAt,
 	}, nil
 }
@@ -398,10 +415,19 @@ type scanner interface {
 func scanProject(row scanner) (model.Project, error) {
 	var project model.Project
 	var visibility string
-	if err := row.Scan(&project.ID, &project.Slug, &project.Name, &project.OwnerID, &visibility, &project.CreatedAt); err != nil {
+	var configRepoID sql.NullInt64
+	var degradedPolicy int
+	if err := row.Scan(
+		&project.ID, &project.Slug, &project.Name, &project.OwnerID, &visibility,
+		&configRepoID, &degradedPolicy, &project.CreatedAt,
+	); err != nil {
 		return model.Project{}, err
 	}
 	project.Visibility = model.Visibility(visibility)
+	if configRepoID.Valid {
+		project.ConfigRepoID = configRepoID.Int64
+	}
+	project.DegradedPolicy = degradedPolicy != 0
 	return project, nil
 }
 

@@ -58,6 +58,7 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("POST /api/v1/projects", h.authenticate(http.HandlerFunc(h.createProject)))
 	mux.Handle("GET /api/v1/projects", h.authenticate(http.HandlerFunc(h.listProjects)))
 	mux.Handle("GET /api/v1/projects/{project}", h.authenticate(http.HandlerFunc(h.getProject)))
+	mux.Handle("POST /api/v1/projects/{project}/policy/validate", h.authenticate(http.HandlerFunc(h.validateProjectPolicy)))
 	mux.Handle("POST /api/v1/projects/{project}/repos", h.authenticate(http.HandlerFunc(h.createRepository)))
 	mux.Handle("GET /api/v1/projects/{project}/repos", h.authenticate(http.HandlerFunc(h.listRepositories)))
 	mux.Handle("GET /api/v1/projects/{project}/repos/{repo}", h.authenticate(http.HandlerFunc(h.getRepository)))
@@ -188,6 +189,24 @@ func (h *Handler) getProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, project)
+}
+
+type validatePolicyRequest struct {
+	Files map[string]string `json:"files"`
+}
+
+func (h *Handler) validateProjectPolicy(w http.ResponseWriter, r *http.Request) {
+	var req validatePolicyRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	result, err := h.service.ValidateProjectPolicy(r.Context(), r.PathValue("project"), req.Files)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (h *Handler) createRepository(w http.ResponseWriter, r *http.Request) {
@@ -568,7 +587,7 @@ func statusForCode(code string) int {
 		return http.StatusForbidden
 	case "invalid_job_token":
 		return http.StatusUnauthorized
-	case "not_found", "object_not_found":
+	case "not_found", "object_not_found", "config_repo_not_found":
 		return http.StatusNotFound
 	case "project_exists", "repository_exists", "stale_base", "lock_conflict", "lock_not_held",
 		"idempotency_conflict", "request_hash_mismatch", "path_exists", "path_not_found",

@@ -1,0 +1,10 @@
+apiVersion: parametron.pdm/v1
+kind: LockPolicy
+lease_hours: 24
+heartbeat_interval_minutes: 15
+exclude_paths:
+  - library/**
+force_unlock:
+  permission: locks:force_unlock
+transfer:
+  permission: locks:transfer

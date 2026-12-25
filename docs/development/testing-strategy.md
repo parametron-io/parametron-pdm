@@ -65,6 +65,18 @@ real CAD runtime, an external database, or network access.
   controlled external runtime (locks, edit/check-in, stale base, runtime
   failure, deterministic/idempotent identities, audit queries, orphan recovery).
   See [Hello CAD End-to-End Proof](hello-cad-e2e.md).
+- `internal/pdm/policy`: `.parametron` config schemas and validation diagnostics
+  (unknown fields, duplicate keys, invalid values, cross-file references),
+  default embedded template tree, canonical compiled policy determinism.
+- `internal/pdm/service` and `internal/pdm/store` policy coverage: project
+  bootstrap commits `.parametron` through the existing workspace/audit flow,
+  compiled snapshot canonical equality, validate-without-persist, idempotent
+  compile no-op, degraded fallback keeping the last working policy, recovery on
+  valid config check-in, and policy compile audit metadata.
+- `internal/pdm/httpapi` policy coverage: `POST
+  /api/v1/projects/{project}/policy/validate` snapshot and current-head
+  validation, auth/missing-project/unknown-request-field errors, and config
+  repository exposure via repository endpoints.
 
 ## Future Layers
 

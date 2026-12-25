@@ -139,13 +139,13 @@ func TestCheckoutCheckinRoundTripWithFileLocksAndObjectStorage(t *testing.T) {
 	}
 
 	var acquired, releasedCount, checkins int
-	if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = 'repo.lock_acquired'`).Scan(&acquired); err != nil {
+	if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = 'repo.lock_acquired' AND scope_id = ?`, repo.ID).Scan(&acquired); err != nil {
 		t.Fatalf("count lock audits: %v", err)
 	}
-	if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = 'repo.lock_released'`).Scan(&releasedCount); err != nil {
+	if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = 'repo.lock_released' AND scope_id = ?`, repo.ID).Scan(&releasedCount); err != nil {
 		t.Fatalf("count release audits: %v", err)
 	}
-	if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = 'repo.checkin'`).Scan(&checkins); err != nil {
+	if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = 'repo.checkin' AND scope_id = ?`, repo.ID).Scan(&checkins); err != nil {
 		t.Fatalf("count checkin audits: %v", err)
 	}
 	if acquired != 3 || releasedCount != 2 || checkins != 2 {
@@ -309,7 +309,7 @@ func TestCheckinIdempotencyAndValidationErrors(t *testing.T) {
 		t.Fatalf("replay result %+v != first %+v", replay, first)
 	}
 	var checkinAudits int
-	if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = 'repo.checkin'`).Scan(&checkinAudits); err != nil {
+	if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = 'repo.checkin' AND scope_id = ?`, repo.ID).Scan(&checkinAudits); err != nil {
 		t.Fatalf("count audits: %v", err)
 	}
 	if checkinAudits != 1 {
@@ -505,7 +505,7 @@ func TestConcurrentDisjointLockCheckinsSerializeBranchRef(t *testing.T) {
 		}
 	}
 	var checkinAudits int
-	if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = 'repo.checkin'`).Scan(&checkinAudits); err != nil {
+	if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = 'repo.checkin' AND scope_id = ?`, repo.ID).Scan(&checkinAudits); err != nil {
 		t.Fatalf("count audits: %v", err)
 	}
 	if checkinAudits != 3 {

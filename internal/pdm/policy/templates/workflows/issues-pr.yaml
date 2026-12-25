@@ -1,0 +1,25 @@
+apiVersion: parametron.pdm/v1
+kind: IssuePRWorkflow
+rules:
+  - name: auto-assign-pr-reviewer
+    event: pr.opened
+    actions:
+      - type: assign-reviewer
+        team: managers
+      - type: set-work-item-field
+        field: card_status
+        value: in-review
+  - name: request-review-status
+    event: pr.review_submitted
+    when:
+      field: card_status
+      equals: in-review
+    actions:
+      - type: set-work-item-field
+        field: card_status
+        value: done
+  - name: release-guards
+    event: pr.merged
+    guards:
+      - blocking-issues-closed
+      - sub-issues-completed

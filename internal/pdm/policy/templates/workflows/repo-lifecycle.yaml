@@ -1,0 +1,50 @@
+apiVersion: parametron.pdm/v1
+kind: RepoWorkflow
+rules:
+  - name: first-checkin-in-progress
+    event: repo.first_checkin
+    guards:
+      - locks_empty
+    actions:
+      - type: set-repo-metadata
+        field: status
+        value: in-progress
+  - name: submit-for-review
+    event: manual.transition
+    when:
+      field: status
+      equals: in-progress
+    guards:
+      - locks_empty
+      - ci_passed
+    actions:
+      - type: set-repo-metadata
+        field: status
+        value: in-review
+  - name: approve-release
+    event: pr.approved
+    when:
+      field: status
+      equals: in-review
+    guards:
+      - locks_empty
+      - ci_passed
+      - metadata_required
+    actions:
+      - type: set-repo-metadata
+        field: status
+        value: done
+  - name: start-revision
+    event: manual.transition
+    when:
+      field: status
+      equals: done
+    guards:
+      - locks_empty
+    actions:
+      - type: set-repo-metadata
+        field: status
+        value: in-revision
+      - type: hide-repo-from-teams
+        teams:
+          - product-team

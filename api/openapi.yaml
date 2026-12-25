@@ -106,6 +106,37 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+  /api/v1/projects/{project}/policy/validate:
+    parameters:
+      - $ref: "#/components/parameters/project"
+    post:
+      operationId: validateProjectPolicy
+      summary: Validate a .parametron config snapshot without persisting it
+      description: |
+        When `files` is provided, validates that complete candidate config file
+        snapshot (path to full file content) and returns deterministic
+        diagnostics. When `files` is omitted or empty, validates the current
+        `.parametron` repository head. Validation never mutates the compiled
+        policy or project degraded state.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PolicyValidateRequest"
+      responses:
+        "200":
+          description: Validation result with deterministic diagnostics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PolicyValidationResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/v1/projects/{project}/repos:
     parameters:
       - $ref: "#/components/parameters/project"
@@ -729,7 +760,7 @@ components:
       enum: [private, internal, public]
     Project:
       type: object
-      required: [id, slug, name, ownerId, visibility, createdAt]
+      required: [id, slug, name, ownerId, visibility, degradedPolicy, createdAt]
       properties:
         id:
           type: integer
@@ -741,6 +772,12 @@ components:
           type: integer
         visibility:
           $ref: "#/components/schemas/Visibility"
+        configRepoId:
+          type: integer
+          description: Database id of the project's `.parametron` config repository
+        degradedPolicy:
+          type: boolean
+          description: True when the last config compile failed and the prior compiled policy remains active
         createdAt:
           type: string
           format: date-time
@@ -768,6 +805,10 @@ components:
       type: object
       required: [slug, name]
       additionalProperties: false
+      description: |
+        Creates a project and bootstraps its `.parametron` configuration
+        repository (slug `.parametron`, `isConfigRepo=true`) with the default
+        template tree committed and compiled into `compiled_policies`.
       properties:
         slug:
           type: string
@@ -777,6 +818,38 @@ components:
           type: string
         visibility:
           $ref: "#/components/schemas/Visibility"
+    PolicyValidateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        files:
+          type: object
+          additionalProperties:
+            type: string
+          description: Complete candidate config file snapshot keyed by config path
+    PolicyDiagnostic:
+      type: object
+      required: [code, file, path, message]
+      properties:
+        code:
+          type: string
+          description: Stable diagnostic code (for example missing_file, invalid_yaml, unknown_field, duplicate_key, invalid_value, invalid_pattern, missing_required, duplicate_value, unknown_reference, unexpected_field)
+        file:
+          type: string
+        path:
+          type: string
+        message:
+          type: string
+    PolicyValidationResult:
+      type: object
+      required: [valid, diagnostics]
+      properties:
+        valid:
+          type: boolean
+        diagnostics:
+          type: array
+          items:
+            $ref: "#/components/schemas/PolicyDiagnostic"
     CreateRepositoryRequest:
       type: object
       required: [slug]

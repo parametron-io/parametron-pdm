@@ -1,0 +1,15 @@
+apiVersion: parametron.pdm/v1
+kind: TeamCatalog
+teams:
+  - slug: mechanical
+    name: Mechanical Engineering
+    description: Design and CAD execution team
+    role: mechanical
+  - slug: product-team
+    name: Product Team
+    description: Product and portfolio stakeholders
+    role: product_team
+  - slug: managers
+    name: Managers
+    description: Reviewers and release approvers
+    role: manager

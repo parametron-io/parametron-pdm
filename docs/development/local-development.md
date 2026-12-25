@@ -177,6 +177,30 @@ the oldest eligible queued job (scope, engine version, adapter capability, and
 license-slot checks) and returns a short-lived job-scoped token used for
 artifact upload targets and completion.
 
+### Project `.parametron` Configuration and Policy Validation
+
+Creating a project bootstraps a reserved `.parametron` repository containing
+the default policy template tree (`rbac/`, `metadata/`, `workflows/`,
+`notifications/`, `policies/lock.yaml`, `templates/`). The template is
+committed through the normal object-storage/bare-Git/checkout/check-in flow and
+compiled into `compiled_policies`; project responses expose `configRepoId` and
+`degradedPolicy`.
+
+Validate a candidate config snapshot without persisting anything:
+
+```bash
+curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"files":{"rbac/teams.yaml":"...","rbac/roles.yaml":"...", "...": "..."}}' \
+  http://127.0.0.1:8080/api/v1/projects/$PROJECT/policy/validate
+```
+
+Send `{}` to validate the current `.parametron` head. The response contains
+`{"valid": bool, "diagnostics": [{code, file, path, message}]}` with
+deterministic ordering. Invalid committed config changes keep the last working
+compiled policy active, set `degradedPolicy=true`, and record a
+`policy_compile_failed` audit event with structured diagnostics; a later valid
+config check-in clears the degraded state and records `policy_compiled`.
+
 ### Hello CAD End-to-End Proof
 
 The Phase 1 exit proof runs the full flow with the committed

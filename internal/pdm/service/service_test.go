@@ -133,7 +133,7 @@ func TestCreateRepositoryInitializesBareGitAndDefaultsToPrivate(t *testing.T) {
 	}
 
 	var metadataJSON string
-	if err := fx.db.QueryRowContext(ctx, `SELECT metadata_json FROM audit_events WHERE action = 'repo.created'`).
+	if err := fx.db.QueryRowContext(ctx, `SELECT metadata_json FROM audit_events WHERE action = 'repo.created' AND scope_id = ?`, repository.ID).
 		Scan(&metadataJSON); err != nil {
 		t.Fatalf("load repo.created audit: %v", err)
 	}
@@ -225,7 +225,7 @@ func TestCreateRepositoryRollsBackWhenBareGitInitFails(t *testing.T) {
 		t.Fatalf("repository row should be rolled back; code=%q err=%v", model.Code(err), err)
 	}
 	var repoAuditCount int
-	if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = 'repo.created'`).Scan(&repoAuditCount); err != nil {
+	if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = 'repo.created' AND metadata_json LIKE '%"slug":"part-x"%'`).Scan(&repoAuditCount); err != nil {
 		t.Fatalf("count repo audit: %v", err)
 	}
 	if repoAuditCount != 0 {
