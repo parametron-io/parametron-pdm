@@ -72,6 +72,10 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("GET /api/v1/projects/{project}/repos/{repo}", h.authenticate(http.HandlerFunc(h.getRepository)))
 	mux.Handle("GET /api/v1/projects/{project}/teams/{team}/members", h.authenticate(http.HandlerFunc(h.listTeamMembers)))
 	mux.Handle("PUT /api/v1/projects/{project}/teams/{team}/members", h.authenticate(http.HandlerFunc(h.replaceTeamMembers)))
+	mux.Handle("GET /api/v1/repos/{repo}/branches", h.authenticate(http.HandlerFunc(h.listBranches)))
+	mux.Handle("POST /api/v1/repos/{repo}/branches", h.authenticate(http.HandlerFunc(h.createBranch)))
+	mux.Handle("GET /api/v1/repos/{repo}/branches/{name...}", h.authenticate(http.HandlerFunc(h.getBranch)))
+	mux.Handle("DELETE /api/v1/repos/{repo}/branches/{name...}", h.authenticate(http.HandlerFunc(h.deleteBranch)))
 	mux.Handle("POST /api/v1/repos/{repo}/checkout", h.authenticate(http.HandlerFunc(h.checkout)))
 	mux.Handle("POST /api/v1/repos/{repo}/checkin", h.authenticate(http.HandlerFunc(h.checkin)))
 	mux.Handle("POST /api/v1/repos/{repo}/objects", h.authenticate(http.HandlerFunc(h.createUploadTarget)))
@@ -239,6 +243,71 @@ func (h *Handler) replaceTeamMembers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := h.service.ReplaceTeamMembers(r.Context(), requestActor(r), r.PathValue("project"), r.PathValue("team"), req, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (h *Handler) listBranches(w http.ResponseWriter, r *http.Request) {
+	repoID, ok := repositoryIDFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	result, err := h.service.ListBranches(r.Context(), requestActor(r), repoID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	if result.Branches == nil {
+		result.Branches = []model.Branch{}
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (h *Handler) getBranch(w http.ResponseWriter, r *http.Request) {
+	repoID, ok := repositoryIDFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	branch, err := h.service.GetBranch(r.Context(), requestActor(r), repoID, r.PathValue("name"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, branch)
+}
+
+func (h *Handler) createBranch(w http.ResponseWriter, r *http.Request) {
+	repoID, ok := repositoryIDFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	var req service.CreateBranchInput
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	branch, err := h.service.CreateBranch(r.Context(), requestActor(r), repoID, req, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.Header().Set("Location", "/api/v1/repos/"+strconv.FormatInt(repoID, 10)+"/branches/"+branch.Name)
+	writeJSON(w, http.StatusCreated, branch)
+}
+
+func (h *Handler) deleteBranch(w http.ResponseWriter, r *http.Request) {
+	repoID, ok := repositoryIDFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	result, err := h.service.DeleteBranch(r.Context(), requestActor(r), repoID, r.PathValue("name"), requestMeta(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -636,17 +705,18 @@ func statusForCode(code string) int {
 		"unsupported_lock_scope", "invalid_path", "invalid_sha256", "invalid_change",
 		"invalid_idempotency_key", "invalid_base_commit", "digest_mismatch",
 		"invalid_runner_name", "invalid_scope", "invalid_commit", "invalid_job_status", "invalid_artifact",
-		"unsupported_workflow":
+		"unsupported_workflow", "invalid_branch_name", "invalid_branch_start":
 		return http.StatusBadRequest
 	case "forbidden", "invalid_presigned_url":
 		return http.StatusForbidden
 	case "invalid_job_token":
 		return http.StatusUnauthorized
-	case "not_found", "object_not_found", "config_repo_not_found", "team_not_found", "user_not_found":
+	case "not_found", "object_not_found", "config_repo_not_found", "team_not_found", "user_not_found", "branch_not_found":
 		return http.StatusNotFound
 	case "project_exists", "repository_exists", "stale_base", "lock_conflict", "lock_not_held",
 		"idempotency_conflict", "request_hash_mismatch", "path_exists", "path_not_found",
-		"missing_object", "intent_prepared", "object_conflict", "invalid_job_state", "self_lockout":
+		"missing_object", "intent_prepared", "object_conflict", "invalid_job_state", "self_lockout",
+		"branch_exists", "default_branch_protected", "branch_in_use":
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError

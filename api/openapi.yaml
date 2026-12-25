@@ -283,6 +283,149 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/branches:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+    get:
+      operationId: listBranches
+      summary: List repository branches in deterministic name order
+      description: Includes the logical default branch even when the repository is unborn; requires repo read access.
+      responses:
+        "200":
+          description: Branch list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BranchListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Repository read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      operationId: createBranch
+      summary: Create a branch from a branch or commit start point
+      description: Requires repo:write (.parametron additionally requires policy:admin); defaults to the default branch head and uses ref CAS.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBranchRequest"
+      responses:
+        "201":
+          description: Branch created
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Branch"
+        "400":
+          description: Invalid branch name or start point (invalid_branch_name, invalid_branch_start)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Repository write permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Branch already exists (branch_exists)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/branches/{name}:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - name: name
+        in: path
+        required: true
+        description: Branch name; slash-separated names are supported
+        schema:
+          type: string
+    get:
+      operationId: getBranch
+      summary: Get one branch and its current head commit
+      responses:
+        "200":
+          description: Branch
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Branch"
+        "400":
+          description: Invalid branch name (invalid_branch_name)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Repository read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Branch not found (branch_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: deleteBranch
+      summary: Delete a non-default branch with ref CAS and prepared-intent safety
+      description: Requires repo:write (.parametron additionally requires policy:admin); default branch is protected.
+      responses:
+        "200":
+          description: Branch deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteBranchResult"
+        "400":
+          description: Invalid branch name (invalid_branch_name)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Repository write permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Branch not found (branch_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Default branch protected or branch has a prepared check-in intent (default_branch_protected, branch_in_use)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/repos/{repo}/checkout:
     parameters:
       - $ref: "#/components/parameters/repoId"
@@ -995,6 +1138,50 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Repository"
+    Branch:
+      type: object
+      required: [name, default]
+      properties:
+        name:
+          type: string
+        head_commit_sha:
+          type: string
+          description: Branch head commit; omitted for an unborn default branch
+        default:
+          type: boolean
+    BranchListResponse:
+      type: object
+      required: [repo_id, branches]
+      properties:
+        repo_id:
+          type: integer
+        branches:
+          type: array
+          items:
+            $ref: "#/components/schemas/Branch"
+    CreateBranchRequest:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          description: Branch name validated with deterministic git-safe rules
+        start_point:
+          type: string
+          description: Existing branch name or full commit SHA; defaults to the default branch head
+    DeleteBranchResult:
+      type: object
+      required: [repo_id, name, deleted, previous_head_commit_sha]
+      properties:
+        repo_id:
+          type: integer
+        name:
+          type: string
+        deleted:
+          type: boolean
+        previous_head_commit_sha:
+          type: string
     CheckoutRequest:
       type: object
       required: [paths]
@@ -1004,6 +1191,9 @@ components:
           type: string
           enum: [file]
           default: file
+        branch:
+          type: string
+          description: Branch to check out; defaults to repositories.default_branch. Locks remain repository-global across branches.
         paths:
           type: array
           minItems: 1
@@ -1071,6 +1261,9 @@ components:
       required: [idempotency_key, changes]
       additionalProperties: false
       properties:
+        branch:
+          type: string
+          description: Branch to commit on; defaults to repositories.default_branch. Included in request_hash and check-in intent identity.
         base_commit_sha:
           type: string
         idempotency_key:
@@ -1154,9 +1347,12 @@ components:
       type: object
       additionalProperties: false
       properties:
+        branch:
+          type: string
+          description: Branch whose head is used when commit_sha is omitted; validated to exist and audited in job.queued
         commit_sha:
           type: string
-          description: Full commit object id; defaults to current default-branch head
+          description: Full commit object id; defaults to the selected branch head (or default branch head)
         trigger_event:
           type: string
           default: manual

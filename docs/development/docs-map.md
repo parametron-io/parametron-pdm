@@ -32,6 +32,7 @@ are maintained in `parametron-docs`:
 | Runner protocol and job lifecycle | [ADR 0007](../decisions/0007-runner-protocol-and-job-lifecycle.md) |
 | `.parametron` project config repository and policy compiler | [ADR 0008](../decisions/0008-config-repository-and-policy-compiler.md) |
 | Declarative RBAC, team membership, and effective permissions | [ADR 0009](../decisions/0009-declarative-rbac-and-effective-permissions.md) |
+| Repository branch model and branch-aware workspace flows | [ADR 0010](../decisions/0010-branch-model-and-branch-aware-flows.md) |
 
 ## OpenAPI
 

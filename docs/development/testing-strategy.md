@@ -90,6 +90,17 @@ real CAD runtime, an external database, or network access.
 - `internal/pdm/store` membership and metadata storage tests: replacement
   added/removed sets, deterministic ordering, user validation, and audit
   metadata.
+- `internal/pdm/service` branch coverage: branch name validation, branch
+  lifecycle/permissions/audit, unborn default branch listing, default-branch
+  protection, prepared-intent deletion safety, branch-aware checkout/check-in
+  with independent heads and idempotent replay, request-hash branch identity,
+  global lock conflict across branches, disjoint stale-base rebase and overlap
+  conflict on a branch, branch-aware recovery finalization, and branch-aware job
+  triggering with audit metadata.
+- `internal/pdm/httpapi` branch coverage: branch CRUD/list/get, slash-named
+  branch routes, branch checkout/check-in, branch job trigger, error codes
+  (`branch_exists`, `branch_not_found`, `invalid_branch_name`,
+  `invalid_branch_start`, `default_branch_protected`).
 
 ## Future Layers
 

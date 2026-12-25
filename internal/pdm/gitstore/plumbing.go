@@ -423,3 +423,52 @@ func FindCommitByIntent(ctx context.Context, repoDir, branch, idempotencyKey str
 	}
 	return "", nil
 }
+
+// BranchRef is one branch ref and its head commit.
+type BranchRef struct {
+	Name   string
+	Commit string
+}
+
+// ListBranches returns all existing refs under refs/heads sorted by name.
+func ListBranches(ctx context.Context, repoDir string) ([]BranchRef, error) {
+	result, err := runGit(ctx, repoDir, nil, nil, "for-each-ref", "--format=%(refname:short)%00%(objectname)", "refs/heads")
+	if err != nil {
+		return nil, err
+	}
+	refs := make([]BranchRef, 0)
+	for _, line := range strings.Split(string(result.stdout), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "\x00", 2)
+		if len(parts) != 2 {
+			return nil, fmt.Errorf("malformed branch ref record %q", line)
+		}
+		name := strings.TrimSpace(parts[0])
+		commit := strings.TrimSpace(parts[1])
+		if err := validateBranch(name); err != nil {
+			return nil, err
+		}
+		if !gitObjectIDPattern.MatchString(commit) {
+			return nil, fmt.Errorf("unexpected branch object id %q", commit)
+		}
+		refs = append(refs, BranchRef{Name: name, Commit: commit})
+	}
+	sort.Slice(refs, func(i, j int) bool { return refs[i].Name < refs[j].Name })
+	return refs, nil
+}
+
+// DeleteRefCAS deletes refs/heads/<branch> only when it currently points at
+// expectedCommit. An empty expectedCommit is rejected to preserve CAS safety.
+func DeleteRefCAS(ctx context.Context, repoDir, branch, expectedCommit string) error {
+	if err := validateBranch(branch); err != nil {
+		return err
+	}
+	if !gitObjectIDPattern.MatchString(expectedCommit) {
+		return fmt.Errorf("invalid expected commit id %q", expectedCommit)
+	}
+	_, err := runGit(ctx, repoDir, nil, nil, "update-ref", "-d", "refs/heads/"+branch, expectedCommit)
+	return err
+}

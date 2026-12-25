@@ -461,6 +461,7 @@ func (s *Service) ListProjectAuditEvents(ctx context.Context, actor model.User, 
 
 // CreateJobInput is the API input for triggering a repository job.
 type CreateJobInput struct {
+	Branch                string   `json:"branch,omitempty"`
 	CommitSHA             string   `json:"commit_sha"`
 	TriggerEvent          string   `json:"trigger_event"`
 	WorkflowName          string   `json:"workflow_name"`
@@ -484,6 +485,13 @@ func (s *Service) CreateJob(
 	if _, err := s.requireLoadedRepoPermission(ctx, actor, repo, PermissionRepoWrite); err != nil {
 		return model.Job{}, err
 	}
+	requestedBranch := strings.TrimSpace(input.Branch)
+	branch := strings.TrimSpace(requestedBranch)
+	if branch == "" {
+		branch = repo.DefaultBranch
+	} else if err := model.ValidateBranchName(branch); err != nil {
+		return model.Job{}, err
+	}
 	workflowName := strings.TrimSpace(input.WorkflowName)
 	if workflowName == "" {
 		workflowName = "engine"
@@ -494,8 +502,20 @@ func (s *Service) CreateJob(
 
 	commitSHA := strings.TrimSpace(input.CommitSHA)
 	repoDir := gitstore.BarePath(s.gitRoot, repo.ID)
+	if requestedBranch != "" {
+		head, exists, err := gitstore.Head(ctx, repoDir, requestedBranch)
+		if err != nil {
+			return model.Job{}, model.NewError("storage_failed", "read branch head failed")
+		}
+		if !exists {
+			return model.Job{}, model.ErrBranchNotFound
+		}
+		if commitSHA == "" {
+			commitSHA = head
+		}
+	}
 	if commitSHA == "" {
-		head, exists, err := gitstore.Head(ctx, repoDir, repo.DefaultBranch)
+		head, exists, err := gitstore.Head(ctx, repoDir, branch)
 		if err != nil {
 			return model.Job{}, model.NewError("storage_failed", "read repository head failed")
 		}
@@ -524,6 +544,7 @@ func (s *Service) CreateJob(
 	return s.store.CreateJob(ctx, store.CreateJobParams{
 		RepoID:                repo.ID,
 		CommitSHA:             commitSHA,
+		Branch:                branch,
 		TriggerEvent:          triggerEvent,
 		WorkflowName:          workflowName,
 		RequiredEngineVersion: strings.TrimSpace(input.RequiredEngineVersion),

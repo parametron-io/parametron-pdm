@@ -73,8 +73,12 @@ func (s *Service) RunRecovery(ctx context.Context, opts RecoveryOptions) (Recove
 			}
 			return result, err
 		}
+		branch := intent.Branch
+		if branch == "" {
+			branch = repo.DefaultBranch
+		}
 		repoDir := gitstore.BarePath(s.gitRoot, repo.ID)
-		commit, err := gitstore.FindCommitByIntent(ctx, repoDir, repo.DefaultBranch, intent.IdempotencyKey)
+		commit, err := gitstore.FindCommitByIntent(ctx, repoDir, branch, intent.IdempotencyKey)
 		if err != nil {
 			return result, fmt.Errorf("find commit for prepared intent: %w", err)
 		}
@@ -97,7 +101,7 @@ func (s *Service) RunRecovery(ctx context.Context, opts RecoveryOptions) (Recove
 			actorID = *intent.ActorID
 		}
 		origin := auditOrigin(intent.Origin)
-		unlock := s.locks.lock(fmt.Sprintf("%d/%s", repo.ID, repo.DefaultBranch))
+		unlock := s.locks.lock(fmt.Sprintf("%d/%s", repo.ID, branch))
 		err = s.finalizeFromCommit(ctx, repo, intent, commit, changes, actorID, origin, intent.IPAddress, opts.Now)
 		unlock()
 		if err != nil {
