@@ -17,8 +17,11 @@ CAD-native operations.
 
 ## Status
 
-Initial implementation bootstrap. The canonical design and ownership documents
-live in `parametron-docs`:
+Initial implementation bootstrap. Implemented so far: `/healthz`, fixed
+bootstrap identity with bearer-token authentication, project and repository
+persistence with visibility ceiling enforcement, bare Git repository
+initialization, and append-only audit events. The canonical design and
+ownership documents live in `parametron-docs`:
 
 - [PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md)
 - [System Overview](https://github.com/parametron-io/parametron-docs/blob/main/docs/architecture/system-overview.md)
@@ -33,6 +36,11 @@ Implementation decisions for this repository are recorded in
 | --- | --- |
 | `cmd/parametron-pdm/` | PDM HTTP server entry point |
 | `internal/pdm/config/` | Server configuration parsing |
+| `internal/pdm/model/` | Domain types, visibility ceiling, slug validation, and stable error codes |
+| `internal/pdm/audit/` | Append-only audit event writer |
+| `internal/pdm/gitstore/` | Bare Git repository initialization on local disk |
+| `internal/pdm/store/` | SQLite persistence and transactional domain writes |
+| `internal/pdm/service/` | Project and repository flows with bare Git coordination |
 | `internal/pdm/storage/` | SQLite storage, embedded migrations, and core schema |
 | `internal/pdm/httpapi/` | Product-facing HTTP API handlers |
 | `api/openapi.yaml` | OpenAPI surface description |

@@ -14,7 +14,9 @@ import (
 
 	"parametron/internal/pdm/config"
 	"parametron/internal/pdm/httpapi"
+	"parametron/internal/pdm/service"
 	"parametron/internal/pdm/storage"
+	"parametron/internal/pdm/store"
 )
 
 func main() {
@@ -47,9 +49,21 @@ func run(args []string) error {
 		return fmt.Errorf("migrate storage: %w", err)
 	}
 
+	pdmStore := store.New(db)
+	bootstrapUser, err := pdmStore.EnsureBootstrapUser(ctx, config.BootstrapUsername, config.BootstrapEmail)
+	if err != nil {
+		return fmt.Errorf("ensure bootstrap user: %w", err)
+	}
+	pdmService := service.New(pdmStore, filepath.Join(cfg.DataDir, "git"))
+
 	server := &http.Server{
-		Addr:              cfg.Addr,
-		Handler:           httpapi.NewHandler(db),
+		Addr: cfg.Addr,
+		Handler: httpapi.NewHandler(httpapi.Config{
+			DB:             db,
+			Service:        pdmService,
+			BootstrapToken: cfg.BootstrapToken,
+			BootstrapUser:  bootstrapUser,
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -62,7 +76,7 @@ func run(args []string) error {
 		}
 	}()
 
-	slog.Info("parametron-pdm listening", "addr", cfg.Addr, "dataDir", cfg.DataDir)
+	slog.Info("parametron-pdm listening", "addr", cfg.Addr, "dataDir", cfg.DataDir, "bootstrapUser", bootstrapUser.Username)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

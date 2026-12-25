@@ -1,0 +1,449 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"parametron/internal/pdm/audit"
+	"parametron/internal/pdm/model"
+	"parametron/internal/pdm/storage"
+)
+
+// Store is the SQL persistence layer for PDM metadata. It writes audit events
+// in the same transaction as the domain mutation they describe.
+type Store struct {
+	db *storage.DB
+}
+
+// New builds a Store over an opened, migrated PDM database.
+func New(db *storage.DB) *Store {
+	return &Store{db: db}
+}
+
+func timeNow() time.Time {
+	return time.Now().UTC()
+}
+
+func formatTimestamp(t time.Time) string {
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+// EnsureBootstrapUser creates the fixed Phase 1 bootstrap identity if it does
+// not exist and returns it. It is idempotent.
+func (s *Store) EnsureBootstrapUser(ctx context.Context, username, email string) (model.User, error) {
+	username = strings.TrimSpace(username)
+	email = strings.TrimSpace(email)
+	if username == "" || email == "" {
+		return model.User{}, model.NewError("invalid_request", "bootstrap username and email are required")
+	}
+
+	user, err := s.GetUserByUsername(ctx, username)
+	if err == nil {
+		return user, nil
+	}
+	if model.Code(err) != "not_found" {
+		return model.User{}, err
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return model.User{}, fmt.Errorf("begin bootstrap user transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	createdAt := formatTimestamp(timeNow())
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO users (username, email, password_hash, is_instance_admin, created_at)
+		 VALUES (?, ?, '', 1, ?)`, username, email, createdAt,
+	)
+	if err != nil {
+		if isUniqueConstraint(err) {
+			_ = tx.Rollback()
+			existing, lookupErr := s.GetUserByUsername(ctx, username)
+			if lookupErr == nil {
+				return existing, nil
+			}
+			return model.User{}, fmt.Errorf("insert bootstrap user: %w", err)
+		}
+		return model.User{}, fmt.Errorf("insert bootstrap user: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return model.User{}, fmt.Errorf("commit bootstrap user: %w", err)
+	}
+	return s.GetUserByUsername(ctx, username)
+}
+
+// GetUserByUsername loads one user by username.
+func (s *Store) GetUserByUsername(ctx context.Context, username string) (model.User, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, username, email, is_instance_admin, created_at FROM users WHERE username = ?`, username,
+	)
+	var user model.User
+	var isAdmin int
+	if err := row.Scan(&user.ID, &user.Username, &user.Email, &isAdmin, &user.CreatedAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.User{}, model.ErrNotFound
+		}
+		return model.User{}, fmt.Errorf("load user %q: %w", username, err)
+	}
+	user.IsInstanceAdmin = isAdmin != 0
+	return user, nil
+}
+
+// CreateProjectParams carries the validated inputs for one project.
+type CreateProjectParams struct {
+	Slug       string
+	Name       string
+	Visibility model.Visibility
+	OwnerID    int64
+	Origin     audit.Origin
+	IPAddress  string
+}
+
+// CreateProject inserts a project and its project.created audit event in one
+// transaction.
+func (s *Store) CreateProject(ctx context.Context, params CreateProjectParams) (model.Project, error) {
+	if err := model.ValidateSlug(params.Slug); err != nil {
+		return model.Project{}, err
+	}
+	if err := model.ValidateName(params.Name); err != nil {
+		return model.Project{}, err
+	}
+	if err := model.ValidateVisibility(params.Visibility); err != nil {
+		return model.Project{}, err
+	}
+	if params.OwnerID <= 0 {
+		return model.Project{}, model.NewError("invalid_request", "project owner is required")
+	}
+	name := strings.TrimSpace(params.Name)
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return model.Project{}, fmt.Errorf("begin project transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	exists, err := slugExists(ctx, tx, `SELECT 1 FROM projects WHERE slug = ?`, params.Slug)
+	if err != nil {
+		return model.Project{}, fmt.Errorf("check project slug: %w", err)
+	}
+	if exists {
+		return model.Project{}, model.ErrProjectExists
+	}
+
+	now := timeNow()
+	createdAt := formatTimestamp(now)
+	result, err := tx.ExecContext(ctx,
+		`INSERT INTO projects (slug, name, owner_id, visibility, created_at) VALUES (?, ?, ?, ?, ?)`,
+		params.Slug, name, params.OwnerID, string(params.Visibility), createdAt,
+	)
+	if err != nil {
+		if isUniqueConstraint(err) {
+			return model.Project{}, model.ErrProjectExists
+		}
+		return model.Project{}, fmt.Errorf("insert project: %w", err)
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		return model.Project{}, fmt.Errorf("resolve project id: %w", err)
+	}
+
+	if err := audit.Record(ctx, tx, audit.Event{
+		Action:    "project.created",
+		ActorID:   audit.Ptr(params.OwnerID),
+		ScopeType: audit.ScopeProject,
+		ScopeID:   audit.Ptr(id),
+		Origin:    params.Origin,
+		IPAddress: params.IPAddress,
+		Metadata: map[string]any{
+			"slug":       params.Slug,
+			"visibility": string(params.Visibility),
+		},
+		CreatedAt: now,
+	}); err != nil {
+		return model.Project{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.Project{}, fmt.Errorf("commit project: %w", err)
+	}
+
+	return model.Project{
+		ID:         id,
+		Slug:       params.Slug,
+		Name:       name,
+		OwnerID:    params.OwnerID,
+		Visibility: params.Visibility,
+		CreatedAt:  createdAt,
+	}, nil
+}
+
+// GetProjectBySlug loads one project by slug.
+func (s *Store) GetProjectBySlug(ctx context.Context, slug string) (model.Project, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, slug, name, owner_id, visibility, created_at FROM projects WHERE slug = ?`, slug,
+	)
+	project, err := scanProject(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.Project{}, model.ErrNotFound
+		}
+		return model.Project{}, fmt.Errorf("load project %q: %w", slug, err)
+	}
+	return project, nil
+}
+
+// ListProjects returns all projects ordered deterministically by slug.
+func (s *Store) ListProjects(ctx context.Context) ([]model.Project, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, slug, name, owner_id, visibility, created_at FROM projects ORDER BY slug ASC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list projects: %w", err)
+	}
+	defer rows.Close()
+
+	projects := make([]model.Project, 0)
+	for rows.Next() {
+		project, err := scanProject(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan project: %w", err)
+		}
+		projects = append(projects, project)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate projects: %w", err)
+	}
+	return projects, nil
+}
+
+// CreateRepositoryParams carries the validated inputs for one repository.
+type CreateRepositoryParams struct {
+	ProjectSlug   string
+	Slug          string
+	DefaultBranch string
+	Visibility    model.Visibility
+	ActorID       int64
+	Origin        audit.Origin
+	IPAddress     string
+}
+
+// CreateRepository inserts a repository row, runs beforeCommit (used to create
+// the bare Git repository on disk) with the assigned repository id, and writes
+// the repo.created audit event in one transaction. If beforeCommit fails, the
+// database transaction is rolled back.
+func (s *Store) CreateRepository(
+	ctx context.Context,
+	params CreateRepositoryParams,
+	beforeCommit func(repoID int64) error,
+) (model.Repository, error) {
+	if err := model.ValidateSlug(params.ProjectSlug); err != nil {
+		return model.Repository{}, err
+	}
+	if err := model.ValidateSlug(params.Slug); err != nil {
+		return model.Repository{}, err
+	}
+	if err := model.ValidateVisibility(params.Visibility); err != nil {
+		return model.Repository{}, err
+	}
+	if strings.TrimSpace(params.DefaultBranch) == "" {
+		return model.Repository{}, model.NewError("invalid_request", "default branch is required")
+	}
+	if params.ActorID <= 0 {
+		return model.Repository{}, model.NewError("invalid_request", "actor is required")
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return model.Repository{}, fmt.Errorf("begin repository transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var projectID int64
+	var projectVisibility string
+	err = tx.QueryRowContext(ctx, `SELECT id, visibility FROM projects WHERE slug = ?`, params.ProjectSlug).
+		Scan(&projectID, &projectVisibility)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.Repository{}, model.ErrNotFound
+		}
+		return model.Repository{}, fmt.Errorf("load project for repository: %w", err)
+	}
+	if err := model.ValidateVisibilityCeiling(model.Visibility(projectVisibility), params.Visibility); err != nil {
+		return model.Repository{}, err
+	}
+
+	exists, err := repositorySlugExists(ctx, tx, projectID, params.Slug)
+	if err != nil {
+		return model.Repository{}, fmt.Errorf("check repository slug: %w", err)
+	}
+	if exists {
+		return model.Repository{}, model.ErrRepositoryExists
+	}
+
+	now := timeNow()
+	createdAt := formatTimestamp(now)
+	result, err := tx.ExecContext(ctx,
+		`INSERT INTO repositories (project_id, slug, default_branch, visibility, is_config_repo, created_at)
+		 VALUES (?, ?, ?, ?, 0, ?)`,
+		projectID, params.Slug, params.DefaultBranch, string(params.Visibility), createdAt,
+	)
+	if err != nil {
+		if isUniqueConstraint(err) {
+			return model.Repository{}, model.ErrRepositoryExists
+		}
+		return model.Repository{}, fmt.Errorf("insert repository: %w", err)
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		return model.Repository{}, fmt.Errorf("resolve repository id: %w", err)
+	}
+
+	if beforeCommit != nil {
+		if err := beforeCommit(id); err != nil {
+			return model.Repository{}, err
+		}
+	}
+
+	if err := audit.Record(ctx, tx, audit.Event{
+		Action:    "repo.created",
+		ActorID:   audit.Ptr(params.ActorID),
+		ScopeType: audit.ScopeRepo,
+		ScopeID:   audit.Ptr(id),
+		Origin:    params.Origin,
+		IPAddress: params.IPAddress,
+		Metadata: map[string]any{
+			"slug":          params.Slug,
+			"projectId":     projectID,
+			"projectSlug":   params.ProjectSlug,
+			"visibility":    string(params.Visibility),
+			"defaultBranch": params.DefaultBranch,
+		},
+		CreatedAt: now,
+	}); err != nil {
+		return model.Repository{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.Repository{}, fmt.Errorf("commit repository: %w", err)
+	}
+
+	return model.Repository{
+		ID:            id,
+		ProjectID:     projectID,
+		Slug:          params.Slug,
+		DefaultBranch: params.DefaultBranch,
+		Visibility:    params.Visibility,
+		IsConfigRepo:  false,
+		CreatedAt:     createdAt,
+	}, nil
+}
+
+// GetRepositoryBySlug loads one repository by project slug and repository slug.
+func (s *Store) GetRepositoryBySlug(ctx context.Context, projectSlug, repoSlug string) (model.Repository, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT r.id, r.project_id, r.slug, r.default_branch, r.visibility, r.is_config_repo, r.created_at
+		 FROM repositories r
+		 JOIN projects p ON p.id = r.project_id
+		 WHERE p.slug = ? AND r.slug = ?`, projectSlug, repoSlug,
+	)
+	repository, err := scanRepository(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.Repository{}, model.ErrNotFound
+		}
+		return model.Repository{}, fmt.Errorf("load repository %q/%q: %w", projectSlug, repoSlug, err)
+	}
+	return repository, nil
+}
+
+// ListRepositories returns a project's repositories ordered deterministically
+// by slug.
+func (s *Store) ListRepositories(ctx context.Context, projectSlug string) ([]model.Repository, error) {
+	if _, err := s.GetProjectBySlug(ctx, projectSlug); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT r.id, r.project_id, r.slug, r.default_branch, r.visibility, r.is_config_repo, r.created_at
+		 FROM repositories r
+		 JOIN projects p ON p.id = r.project_id
+		 WHERE p.slug = ?
+		 ORDER BY r.slug ASC`, projectSlug,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list repositories: %w", err)
+	}
+	defer rows.Close()
+
+	repositories := make([]model.Repository, 0)
+	for rows.Next() {
+		repository, err := scanRepository(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan repository: %w", err)
+		}
+		repositories = append(repositories, repository)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate repositories: %w", err)
+	}
+	return repositories, nil
+}
+
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+func scanProject(row scanner) (model.Project, error) {
+	var project model.Project
+	var visibility string
+	if err := row.Scan(&project.ID, &project.Slug, &project.Name, &project.OwnerID, &visibility, &project.CreatedAt); err != nil {
+		return model.Project{}, err
+	}
+	project.Visibility = model.Visibility(visibility)
+	return project, nil
+}
+
+func scanRepository(row scanner) (model.Repository, error) {
+	var repository model.Repository
+	var visibility string
+	var isConfigRepo int
+	if err := row.Scan(
+		&repository.ID,
+		&repository.ProjectID,
+		&repository.Slug,
+		&repository.DefaultBranch,
+		&visibility,
+		&isConfigRepo,
+		&repository.CreatedAt,
+	); err != nil {
+		return model.Repository{}, err
+	}
+	repository.Visibility = model.Visibility(visibility)
+	repository.IsConfigRepo = isConfigRepo != 0
+	return repository, nil
+}
+
+func slugExists(ctx context.Context, tx *sql.Tx, query string, args ...any) (bool, error) {
+	var found int
+	err := tx.QueryRowContext(ctx, query, args...).Scan(&found)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func repositorySlugExists(ctx context.Context, tx *sql.Tx, projectID int64, slug string) (bool, error) {
+	return slugExists(ctx, tx, `SELECT 1 FROM repositories WHERE project_id = ? AND slug = ?`, projectID, slug)
+}
+
+func isUniqueConstraint(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(err.Error(), "UNIQUE constraint failed")
+}

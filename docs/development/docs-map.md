@@ -27,6 +27,7 @@ are maintained in `parametron-docs`:
 | Check-in commit serialization and branch ref race handling | [ADR 0003](../decisions/0003-checkin-commit-serialization.md) |
 | Engine CLI invocation boundary | [ADR 0004](../decisions/0004-engine-cli-invocation.md) |
 | Studio file attributes and content-cache contract | [ADR 0005](../decisions/0005-studio-file-attributes-and-cache.md) |
+| Bootstrap identity and bearer-token authentication | [ADR 0006](../decisions/0006-bootstrap-identity-and-bearer-auth.md) |
 
 ## OpenAPI
 
