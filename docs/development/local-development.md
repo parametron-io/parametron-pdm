@@ -177,6 +177,23 @@ the oldest eligible queued job (scope, engine version, adapter capability, and
 license-slot checks) and returns a short-lived job-scoped token used for
 artifact upload targets and completion.
 
+### Hello CAD End-to-End Proof
+
+The Phase 1 exit proof runs the full flow with the committed
+`testdata/hello-cad` fixture, a real Engine CLI, and the controlled external CAD
+runtime:
+
+```bash
+nix develop --command go test ./internal/pdm/e2e -run TestHelloCADEndToEnd -v
+```
+
+It requires the Engine CLI via `PARAMETRON_ENGINE_BIN`, `PARAMETRON_ENGINE_REPO`,
+or a sibling `../parametron-engine` checkout. Real FreeCAD coverage is opt-in
+with `PARAMETRON_HELLO_CAD_REAL_FREECAD=1` and a
+`PARAMETRON_FREECAD_RUNTIME` wrapper. See
+[Hello CAD End-to-End Proof](hello-cad-e2e.md) for the scripted flow,
+assertions, and non-claims.
+
 ## Database Migrations
 
 Migrations are embedded SQL files under

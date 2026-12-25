@@ -23,9 +23,9 @@ persistence with visibility ceiling enforcement, bare Git repository
 initialization, content-addressed object storage with presigned URLs, global
 file locks, checkout/check-in with write-ahead intents and branch ref CAS,
 recovery/orphan-GC hooks, runner registration/pick/complete protocol with
-job-scoped tokens, the Engine CLI executor, job/artifact persistence, and
-append-only audit events. The canonical design and ownership documents live in
-`parametron-docs`:
+job-scoped tokens, the Engine CLI executor, job/artifact persistence, audit
+event queries, the end-to-end Hello CAD proof, and append-only audit events.
+The canonical design and ownership documents live in `parametron-docs`:
 
 - [PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md)
 - [System Overview](https://github.com/parametron-io/parametron-docs/blob/main/docs/architecture/system-overview.md)
@@ -48,8 +48,10 @@ Implementation decisions for this repository are recorded in
 | `internal/pdm/store/` | SQLite persistence, locks, intents, and audit co-writes |
 | `internal/pdm/service/` | Project, repository, workspace, and job flows |
 | `internal/pdm/runner/` | Runner protocol client, worker loop, and Engine CLI executor |
+| `internal/pdm/e2e/` | End-to-end Hello CAD proof (PDM API + Runner + Engine CLI) |
 | `internal/pdm/storage/` | SQLite storage, embedded migrations, and core schema |
 | `internal/pdm/httpapi/` | Product-facing HTTP API handlers |
+| `testdata/hello-cad/` | Committed Hello CAD fixture project and controlled runtime |
 | `api/openapi.yaml` | OpenAPI surface description |
 | `docs/` | Repository-local development docs and decision records |
 

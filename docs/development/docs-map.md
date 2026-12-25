@@ -20,6 +20,7 @@ are maintained in `parametron-docs`:
 
 | Topic | File |
 | --- | --- |
+| Phase 1 Hello CAD end-to-end proof and exit evidence | [Hello CAD End-to-End Proof](hello-cad-e2e.md) |
 | Local build, run, and storage layout | [Local Development](local-development.md) |
 | Test layers and verification commands | [Testing Strategy](testing-strategy.md) |
 | SQLite storage and migration decisions | [ADR 0001](../decisions/0001-sqlite-storage.md) |

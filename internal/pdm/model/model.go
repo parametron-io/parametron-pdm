@@ -307,6 +307,20 @@ type Artifact struct {
 	CreatedAt   string `json:"created_at"`
 }
 
+// AuditEvent is one append-only audit event returned by the project audit API.
+type AuditEvent struct {
+	ID              int64           `json:"id"`
+	Action          string          `json:"action"`
+	ActorID         *int64          `json:"actor_id,omitempty"`
+	ActorCredential string          `json:"actor_credential,omitempty"`
+	ScopeType       string          `json:"scope_type"`
+	ScopeID         *int64          `json:"scope_id,omitempty"`
+	Origin          string          `json:"origin"`
+	IPAddress       string          `json:"ip_address,omitempty"`
+	Metadata        json.RawMessage `json:"metadata"`
+	CreatedAt       string          `json:"created_at"`
+}
+
 // User is the persisted PDM user identity.
 type User struct {
 	ID              int64  `json:"id"`

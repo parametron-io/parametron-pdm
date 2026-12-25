@@ -1,0 +1,13 @@
+{
+  "version": "1.0",
+  "projectId": "hello-cad-e2e",
+  "dsl": "hello-cad.dsl",
+  "resources": {
+    "models": {
+      "box_model": "input/box.FCStd"
+    }
+  },
+  "tables": {
+    "fasteners": "tables/fasteners.json"
+  }
+}

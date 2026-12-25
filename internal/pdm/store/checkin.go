@@ -694,6 +694,24 @@ func (s *Store) ListReferencedObjectSHAs(ctx context.Context) (map[string]struct
 	}
 	rows.Close()
 
+	artifactRows, err := s.db.QueryContext(ctx, `SELECT DISTINCT sha256 FROM artifacts`)
+	if err != nil {
+		return nil, fmt.Errorf("list artifact object references: %w", err)
+	}
+	for artifactRows.Next() {
+		var digest string
+		if err := artifactRows.Scan(&digest); err != nil {
+			artifactRows.Close()
+			return nil, fmt.Errorf("scan artifact object reference: %w", err)
+		}
+		referenced[digest] = struct{}{}
+	}
+	if err := artifactRows.Err(); err != nil {
+		artifactRows.Close()
+		return nil, fmt.Errorf("iterate artifact object references: %w", err)
+	}
+	artifactRows.Close()
+
 	intentRows, err := s.db.QueryContext(ctx, `SELECT changes_json FROM checkin_intents WHERE status = 'prepared'`)
 	if err != nil {
 		return nil, fmt.Errorf("list prepared intent references: %w", err)
