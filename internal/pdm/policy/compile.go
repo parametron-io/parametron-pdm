@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -60,8 +61,9 @@ func Compile(files map[string][]byte) (CompiledPolicy, ValidationResult) {
 			},
 		},
 		Workflows: WorkflowPolicy{
-			RepoLifecycle: repoRules,
-			IssuesPR:      issueRules,
+			RepoLifecycle:          repoRules,
+			RepoLifecycleNarrowing: deriveRepoLifecycleNarrowing(repoRules),
+			IssuesPR:               issueRules,
 		},
 		Notifications: NotificationPolicy{
 			DebounceSeconds: *parsed.notifications.DebounceSeconds,
@@ -93,6 +95,68 @@ func MarshalCompiled(policy CompiledPolicy) ([]byte, error) {
 func Validate(files map[string][]byte) ValidationResult {
 	_, result := Compile(files)
 	return result
+}
+
+// SortDiagnostics deduplicates and deterministically orders diagnostics using
+// the same ordering as Compile. Service compile protections append extra
+// diagnostics and use this helper to keep result ordering stable.
+func SortDiagnostics(diags []Diagnostic) []Diagnostic {
+	return sortDiagnostics(diags)
+}
+
+func deriveRepoLifecycleNarrowing(rules []RepoWorkflowRule) RepoLifecycleNarrowing {
+	readOnlyStates := map[string]struct{}{}
+	hiddenTeams := map[string]map[string]struct{}{}
+	for _, rule := range rules {
+		states := make([]string, 0)
+		readOnly := false
+		teams := make([]string, 0)
+		for _, action := range rule.Actions {
+			switch action.Type {
+			case "set-repo-metadata":
+				if action.Field == "status" {
+					if value, ok := action.Value.(string); ok && value != "" {
+						states = append(states, value)
+					}
+				}
+			case "set-repo-readonly":
+				readOnly = true
+			case "hide-repo-from-teams":
+				teams = append(teams, action.Teams...)
+			}
+		}
+		for _, state := range states {
+			if readOnly {
+				readOnlyStates[state] = struct{}{}
+			}
+			if len(teams) > 0 {
+				if hiddenTeams[state] == nil {
+					hiddenTeams[state] = map[string]struct{}{}
+				}
+				for _, team := range teams {
+					hiddenTeams[state][team] = struct{}{}
+				}
+			}
+		}
+	}
+	statesSorted := make([]string, 0, len(readOnlyStates))
+	for state := range readOnlyStates {
+		statesSorted = append(statesSorted, state)
+	}
+	sort.Strings(statesSorted)
+	hidden := make(map[string][]string, len(hiddenTeams))
+	for state, set := range hiddenTeams {
+		teams := make([]string, 0, len(set))
+		for team := range set {
+			teams = append(teams, team)
+		}
+		sort.Strings(teams)
+		hidden[state] = teams
+	}
+	return RepoLifecycleNarrowing{
+		ReadOnlyStates:     statesSorted,
+		HiddenTeamsByState: hidden,
+	}
 }
 
 func parseAndValidate(files map[string][]byte) (parsedConfig, []Diagnostic) {

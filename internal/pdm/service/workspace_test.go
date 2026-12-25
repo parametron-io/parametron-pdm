@@ -522,7 +522,7 @@ func TestObjectUploadPresignPutAndDownload(t *testing.T) {
 	content := []byte("object payload\n")
 	digest := digestBytes(content)
 
-	target, err := fx.service.CreateUploadTarget(ctx, repo.ID, digest, int64(len(content)))
+	target, err := fx.service.CreateUploadTarget(ctx, fx.user, repo.ID, digest, int64(len(content)))
 	if err != nil {
 		t.Fatalf("CreateUploadTarget: %v", err)
 	}
@@ -542,11 +542,11 @@ func TestObjectUploadPresignPutAndDownload(t *testing.T) {
 		t.Fatalf("stored object mismatch: %q, %v", stored, err)
 	}
 
-	targetAgain, err := fx.service.CreateUploadTarget(ctx, repo.ID, digest, int64(len(content)))
+	targetAgain, err := fx.service.CreateUploadTarget(ctx, fx.user, repo.ID, digest, int64(len(content)))
 	if err != nil || !targetAgain.AlreadyPresent {
 		t.Fatalf("second target = %+v, %v", targetAgain, err)
 	}
-	if _, err := fx.service.CreateUploadTarget(ctx, repo.ID, digest, int64(len(content))+1); model.Code(err) != "object_conflict" {
+	if _, err := fx.service.CreateUploadTarget(ctx, fx.user, repo.ID, digest, int64(len(content))+1); model.Code(err) != "object_conflict" {
 		t.Fatalf("size conflict code = %q, want object_conflict", model.Code(err))
 	}
 
@@ -567,7 +567,7 @@ func TestObjectUploadPresignPutAndDownload(t *testing.T) {
 		t.Fatalf("tampered download code = %q, want invalid_presigned_url", model.Code(err))
 	}
 	badDigest := digestBytes([]byte("expected"))
-	badTarget, err := fx.service.CreateUploadTarget(ctx, repo.ID, badDigest, int64(len("expected")))
+	badTarget, err := fx.service.CreateUploadTarget(ctx, fx.user, repo.ID, badDigest, int64(len("expected")))
 	if err != nil {
 		t.Fatalf("CreateUploadTarget bad digest: %v", err)
 	}
@@ -579,13 +579,13 @@ func TestObjectUploadPresignPutAndDownload(t *testing.T) {
 		t.Fatalf("mismatched upload created object; err=%v", err)
 	}
 
-	if _, err := fx.service.CreateUploadTarget(ctx, 9999, digest, 1); model.Code(err) != "not_found" {
+	if _, err := fx.service.CreateUploadTarget(ctx, fx.user, 9999, digest, 1); model.Code(err) != "not_found" {
 		t.Fatalf("unknown repo code = %q, want not_found", model.Code(err))
 	}
-	if _, err := fx.service.CreateUploadTarget(ctx, repo.ID, "bad", 1); model.Code(err) != "invalid_sha256" {
+	if _, err := fx.service.CreateUploadTarget(ctx, fx.user, repo.ID, "bad", 1); model.Code(err) != "invalid_sha256" {
 		t.Fatalf("bad sha code = %q, want invalid_sha256", model.Code(err))
 	}
-	if _, err := fx.service.CreateUploadTarget(ctx, repo.ID, digest, -1); model.Code(err) != "invalid_request" {
+	if _, err := fx.service.CreateUploadTarget(ctx, fx.user, repo.ID, digest, -1); model.Code(err) != "invalid_request" {
 		t.Fatalf("negative size code = %q, want invalid_request", model.Code(err))
 	}
 }

@@ -26,6 +26,7 @@ recovery/orphan-GC hooks, runner registration/pick/complete protocol with
 job-scoped tokens, the Engine CLI executor, job/artifact persistence, audit
 event queries, the end-to-end Hello CAD proof, project `.parametron`
 configuration repositories with deterministic policy validation/compilation,
+declarative RBAC with concrete team memberships and workflow-state narrowing,
 and append-only audit events. The canonical design and ownership documents live
 in `parametron-docs`:
 

@@ -52,6 +52,9 @@ var (
 	ErrInvalidJobState          = NewError("invalid_job_state", "job state transition is not allowed")
 	ErrUnsupportedWorkflow      = NewError("unsupported_workflow", "only the engine workflow is supported")
 	ErrConfigRepoNotFound       = NewError("config_repo_not_found", "project config repository not found")
+	ErrTeamNotFound             = NewError("team_not_found", "team is not defined in project policy")
+	ErrUserNotFound             = NewError("user_not_found", "user not found")
+	ErrSelfLockout              = NewError("self_lockout", "operation would leave no active policy:admin actor")
 )
 
 // ConfigRepoSlug is the reserved repository slug for a project's .parametron
@@ -364,4 +367,16 @@ type Repository struct {
 	Visibility    Visibility `json:"visibility"`
 	IsConfigRepo  bool       `json:"isConfigRepo"`
 	CreatedAt     string     `json:"createdAt"`
+}
+
+// ProjectTeamMember is one concrete user assignment to an abstract team.
+type ProjectTeamMember struct {
+	ID         int64  `json:"id"`
+	ProjectID  int64  `json:"projectId"`
+	TeamSlug   string `json:"teamSlug"`
+	UserID     int64  `json:"userId"`
+	Username   string `json:"username"`
+	Email      string `json:"email"`
+	AssignedBy *int64 `json:"assignedBy,omitempty"`
+	CreatedAt  string `json:"createdAt"`
 }

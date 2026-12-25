@@ -28,12 +28,16 @@ type PolicyCompileResult struct {
 
 // ValidateProjectPolicy validates a candidate config file snapshot without
 // persisting anything. A nil files map validates the current config repository
-// head; a non-nil map validates that snapshot.
-func (s *Service) ValidateProjectPolicy(ctx context.Context, projectSlug string, files map[string]string) (policypkg.ValidationResult, error) {
-	project, err := s.store.GetProjectBySlug(ctx, projectSlug)
+// head; a non-nil map validates that snapshot. Requires policy:admin.
+func (s *Service) ValidateProjectPolicy(ctx context.Context, actor model.User, projectSlug string, files map[string]string) (policypkg.ValidationResult, error) {
+	project, access, err := s.getProjectForActor(ctx, actor, projectSlug)
 	if err != nil {
 		return policypkg.ValidationResult{}, err
 	}
+	if !access.Visible || !access.allows(PermissionPolicyAdmin) {
+		return policypkg.ValidationResult{}, model.ErrForbidden
+	}
+	var snapshot map[string][]byte
 	if files == nil {
 		repo, err := s.configRepository(ctx, project)
 		if err != nil {
@@ -51,13 +55,27 @@ func (s *Service) ValidateProjectPolicy(ctx context.Context, projectSlug string,
 		if err != nil {
 			return policypkg.ValidationResult{}, err
 		}
-		return policypkg.Validate(configFiles), nil
+		snapshot = configFiles
+	} else {
+		snapshot = make(map[string][]byte, len(files))
+		for path, content := range files {
+			snapshot[path] = []byte(content)
+		}
 	}
-	snapshot := make(map[string][]byte, len(files))
-	for path, content := range files {
-		snapshot[path] = []byte(content)
+	compiled, result := policypkg.Compile(snapshot)
+	if result.Valid {
+		protectionDiagnostics, err := s.policyProtectionDiagnostics(ctx, project.ID, compiled)
+		if err != nil {
+			return policypkg.ValidationResult{}, wrapPolicyStorageError(err)
+		}
+		if len(protectionDiagnostics) > 0 {
+			result = policypkg.ValidationResult{
+				Valid:       false,
+				Diagnostics: policypkg.SortDiagnostics(append(result.Diagnostics, protectionDiagnostics...)),
+			}
+		}
 	}
-	return policypkg.Validate(snapshot), nil
+	return result, nil
 }
 
 // CompileProjectPolicy is the compile hook reused after config-repo changes
@@ -70,9 +88,12 @@ func (s *Service) CompileProjectPolicy(
 	commitSHA string,
 	meta RequestMeta,
 ) (PolicyCompileResult, error) {
-	project, err := s.store.GetProjectBySlug(ctx, projectSlug)
+	project, access, err := s.getProjectForActor(ctx, actor, projectSlug)
 	if err != nil {
 		return PolicyCompileResult{}, err
+	}
+	if !access.Visible || !access.allows(PermissionPolicyAdmin) {
+		return PolicyCompileResult{}, model.ErrForbidden
 	}
 	repo, err := s.configRepository(ctx, project)
 	if err != nil {
@@ -160,6 +181,18 @@ func (s *Service) compileConfigRepoCommit(
 		return PolicyCompileResult{}, err
 	}
 	compiled, result := policypkg.Compile(files)
+	if result.Valid {
+		protectionDiagnostics, err := s.policyProtectionDiagnostics(ctx, projectID, compiled)
+		if err != nil {
+			return PolicyCompileResult{}, wrapPolicyStorageError(err)
+		}
+		if len(protectionDiagnostics) > 0 {
+			result = policypkg.ValidationResult{
+				Valid:       false,
+				Diagnostics: policypkg.SortDiagnostics(protectionDiagnostics),
+			}
+		}
+	}
 	if result.Valid {
 		blob, err := policypkg.MarshalCompiled(compiled)
 		if err != nil {

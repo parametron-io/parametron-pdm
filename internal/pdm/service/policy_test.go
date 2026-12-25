@@ -140,7 +140,7 @@ func TestCreateProjectBootstrapsConfigRepositoryAndCompilesPolicy(t *testing.T) 
 	}
 
 	// Current head validates cleanly through the validate API hook.
-	current, err := fx.service.ValidateProjectPolicy(ctx, project.Slug, nil)
+	current, err := fx.service.ValidateProjectPolicy(ctx, fx.user, project.Slug, nil)
 	if err != nil {
 		t.Fatalf("ValidateProjectPolicy head: %v", err)
 	}
@@ -189,7 +189,7 @@ func TestValidateProjectPolicySnapshotDoesNotPersist(t *testing.T) {
 	}
 
 	snapshot := defaultSnapshot(t)
-	result, err := fx.service.ValidateProjectPolicy(ctx, project.Slug, snapshot)
+	result, err := fx.service.ValidateProjectPolicy(ctx, fx.user, project.Slug, snapshot)
 	if err != nil || !result.Valid || len(result.Diagnostics) != 0 {
 		t.Fatalf("valid snapshot result = %+v err=%v", result, err)
 	}
@@ -197,7 +197,7 @@ func TestValidateProjectPolicySnapshotDoesNotPersist(t *testing.T) {
 	invalid := defaultSnapshot(t)
 	invalid["rbac/teams.yaml"] = strings.Replace(invalid["rbac/teams.yaml"], "role: mechanical", "role: missing-role", 1)
 	invalid["policies/lock.yaml"] += "unknown_field: true\n"
-	result, err = fx.service.ValidateProjectPolicy(ctx, project.Slug, invalid)
+	result, err = fx.service.ValidateProjectPolicy(ctx, fx.user, project.Slug, invalid)
 	if err != nil {
 		t.Fatalf("ValidateProjectPolicy invalid snapshot: %v", err)
 	}
@@ -224,7 +224,7 @@ func TestValidateProjectPolicySnapshotDoesNotPersist(t *testing.T) {
 	if after.ConfigCommitSHA != before.ConfigCommitSHA || !bytes.Equal(after.PolicyBlob, before.PolicyBlob) {
 		t.Fatalf("validate must not persist compiled policy")
 	}
-	loaded, err := fx.service.GetProject(ctx, project.Slug)
+	loaded, err := fx.service.GetProject(ctx, fx.user, project.Slug)
 	if err != nil || loaded.DegradedPolicy {
 		t.Fatalf("validate must not degrade project: %+v err=%v", loaded, err)
 	}
@@ -266,7 +266,7 @@ func TestConfigPolicyDegradedFallbackAndRecovery(t *testing.T) {
 	}
 	mustRelease(t, fx, fx.user, configRepoID, checkout.LockGroupID)
 
-	degraded, err := fx.service.GetProject(ctx, project.Slug)
+	degraded, err := fx.service.GetProject(ctx, fx.user, project.Slug)
 	if err != nil {
 		t.Fatalf("GetProject: %v", err)
 	}
@@ -311,7 +311,7 @@ func TestConfigPolicyDegradedFallbackAndRecovery(t *testing.T) {
 		t.Fatalf("fix commit did not advance config head")
 	}
 
-	recovered, err := fx.service.GetProject(ctx, project.Slug)
+	recovered, err := fx.service.GetProject(ctx, fx.user, project.Slug)
 	if err != nil || recovered.DegradedPolicy {
 		t.Fatalf("project must recover after valid config: %+v err=%v", recovered, err)
 	}

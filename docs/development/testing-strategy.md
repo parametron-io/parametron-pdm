@@ -77,6 +77,19 @@ real CAD runtime, an external database, or network access.
   /api/v1/projects/{project}/policy/validate` snapshot and current-head
   validation, auth/missing-project/unknown-request-field errors, and config
   repository exposure via repository endpoints.
+- `internal/pdm/service` RBAC coverage: permission matrix across owner,
+  mechanical, product-team, manager, outsider, internal-visibility baseline,
+  and instance-admin actors; team membership bulk assignment/audit/error codes;
+  workflow narrowing (`in-revision` hidden team and `done` read-only state with
+  lock-release exception); compile protections for `orphaned_binding` and
+  `self_lockout` including active-admin acceptance and membership self-lockout
+  rejection; repo metadata value storage and audit.
+- `internal/pdm/httpapi` RBAC coverage through `TokenAuthenticator`: non-admin
+  401/403 enforcement for project/repo/workspace/policy/audit/membership
+  surfaces, hidden/read-only states, and bootstrap instance-admin bypass.
+- `internal/pdm/store` membership and metadata storage tests: replacement
+  added/removed sets, deterministic ordering, user validation, and audit
+  metadata.
 
 ## Future Layers
 

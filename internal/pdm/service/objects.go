@@ -20,11 +20,22 @@ type UploadTarget struct {
 	AlreadyPresent bool   `json:"already_present"`
 }
 
-// CreateUploadTarget validates repository existence and object digest/size and
-// returns a presigned PUT URL for uploading content into object storage.
-func (s *Service) CreateUploadTarget(ctx context.Context, repoID int64, digest string, sizeBytes int64) (UploadTarget, error) {
-	if _, err := s.store.GetRepositoryByID(ctx, repoID); err != nil {
+// CreateUploadTarget validates repository existence, permission and object
+// digest/size and returns a presigned PUT URL for uploading content.
+func (s *Service) CreateUploadTarget(ctx context.Context, actor model.User, repoID int64, digest string, sizeBytes int64) (UploadTarget, error) {
+	repo, err := s.store.GetRepositoryByID(ctx, repoID)
+	if err != nil {
 		return UploadTarget{}, err
+	}
+	decision, err := s.repoAccessDecisionForRepo(ctx, actor, repo)
+	if err != nil {
+		return UploadTarget{}, err
+	}
+	if repo.IsConfigRepo && !decision.allows(PermissionPolicyAdmin) {
+		return UploadTarget{}, model.ErrForbidden
+	}
+	if !decision.allows(PermissionRepoCheckin) && !decision.allows(PermissionRepoWrite) {
+		return UploadTarget{}, model.ErrForbidden
 	}
 	if err := model.ValidateSHA256(digest); err != nil {
 		return UploadTarget{}, err

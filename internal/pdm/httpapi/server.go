@@ -30,26 +30,34 @@ type Config struct {
 	BootstrapToken string
 	RunnerToken    string
 	BootstrapUser  model.User
+	// TokenAuthenticator optionally resolves non-bootstrap bearer tokens to
+	// users. The fixed bootstrap token is always resolved to BootstrapUser
+	// (instance admin); password login/sessions remain a later concern.
+	TokenAuthenticator func(token string) (model.User, bool)
 }
 
 // Handler exposes the PDM HTTP API: the single product-facing API entry point
 // defined by the System Overview.
 type Handler struct {
-	db             *storage.DB
-	service        *service.Service
-	bootstrapToken []byte
-	runnerToken    []byte
-	bootstrapUser  model.User
+	db                 *storage.DB
+	service            *service.Service
+	bootstrapToken     []byte
+	runnerToken        []byte
+	bootstrapUser      model.User
+	tokenAuthenticator func(token string) (model.User, bool)
 }
+
+type actorContextKey struct{}
 
 // NewHandler builds the PDM HTTP handler.
 func NewHandler(cfg Config) http.Handler {
 	h := &Handler{
-		db:             cfg.DB,
-		service:        cfg.Service,
-		bootstrapToken: []byte(cfg.BootstrapToken),
-		runnerToken:    []byte(cfg.RunnerToken),
-		bootstrapUser:  cfg.BootstrapUser,
+		db:                 cfg.DB,
+		service:            cfg.Service,
+		bootstrapToken:     []byte(cfg.BootstrapToken),
+		runnerToken:        []byte(cfg.RunnerToken),
+		bootstrapUser:      cfg.BootstrapUser,
+		tokenAuthenticator: cfg.TokenAuthenticator,
 	}
 
 	mux := http.NewServeMux()
@@ -62,6 +70,8 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("POST /api/v1/projects/{project}/repos", h.authenticate(http.HandlerFunc(h.createRepository)))
 	mux.Handle("GET /api/v1/projects/{project}/repos", h.authenticate(http.HandlerFunc(h.listRepositories)))
 	mux.Handle("GET /api/v1/projects/{project}/repos/{repo}", h.authenticate(http.HandlerFunc(h.getRepository)))
+	mux.Handle("GET /api/v1/projects/{project}/teams/{team}/members", h.authenticate(http.HandlerFunc(h.listTeamMembers)))
+	mux.Handle("PUT /api/v1/projects/{project}/teams/{team}/members", h.authenticate(http.HandlerFunc(h.replaceTeamMembers)))
 	mux.Handle("POST /api/v1/repos/{repo}/checkout", h.authenticate(http.HandlerFunc(h.checkout)))
 	mux.Handle("POST /api/v1/repos/{repo}/checkin", h.authenticate(http.HandlerFunc(h.checkin)))
 	mux.Handle("POST /api/v1/repos/{repo}/objects", h.authenticate(http.HandlerFunc(h.createUploadTarget)))
@@ -95,14 +105,36 @@ func (h *Handler) authenticateRunner(next http.Handler) http.Handler {
 func (h *Handler) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, ok := bearerToken(r.Header.Get("Authorization"))
-		if !ok || len(h.bootstrapToken) == 0 ||
-			subtle.ConstantTimeCompare([]byte(token), h.bootstrapToken) != 1 {
+		if !ok {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token")
 			return
 		}
-		next.ServeHTTP(w, r)
+		actor, ok := h.resolveActor(token)
+		if !ok {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token")
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), actorContextKey{}, actor)))
 	})
+}
+
+func (h *Handler) resolveActor(token string) (model.User, bool) {
+	if len(h.bootstrapToken) > 0 && subtle.ConstantTimeCompare([]byte(token), h.bootstrapToken) == 1 {
+		return h.bootstrapUser, true
+	}
+	if h.tokenAuthenticator != nil {
+		if actor, ok := h.tokenAuthenticator(token); ok && actor.ID > 0 {
+			return actor, true
+		}
+	}
+	return model.User{}, false
+}
+
+func requestActor(r *http.Request) model.User {
+	actor, _ := r.Context().Value(actorContextKey{}).(model.User)
+	return actor
 }
 
 func (h *Handler) healthz(w http.ResponseWriter, r *http.Request) {
@@ -157,7 +189,7 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	project, err := h.service.CreateProject(r.Context(), h.bootstrapUser, service.CreateProjectInput{
+	project, err := h.service.CreateProject(r.Context(), requestActor(r), service.CreateProjectInput{
 		Slug:       req.Slug,
 		Name:       req.Name,
 		Visibility: req.Visibility,
@@ -171,7 +203,7 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) {
-	projects, err := h.service.ListProjects(r.Context())
+	projects, err := h.service.ListProjects(r.Context(), requestActor(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -183,12 +215,35 @@ func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) getProject(w http.ResponseWriter, r *http.Request) {
-	project, err := h.service.GetProject(r.Context(), r.PathValue("project"))
+	project, err := h.service.GetProject(r.Context(), requestActor(r), r.PathValue("project"))
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, project)
+}
+
+func (h *Handler) listTeamMembers(w http.ResponseWriter, r *http.Request) {
+	result, err := h.service.ListTeamMembers(r.Context(), requestActor(r), r.PathValue("project"), r.PathValue("team"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (h *Handler) replaceTeamMembers(w http.ResponseWriter, r *http.Request) {
+	var req service.ReplaceTeamMembersInput
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	result, err := h.service.ReplaceTeamMembers(r.Context(), requestActor(r), r.PathValue("project"), r.PathValue("team"), req, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 type validatePolicyRequest struct {
@@ -201,7 +256,7 @@ func (h *Handler) validateProjectPolicy(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	result, err := h.service.ValidateProjectPolicy(r.Context(), r.PathValue("project"), req.Files)
+	result, err := h.service.ValidateProjectPolicy(r.Context(), requestActor(r), r.PathValue("project"), req.Files)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -216,7 +271,7 @@ func (h *Handler) createRepository(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	projectSlug := r.PathValue("project")
-	repository, err := h.service.CreateRepository(r.Context(), h.bootstrapUser, projectSlug, service.CreateRepositoryInput{
+	repository, err := h.service.CreateRepository(r.Context(), requestActor(r), projectSlug, service.CreateRepositoryInput{
 		Slug:       req.Slug,
 		Visibility: req.Visibility,
 	}, requestMeta(r))
@@ -229,7 +284,7 @@ func (h *Handler) createRepository(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) listRepositories(w http.ResponseWriter, r *http.Request) {
-	repositories, err := h.service.ListRepositories(r.Context(), r.PathValue("project"))
+	repositories, err := h.service.ListRepositories(r.Context(), requestActor(r), r.PathValue("project"))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -241,7 +296,7 @@ func (h *Handler) listRepositories(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) getRepository(w http.ResponseWriter, r *http.Request) {
-	repository, err := h.service.GetRepository(r.Context(), r.PathValue("project"), r.PathValue("repo"))
+	repository, err := h.service.GetRepository(r.Context(), requestActor(r), r.PathValue("project"), r.PathValue("repo"))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -260,7 +315,7 @@ func (h *Handler) checkout(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	result, err := h.service.Checkout(r.Context(), h.bootstrapUser, repoID, req, requestMeta(r))
+	result, err := h.service.Checkout(r.Context(), requestActor(r), repoID, req, requestMeta(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -279,7 +334,7 @@ func (h *Handler) checkin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	result, err := h.service.Checkin(r.Context(), h.bootstrapUser, repoID, req, requestMeta(r))
+	result, err := h.service.Checkin(r.Context(), requestActor(r), repoID, req, requestMeta(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -303,7 +358,7 @@ func (h *Handler) createUploadTarget(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	target, err := h.service.CreateUploadTarget(r.Context(), repoID, req.SHA256, req.SizeBytes)
+	target, err := h.service.CreateUploadTarget(r.Context(), requestActor(r), repoID, req.SHA256, req.SizeBytes)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -317,7 +372,7 @@ func (h *Handler) releaseLockGroup(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, model.ErrNotFound)
 		return
 	}
-	result, err := h.service.ReleaseLockGroup(r.Context(), h.bootstrapUser, repoID, r.PathValue("group"), requestMeta(r))
+	result, err := h.service.ReleaseLockGroup(r.Context(), requestActor(r), repoID, r.PathValue("group"), requestMeta(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -383,7 +438,7 @@ func (h *Handler) createJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	job, err := h.service.CreateJob(r.Context(), h.bootstrapUser, repoID, req, requestMeta(r))
+	job, err := h.service.CreateJob(r.Context(), requestActor(r), repoID, req, requestMeta(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -397,7 +452,7 @@ func (h *Handler) getJob(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, model.ErrNotFound)
 		return
 	}
-	job, err := h.service.GetJob(r.Context(), jobID)
+	job, err := h.service.GetJob(r.Context(), requestActor(r), jobID)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -410,7 +465,7 @@ type auditEventsResponse struct {
 }
 
 func (h *Handler) listProjectAuditEvents(w http.ResponseWriter, r *http.Request) {
-	events, err := h.service.ListProjectAuditEvents(r.Context(), r.PathValue("project"), r.URL.Query().Get("action"))
+	events, err := h.service.ListProjectAuditEvents(r.Context(), requestActor(r), r.PathValue("project"), r.URL.Query().Get("action"))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -587,11 +642,11 @@ func statusForCode(code string) int {
 		return http.StatusForbidden
 	case "invalid_job_token":
 		return http.StatusUnauthorized
-	case "not_found", "object_not_found", "config_repo_not_found":
+	case "not_found", "object_not_found", "config_repo_not_found", "team_not_found", "user_not_found":
 		return http.StatusNotFound
 	case "project_exists", "repository_exists", "stale_base", "lock_conflict", "lock_not_held",
 		"idempotency_conflict", "request_hash_mismatch", "path_exists", "path_not_found",
-		"missing_object", "intent_prepared", "object_conflict", "invalid_job_state":
+		"missing_object", "intent_prepared", "object_conflict", "invalid_job_state", "self_lockout":
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError

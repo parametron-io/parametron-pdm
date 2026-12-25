@@ -58,6 +58,14 @@ func TestDefaultTemplateValidatesAndCompilesDeterministically(t *testing.T) {
 		*first.LockPolicy.LeaseHours != 24 || len(first.Templates.Issue) == 0 || first.Templates.PR == "" {
 		t.Fatalf("unexpected compiled policy: %+v", first)
 	}
+	narrowing := first.Workflows.RepoLifecycleNarrowing
+	if len(narrowing.ReadOnlyStates) != 1 || narrowing.ReadOnlyStates[0] != "done" {
+		t.Fatalf("read-only states = %v, want [done]", narrowing.ReadOnlyStates)
+	}
+	hidden := narrowing.HiddenTeamsByState["in-revision"]
+	if len(hidden) != 1 || hidden[0] != "product-team" {
+		t.Fatalf("hidden teams for in-revision = %v, want [product-team]", hidden)
+	}
 	var decoded CompiledPolicy
 	if err := json.Unmarshal(firstJSON, &decoded); err != nil {
 		t.Fatalf("decode compiled JSON: %v", err)
@@ -168,6 +176,31 @@ func TestValidationRejectsInvalidTemplatesAndMarkdown(t *testing.T) {
 		if !hasDiagnostic(result, check.code, check.file, check.path) {
 			t.Fatalf("missing diagnostic %+v in %+v", check, result.Diagnostics)
 		}
+	}
+}
+
+func TestValidationRejectsInvalidWorkflowNarrowingActions(t *testing.T) {
+	files := defaultFiles(t)
+	workflow := string(files["workflows/repo-lifecycle.yaml"])
+	workflow = strings.Replace(workflow,
+		"    guards:\n      - locks_empty\n    actions:\n      - type: set-repo-metadata\n        field: status\n        value: in-progress",
+		"    guards:\n      - locks_empty\n    actions:\n      - type: set-repo-readonly", 1)
+	files["workflows/repo-lifecycle.yaml"] = []byte(workflow)
+	result := Validate(files)
+	if !hasDiagnostic(result, "invalid_value", "workflows/repo-lifecycle.yaml", "rules[0].actions") {
+		t.Fatalf("missing set-repo-readonly status diagnostic: %+v", result.Diagnostics)
+	}
+	if hasDiagnostic(result, "invalid_value", "workflows/repo-lifecycle.yaml", "rules[0].actions[0].type") {
+		t.Fatalf("unexpected invalid action type diagnostic: %+v", result.Diagnostics)
+	}
+
+	files = defaultFiles(t)
+	issues := string(files["workflows/issues-pr.yaml"])
+	issues += "\n  - name: bad-readonly\n    event: pr.opened\n    actions:\n      - type: set-repo-readonly\n"
+	files["workflows/issues-pr.yaml"] = []byte(issues)
+	result = Validate(files)
+	if !hasDiagnostic(result, "invalid_value", "workflows/issues-pr.yaml", "rules[3].actions[0].type") {
+		t.Fatalf("missing scope diagnostic for set-repo-readonly: %+v", result.Diagnostics)
 	}
 }
 

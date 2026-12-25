@@ -59,6 +59,13 @@ Do not duplicate those documents here; link to them instead.
   canonical compilation, and degraded fallback are PDM-owned
   (`internal/pdm/policy`); consumers read `compiled_policies`, never re-parse
   YAML. Client repository creation cannot claim the `.parametron` slug.
+- **RBAC boundary:** Authorization is evaluated in the service layer from
+  `compiled_policies`: effective permission = RBAC ceiling (owner/team roles)
+  ∩ workflow-state narrowing (hidden teams/read-only states from compiled
+  repository lifecycle rules). Instance admins retain full access; non-admin
+  authorization must never bypass the compiled policy. Compile protections must
+  reject orphaned bindings and self-lockout with stable diagnostics while
+  keeping the last working policy active.
 - **Non-blocking compile failure:** Once a config commit is finalized, policy
   compilation failure must not lose the commit or the last working compiled
   policy: set `degradedPolicy`, keep the previous snapshot, and record
