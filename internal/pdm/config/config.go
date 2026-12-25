@@ -10,13 +10,19 @@ import (
 const (
 	DefaultAddr    = ":8080"
 	DefaultDataDir = "./data"
+
+	// BootstrapUsername and BootstrapEmail define the fixed Phase 1 bootstrap
+	// identity. The bootstrap identity is created idempotently at server start.
+	BootstrapUsername = "admin"
+	BootstrapEmail    = "admin@parametron.local"
 )
 
 // Config holds the PDM server startup configuration.
 type Config struct {
-	Addr    string
-	DataDir string
-	Help    bool
+	Addr           string
+	DataDir        string
+	BootstrapToken string
+	Help           bool
 }
 
 // Parse parses PDM server command-line arguments.
@@ -27,6 +33,7 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	flags.SetOutput(output)
 	flags.StringVar(&cfg.Addr, "addr", DefaultAddr, "HTTP listen address")
 	flags.StringVar(&cfg.DataDir, "data-dir", DefaultDataDir, "PDM data directory (SQLite database, bare Git repositories, object storage)")
+	flags.StringVar(&cfg.BootstrapToken, "bootstrap-token", "", "Bearer token for the fixed Phase 1 bootstrap identity (required)")
 	flags.BoolVar(&cfg.Help, "help", false, "Print help and exit")
 
 	if err := flags.Parse(args); err != nil {
@@ -44,6 +51,9 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	}
 	if strings.TrimSpace(cfg.DataDir) == "" {
 		return Config{}, errors.New("data-dir must not be empty")
+	}
+	if strings.TrimSpace(cfg.BootstrapToken) == "" {
+		return Config{}, errors.New("bootstrap-token must not be empty")
 	}
 
 	return cfg, nil
