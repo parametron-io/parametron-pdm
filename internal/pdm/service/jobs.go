@@ -17,6 +17,7 @@ import (
 	"parametron/internal/pdm/gitstore"
 	"parametron/internal/pdm/model"
 	"parametron/internal/pdm/objstore"
+	"parametron/internal/pdm/recordpkg"
 	"parametron/internal/pdm/store"
 )
 
@@ -316,11 +317,12 @@ type JobCompletionArtifact struct {
 
 // JobCompletionInput is the completion payload from a runner.
 type JobCompletionInput struct {
-	Status           string                  `json:"status"`
-	ExitCode         int                     `json:"exit_code"`
-	Failure          *model.JobFailure       `json:"failure,omitempty"`
-	NormalizedRecord json.RawMessage         `json:"normalized_record,omitempty"`
-	Artifacts        []JobCompletionArtifact `json:"artifacts,omitempty"`
+	Status           string                     `json:"status"`
+	ExitCode         int                        `json:"exit_code"`
+	Failure          *model.JobFailure          `json:"failure,omitempty"`
+	NormalizedRecord json.RawMessage            `json:"normalized_record,omitempty"`
+	Artifacts        []JobCompletionArtifact    `json:"artifacts,omitempty"`
+	RecordPackage    *model.RecordPackageUpload `json:"record_package,omitempty"`
 }
 
 // CompleteRunnerJob validates the job token and artifacts, transitions the job
@@ -395,6 +397,13 @@ func (s *Service) CompleteRunnerJob(
 		})
 	}
 
+	var validatedPackage *recordpkg.Package
+	if input.RecordPackage != nil {
+		validatedPackage, err = s.validateRecordPackageUpload(ctx, job, runnerID, input.RecordPackage, meta, time.Now().UTC())
+		if err != nil {
+			return model.Job{}, err
+		}
+	}
 	exitCode := input.ExitCode
 	if err := s.store.CompleteJob(ctx, store.CompleteJobParams{
 		JobID:            job.ID,
@@ -404,6 +413,7 @@ func (s *Service) CompleteRunnerJob(
 		Failure:          input.Failure,
 		NormalizedRecord: input.NormalizedRecord,
 		Artifacts:        artifacts,
+		RecordPackage:    validatedPackage,
 		Origin:           audit.OriginRunner,
 		IPAddress:        meta.IPAddress,
 		Now:              time.Now().UTC(),
@@ -465,6 +475,12 @@ func (s *Service) getJob(ctx context.Context, jobID int64) (model.Job, error) {
 		return model.Job{}, model.NewError("storage_failed", "load job artifacts failed")
 	}
 	job.Artifacts = artifacts
+	if pkg, err := s.store.GetRecordPackageByJob(ctx, job.ID); err == nil {
+		id := pkg.ID
+		job.RecordPackageID = &id
+	} else if model.Code(err) != "record_package_not_found" {
+		return model.Job{}, model.NewError("storage_failed", "load job record package failed")
+	}
 	return job, nil
 }
 

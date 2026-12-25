@@ -1946,7 +1946,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Job"
         "400":
-          description: Invalid completion (`invalid_job_status`, `invalid_request`, `invalid_artifact`, `invalid_sha256`)
+          description: Invalid completion (`invalid_job_status`, `invalid_request`, `invalid_artifact`, `invalid_sha256`, `record_package_invalid` with deterministic code/path/message rejection details; rejection is audited with `record_package.rejected`)
           content:
             application/json:
               schema:
@@ -1960,7 +1960,240 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Invalid transition (`invalid_job_state`), missing object (`missing_object`), or size conflict (`object_conflict`)
+          description: Invalid transition (`invalid_job_state`), missing object (`missing_object`), size conflict (`object_conflict`), or package conflict (`record_package_conflict`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/records:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+    get:
+      operationId: listRepositoryRecords
+      summary: Query accepted normalized Engine records for a repository
+      description: |
+        Requires repo:read (visibility ceiling and workflow narrowing apply).
+        Returns accepted normalized records in deterministic package id and
+        manifest sequence order with total/limit/offset pagination. Filters:
+        commit_sha, job_id, package_id, family, outcome_key, record_key,
+        identity_id, contract_path, plan_id, plan_hash, source_revision_id,
+        input_kind, input_identity, verification_outcome, failure_class.
+        Payloads and Engine provenance are returned unchanged; artifact records
+        include PDM artifact links with presigned download URLs.
+      parameters:
+        - $ref: "#/components/parameters/recordCommitSha"
+        - $ref: "#/components/parameters/recordJobId"
+        - $ref: "#/components/parameters/recordPackageId"
+        - $ref: "#/components/parameters/recordFamily"
+        - $ref: "#/components/parameters/recordOutcomeKey"
+        - $ref: "#/components/parameters/recordRecordKey"
+        - $ref: "#/components/parameters/recordIdentityId"
+        - $ref: "#/components/parameters/recordContractPath"
+        - $ref: "#/components/parameters/recordPlanId"
+        - $ref: "#/components/parameters/recordPlanHash"
+        - $ref: "#/components/parameters/recordSourceRevisionId"
+        - $ref: "#/components/parameters/recordInputKind"
+        - $ref: "#/components/parameters/recordInputIdentity"
+        - $ref: "#/components/parameters/recordVerificationOutcome"
+        - $ref: "#/components/parameters/recordFailureClass"
+        - $ref: "#/components/parameters/recordLimit"
+        - $ref: "#/components/parameters/recordOffset"
+      responses:
+        "200":
+          description: Deterministic normalized record page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/repos/{repo}/records/{id}:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    get:
+      operationId: getRepositoryRecord
+      summary: Get one accepted normalized record with payload, provenance, and artifact links
+      responses:
+        "200":
+          description: Normalized record detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NormalizedRecord"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Record not found (record_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/projects/{project}/records:
+    parameters:
+      - $ref: "#/components/parameters/project"
+    get:
+      operationId: listProjectRecords
+      summary: Query accepted normalized records across visible project repositories
+      description: |
+        Requires project visibility and filters to repositories visible/readable
+        under the RBAC ceiling and workflow narrowing. Supports the same record
+        query filters plus repo_id; records from hidden in-revision repositories
+        are excluded.
+      parameters:
+        - $ref: "#/components/parameters/recordRepoId"
+        - $ref: "#/components/parameters/recordCommitSha"
+        - $ref: "#/components/parameters/recordJobId"
+        - $ref: "#/components/parameters/recordPackageId"
+        - $ref: "#/components/parameters/recordFamily"
+        - $ref: "#/components/parameters/recordOutcomeKey"
+        - $ref: "#/components/parameters/recordRecordKey"
+        - $ref: "#/components/parameters/recordIdentityId"
+        - $ref: "#/components/parameters/recordContractPath"
+        - $ref: "#/components/parameters/recordPlanId"
+        - $ref: "#/components/parameters/recordPlanHash"
+        - $ref: "#/components/parameters/recordSourceRevisionId"
+        - $ref: "#/components/parameters/recordInputKind"
+        - $ref: "#/components/parameters/recordInputIdentity"
+        - $ref: "#/components/parameters/recordVerificationOutcome"
+        - $ref: "#/components/parameters/recordFailureClass"
+        - $ref: "#/components/parameters/recordLimit"
+        - $ref: "#/components/parameters/recordOffset"
+      responses:
+        "200":
+          description: Deterministic normalized record page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Project not visible (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/repos/{repo}/record-packages:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+    get:
+      operationId: listRepositoryRecordPackages
+      summary: List accepted Engine record packages for a repository
+      parameters:
+        - $ref: "#/components/parameters/recordCommitSha"
+        - $ref: "#/components/parameters/recordJobId"
+        - name: package_key
+          in: query
+          schema:
+            type: string
+        - $ref: "#/components/parameters/recordLimit"
+        - $ref: "#/components/parameters/recordOffset"
+      responses:
+        "200":
+          description: Deterministic record package page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordPackageListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/repos/{repo}/record-packages/{id}:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    get:
+      operationId: getRepositoryRecordPackage
+      summary: Get one accepted record package with records, raw evidence, and artifact files
+      responses:
+        "200":
+          description: Record package detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordPackage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Record package not found (record_package_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/jobs/{id}/record-package:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    get:
+      operationId: getJobRecordPackage
+      summary: Get the accepted record package produced by a job
+      responses:
+        "200":
+          description: Record package detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordPackage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Job or record package not found (not_found, record_package_not_found)
           content:
             application/json:
               schema:
@@ -2034,6 +2267,105 @@ components:
       schema:
         type: integer
         minimum: 1
+    recordCommitSha:
+      name: commit_sha
+      in: query
+      schema:
+        type: string
+    recordJobId:
+      name: job_id
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+    recordPackageId:
+      name: package_id
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+    recordFamily:
+      name: family
+      in: query
+      schema:
+        type: string
+        enum: [execution, artifact, observation, reference, failure, verification]
+    recordOutcomeKey:
+      name: outcome_key
+      in: query
+      schema:
+        type: string
+    recordRecordKey:
+      name: record_key
+      in: query
+      schema:
+        type: string
+    recordIdentityId:
+      name: identity_id
+      in: query
+      schema:
+        type: string
+    recordContractPath:
+      name: contract_path
+      in: query
+      schema:
+        type: string
+    recordPlanId:
+      name: plan_id
+      in: query
+      schema:
+        type: string
+    recordPlanHash:
+      name: plan_hash
+      in: query
+      schema:
+        type: string
+    recordSourceRevisionId:
+      name: source_revision_id
+      in: query
+      schema:
+        type: string
+    recordInputKind:
+      name: input_kind
+      in: query
+      schema:
+        type: string
+    recordInputIdentity:
+      name: input_identity
+      in: query
+      schema:
+        type: string
+    recordVerificationOutcome:
+      name: verification_outcome
+      in: query
+      schema:
+        type: string
+    recordFailureClass:
+      name: failure_class
+      in: query
+      schema:
+        type: string
+    recordRepoId:
+      name: repo_id
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+    recordLimit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    recordOffset:
+      name: offset
+      in: query
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
   responses:
     BadRequest:
       description: Invalid request (`invalid_request`, `invalid_slug`, `invalid_name`, `invalid_visibility`)
@@ -3054,6 +3386,9 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Artifact"
+        record_package_id:
+          type: integer
+          description: Accepted Engine record package id when package ingestion succeeded
     Runner:
       type: object
       required: [id, name, os, engine_version, adapters, license_slots, status, created_at]
@@ -3176,6 +3511,237 @@ components:
           oneOf:
             - $ref: "#/components/schemas/PickedJob"
             - type: "null"
+    RecordPackageFileRef:
+      type: object
+      required: [contract_path, sha256, size_bytes]
+      properties:
+        contract_path:
+          type: string
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        size_bytes:
+          type: integer
+          minimum: 0
+    RecordPackageUpload:
+      type: object
+      required: [manifest, files]
+      properties:
+        manifest:
+          $ref: "#/components/schemas/RecordPackageFileRef"
+        files:
+          type: array
+          items:
+            $ref: "#/components/schemas/RecordPackageFileRef"
+    RecordArtifactLink:
+      type: object
+      required: [record_id, artifact_id, name, content_type, size_bytes, sha256]
+      properties:
+        record_id:
+          type: integer
+        artifact_id:
+          type: integer
+        name:
+          type: string
+        content_type:
+          type: string
+        size_bytes:
+          type: integer
+        sha256:
+          type: string
+        download_url:
+          type: string
+    NormalizedRecord:
+      type: object
+      required: [id, package_id, project_id, repo_id, commit_sha, job_id, sequence, family, record_key, identity_id, identity_algorithm, contract_path, payload_sha256, created_at]
+      properties:
+        id:
+          type: integer
+        package_id:
+          type: integer
+        project_id:
+          type: integer
+        repo_id:
+          type: integer
+        commit_sha:
+          type: string
+        job_id:
+          type: integer
+        sequence:
+          type: integer
+        family:
+          type: string
+          enum: [execution, artifact, observation, reference, failure, verification]
+        outcome_key:
+          type: string
+        record_key:
+          type: string
+        identity_id:
+          type: string
+        identity_algorithm:
+          type: string
+        contract_path:
+          type: string
+        payload:
+          type: object
+          additionalProperties: true
+        payload_sha256:
+          type: string
+        provenance:
+          type: object
+          additionalProperties: true
+        source_revision_id:
+          type: string
+        plan_id:
+          type: string
+        plan_hash:
+          type: string
+        input_kinds:
+          type: array
+          items:
+            type: string
+        input_identities:
+          type: array
+          items:
+            type: string
+        verification_outcome:
+          type: string
+        failure_class:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        artifact_links:
+          type: array
+          items:
+            $ref: "#/components/schemas/RecordArtifactLink"
+    RecordPackageRawEvidence:
+      type: object
+      required: [id, package_id, project_id, repo_id, commit_sha, job_id, contract_path, sha256, size_bytes, created_at]
+      properties:
+        id:
+          type: integer
+        package_id:
+          type: integer
+        project_id:
+          type: integer
+        repo_id:
+          type: integer
+        commit_sha:
+          type: string
+        job_id:
+          type: integer
+        contract_path:
+          type: string
+        outcome_key:
+          type: string
+        sha256:
+          type: string
+        size_bytes:
+          type: integer
+        download_url:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    RecordPackageArtifactFile:
+      type: object
+      required: [id, package_id, contract_path, sha256, size_bytes, created_at]
+      properties:
+        id:
+          type: integer
+        package_id:
+          type: integer
+        contract_path:
+          type: string
+        sha256:
+          type: string
+        size_bytes:
+          type: integer
+        download_url:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    RecordPackage:
+      type: object
+      required: [id, project_id, repo_id, commit_sha, job_id, schema_version, layout_version, package_key, manifest_sha256, record_count, raw_evidence_count, artifact_file_count, created_at]
+      properties:
+        id:
+          type: integer
+        project_id:
+          type: integer
+        repo_id:
+          type: integer
+        commit_sha:
+          type: string
+        job_id:
+          type: integer
+        runner_id:
+          type: integer
+        schema_version:
+          type: string
+        layout_version:
+          type: string
+        package_key:
+          type: string
+        manifest_sha256:
+          type: string
+        manifest:
+          type: object
+          additionalProperties: true
+        ownership:
+          type: object
+          additionalProperties: true
+        record_count:
+          type: integer
+        raw_evidence_count:
+          type: integer
+        artifact_file_count:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        records:
+          type: array
+          items:
+            $ref: "#/components/schemas/NormalizedRecord"
+        raw_evidence:
+          type: array
+          items:
+            $ref: "#/components/schemas/RecordPackageRawEvidence"
+        artifact_files:
+          type: array
+          items:
+            $ref: "#/components/schemas/RecordPackageArtifactFile"
+    RecordListResponse:
+      type: object
+      required: [records, total, limit, offset]
+      properties:
+        records:
+          type: array
+          items:
+            $ref: "#/components/schemas/NormalizedRecord"
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+    RecordPackageListResponse:
+      type: object
+      required: [packages, total, limit, offset]
+      properties:
+        packages:
+          type: array
+          items:
+            $ref: "#/components/schemas/RecordPackage"
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
     JobCompletionArtifact:
       type: object
       required: [name, content_type, size_bytes, sha256]
@@ -3210,6 +3776,8 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/JobCompletionArtifact"
+        record_package:
+          $ref: "#/components/schemas/RecordPackageUpload"
     AuditEvent:
       type: object
       required: [id, action, scope_type, origin, metadata, created_at]

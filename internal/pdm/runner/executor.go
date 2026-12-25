@@ -179,13 +179,108 @@ func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir str
 			SHA256:      digest,
 		})
 	}
+	packageUpload, packageFailure := uploadRecordPackage(ctx, client, job, runRoot, recordData)
+	if packageFailure != nil {
+		packageFailure.Failure.LogTail = tailLog(logBuffer.Bytes())
+		return *packageFailure
+	}
 
 	return Completion{
 		Status:           "passed",
 		ExitCode:         0,
 		NormalizedRecord: json.RawMessage(recordData),
 		Artifacts:        descriptors,
+		RecordPackage:    packageUpload,
 	}
+}
+
+type recordPackageManifestRefs struct {
+	Records []struct {
+		ContractPath string `json:"contractPath"`
+	} `json:"records"`
+	Artifacts []struct {
+		ContractPath string `json:"contractPath"`
+	} `json:"artifacts"`
+	RawEvidence []struct {
+		ContractPath string `json:"contractPath"`
+	} `json:"rawEvidence"`
+}
+
+func uploadRecordPackage(ctx context.Context, client *Client, job *PickedJob, runRoot string, manifestData []byte) (*model.RecordPackageUpload, *Completion) {
+	var manifest recordPackageManifestRefs
+	if err := json.Unmarshal(manifestData, &manifest); err != nil {
+		failure := failureCompletion(0, "invalid_engine_output", "record package manifest is not valid JSON", "")
+		return nil, &failure
+	}
+	packageRoot := filepath.Join(runRoot, "parametron-record-package")
+	type packageUploadItem struct {
+		path string
+		data []byte
+	}
+	items := make([]packageUploadItem, 0, 1+len(manifest.Records)+len(manifest.Artifacts)+len(manifest.RawEvidence))
+	items = append(items, packageUploadItem{path: "prm.record-package.json", data: manifestData})
+	paths := make([]string, 0, len(manifest.Records)+len(manifest.Artifacts)+len(manifest.RawEvidence))
+	for _, entry := range manifest.Records {
+		paths = append(paths, entry.ContractPath)
+	}
+	for _, entry := range manifest.Artifacts {
+		paths = append(paths, entry.ContractPath)
+	}
+	for _, entry := range manifest.RawEvidence {
+		paths = append(paths, entry.ContractPath)
+	}
+	for _, contractPath := range paths {
+		resolved, err := resolveWithinPackageRoot(packageRoot, contractPath)
+		if err != nil {
+			failure := failureCompletion(0, "invalid_engine_output", "record package contract path is invalid: "+contractPath, "")
+			return nil, &failure
+		}
+		data, err := os.ReadFile(resolved)
+		if err != nil {
+			failure := failureCompletion(0, "invalid_engine_output", "record package file is missing: "+contractPath, "")
+			return nil, &failure
+		}
+		items = append(items, packageUploadItem{path: contractPath, data: data})
+	}
+	upload := &model.RecordPackageUpload{Files: make([]model.RecordPackageFileRef, 0, len(items)-1)}
+	for index, item := range items {
+		sum := sha256.Sum256(item.data)
+		digest := hex.EncodeToString(sum[:])
+		target, err := client.CreateArtifactUploadTarget(ctx, job.ID, job.JobToken, digest, int64(len(item.data)))
+		if err != nil {
+			failure := failureCompletion(0, "record_package_upload_failed", "record package upload target failed for "+item.path, "")
+			return nil, &failure
+		}
+		if !target.AlreadyPresent {
+			if err := client.UploadObject(ctx, target.UploadURL, item.data); err != nil {
+				failure := failureCompletion(0, "record_package_upload_failed", "record package upload failed for "+item.path, "")
+				return nil, &failure
+			}
+		}
+		ref := model.RecordPackageFileRef{ContractPath: item.path, SHA256: digest, SizeBytes: int64(len(item.data))}
+		if index == 0 {
+			upload.Manifest = ref
+		} else {
+			upload.Files = append(upload.Files, ref)
+		}
+	}
+	return upload, nil
+}
+
+func resolveWithinPackageRoot(packageRoot, contractPath string) (string, error) {
+	if filepath.IsAbs(contractPath) || strings.ContainsRune(contractPath, 0) || strings.Contains(contractPath, "\\") {
+		return "", errors.New("invalid package contract path")
+	}
+	cleaned := filepath.Clean(filepath.FromSlash(contractPath))
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+		return "", errors.New("invalid package contract path")
+	}
+	destination := filepath.Join(packageRoot, cleaned)
+	relative, err := filepath.Rel(packageRoot, destination)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return "", errors.New("invalid package contract path")
+	}
+	return destination, nil
 }
 
 func materializeWorkspace(ctx context.Context, client *Client, workspace string, files []WorkspaceFile) error {
