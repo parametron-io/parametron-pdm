@@ -147,17 +147,25 @@ func (s *Store) CreateWorkItem(ctx context.Context, params CreateWorkItemParams)
 			return model.WorkItem{}, fmt.Errorf("insert work item metadata value: %w", err)
 		}
 	}
-	if err := audit.Record(ctx, tx, workItemAuditEvent("issue.opened", params.RepoID, params.AuthorID,
-		params.Origin, params.IPAddress, now, map[string]any{
-			"workItemId":    id,
-			"number":        number,
-			"kind":          params.Kind,
-			"issueTypeSlug": params.IssueTypeSlug,
-			"title":         params.Title,
-			"state":         state,
-			"labels":        labels,
-			"fieldKeys":     fieldKeys,
-		})); err != nil {
+	openedAction := "issue.opened"
+	openedMetadata := map[string]any{
+		"workItemId":    id,
+		"number":        number,
+		"kind":          params.Kind,
+		"issueTypeSlug": params.IssueTypeSlug,
+		"title":         params.Title,
+		"state":         state,
+		"labels":        labels,
+		"fieldKeys":     fieldKeys,
+	}
+	if params.Kind == "pr" {
+		openedAction = "pr.opened"
+		openedMetadata["sourceBranch"] = params.SourceBranch
+		openedMetadata["targetBranch"] = params.TargetBranch
+		openedMetadata["headSha"] = params.HeadSHA
+	}
+	if err := audit.Record(ctx, tx, workItemAuditEvent(openedAction, params.RepoID, params.AuthorID,
+		params.Origin, params.IPAddress, now, openedMetadata)); err != nil {
 		return model.WorkItem{}, err
 	}
 	if err := tx.Commit(); err != nil {

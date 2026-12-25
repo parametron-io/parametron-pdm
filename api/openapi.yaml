@@ -426,6 +426,255 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/pull-requests:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+    get:
+      operationId: listPullRequests
+      summary: List repository pull requests in deterministic number order
+      description: Requires work-items:read; optional state filter.
+      parameters:
+        - name: state
+          in: query
+          schema:
+            type: string
+            enum: [open, closed, released]
+      responses:
+        "200":
+          description: Pull request list ordered by number
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItemsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: work-items:read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      operationId: createPullRequest
+      summary: Open a pull request WorkItem from source_branch into target_branch
+      description: |
+        Requires work-items:write (.parametron additionally policy:admin).
+        Source and target branches must exist with commits and differ.
+        Config repository pull requests must target the default branch and
+        direct config default-branch check-ins are rejected. Records pr.opened
+        audit/domain event.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePullRequestRequest"
+      responses:
+        "201":
+          description: Pull request opened
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItem"
+        "400":
+          description: Invalid pull request (invalid_pull_request, invalid_request)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Permission denied (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Repository or branch not found (branch_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/pull-requests/{number}:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - $ref: "#/components/parameters/workItemNumber"
+    get:
+      operationId: getPullRequest
+      summary: Get one pull request with live head SHA and reviews
+      responses:
+        "200":
+          description: Pull request WorkItem
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItem"
+        "400":
+          description: Work item is not a pull request (invalid_pull_request)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: work-items:read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work item not found (work_item_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/pull-requests/{number}/reviews:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - $ref: "#/components/parameters/workItemNumber"
+    get:
+      operationId: listPullRequestReviews
+      summary: List pull request reviews in ascending id order
+      responses:
+        "200":
+          description: Review list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReviewsResponse"
+        "400":
+          description: Work item is not a pull request (invalid_pull_request)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: work-items:read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work item not found (work_item_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      operationId: addPullRequestReview
+      summary: Submit a pull request review
+      description: |
+        Requires repo:approve (.parametron additionally policy:admin). Status
+        must be approved, changes_requested, or commented. commit_sha defaults
+        to the live source branch head and must exist on the source history.
+        Emits pr.review_submitted and, for approved, pr.approved events.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddPullRequestReviewRequest"
+      responses:
+        "201":
+          description: Created review
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PullRequestReview"
+        "400":
+          description: Invalid review/status/commit (invalid_review, invalid_commit)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:approve (and policy:admin for config repos) required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Pull request or branch not found (work_item_not_found, branch_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Pull request not open (invalid_work_item_state)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/pull-requests/{number}/release:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - $ref: "#/components/parameters/workItemNumber"
+    post:
+      operationId: releasePullRequest
+      summary: Hybrid release merge into target branch with branch cleanup
+      description: |
+        Requires repo:approve (.parametron additionally policy:admin and at
+        least one approved review targeting the default branch). Text files use
+        real three-way Git merge; binary content is copied from source when
+        unconflicted. Conflicts return 409 merge_conflict with deterministic
+        entries requiring explicit resolution source or target (never silent
+        overwrite). Fast-forwards when possible; otherwise creates a merge
+        commit (CAS target ref), marks the PR released, deletes the source
+        branch, and records pr.merged audit metadata. Config merges synchronously
+        recompile policy with degraded fallback/audit on validation failure.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReleasePullRequestRequest"
+      responses:
+        "200":
+          description: Released pull request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItem"
+        "400":
+          description: Invalid resolution or pull request (invalid_resolution, invalid_pull_request)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:approve or config policy:admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work item or branch not found (work_item_not_found, branch_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Merge conflict, missing config approval, invalid state, branch busy, or stale base (merge_conflict, approval_required, invalid_work_item_state, branch_in_use, stale_base)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/repos/{repo}/work-items:
     parameters:
       - $ref: "#/components/parameters/repoId"
@@ -1845,6 +2094,87 @@ components:
           type: boolean
         previous_head_commit_sha:
           type: string
+    WorkItemReview:
+      type: object
+      required: [id, work_item_id, reviewer_id, reviewer_username, status, commit_sha, created_at]
+      properties:
+        id:
+          type: integer
+        work_item_id:
+          type: integer
+        reviewer_id:
+          type: integer
+        reviewer_username:
+          type: string
+        status:
+          type: string
+          enum: [approved, changes_requested, commented]
+        commit_sha:
+          type: string
+        body:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    PullRequestReview:
+      $ref: "#/components/schemas/WorkItemReview"
+    ReviewsResponse:
+      type: object
+      required: [reviews]
+      properties:
+        reviews:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkItemReview"
+    CreatePullRequestRequest:
+      type: object
+      required: [title, source_branch, target_branch]
+      additionalProperties: false
+      properties:
+        title:
+          type: string
+        body:
+          type: string
+        source_branch:
+          type: string
+        target_branch:
+          type: string
+        labels:
+          type: array
+          items:
+            type: string
+    AddPullRequestReviewRequest:
+      type: object
+      required: [status]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [approved, changes_requested, commented]
+        commit_sha:
+          type: string
+          description: Full commit SHA on source branch history; defaults to live source head
+        body:
+          type: string
+    ReleasePullRequestRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        resolution:
+          type: string
+          enum: [source, target]
+          description: Required when hybrid merge reports conflicts; never applied silently
+    MergeConflict:
+      type: object
+      required: [path, kind, reason]
+      properties:
+        path:
+          type: string
+        kind:
+          type: string
+          enum: [text, binary, file, branch]
+        reason:
+          type: string
     WorkItemFieldDiagnostic:
       type: object
       required: [field, code, message]
@@ -1900,6 +2230,10 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/WorkItemRelation"
+        reviews:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkItemReview"
         created_at:
           type: string
           format: date-time

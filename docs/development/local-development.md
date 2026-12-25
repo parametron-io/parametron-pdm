@@ -177,6 +177,44 @@ the oldest eligible queued job (scope, engine version, adapter capability, and
 license-slot checks) and returns a short-lived job-scoped token used for
 artifact upload targets and completion.
 
+### Pull Requests, Reviews, Hybrid Release, and Config Gating
+
+Open PRs from a source branch into a target branch, review with `repo:approve`
+(`policy:admin` + approved review on `.parametron`), and release with hybrid
+merge:
+
+```bash
+# Open a PR
+curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"title":"Feature","source_branch":"feature","target_branch":"main"}' \
+  http://127.0.0.1:8080/api/v1/repos/$REPO/pull-requests
+
+# Review (approved | changes_requested | commented)
+curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"status":"approved"}' \
+  http://127.0.0.1:8080/api/v1/repos/$REPO/pull-requests/1/reviews
+
+# Release (resolution source|target required only when conflicts are reported)
+curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' -d '{}' \
+  http://127.0.0.1:8080/api/v1/repos/$REPO/pull-requests/1/release
+```
+
+Text/DSL/YAML files merge with real three-way Git merge; binary content is
+copied from the source side when unconflicted. Divergent changes return `409
+merge_conflict` with deterministic path/kind/reason entries; resolve with
+`{"resolution":"source"}` or `{"resolution":"target"}` (never silent). Release
+fast-forwards when possible or creates a two-parent merge commit with target
+ref CAS, marks the PR `released`, deletes the source branch, and audits
+`pr.merged` metadata. `pr.opened`, `pr.review_submitted`, `pr.approved`, and
+`pr.merged` events are recorded.
+
+`.parametron` config repos reject direct default-branch check-in after
+bootstrap (`409 config_repo_pr_required`); PRs must target the default branch,
+reviews require policy:admin, and release requires an approved review. On
+release the policy compiler validates/recompiles synchronously; invalid or
+protection-rejected policies keep the last working policy active with
+`degradedPolicy` and `policy_compile_failed` audit.
+
 ### Work Items: Issues, Typed Fields, Relations, and Comments
 
 Repository-scoped Issues live under `/api/v1/repos/{repo}/work-items` and are

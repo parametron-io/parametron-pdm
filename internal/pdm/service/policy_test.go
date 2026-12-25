@@ -243,35 +243,30 @@ func TestConfigPolicyDegradedFallbackAndRecovery(t *testing.T) {
 		t.Fatalf("GetCompiledPolicy: %v", err)
 	}
 
+	// Direct check-in to the config repository default branch is rejected after
+	// the initial bootstrap compile.
 	original := defaultSnapshot(t)["rbac/roles.yaml"]
+	if _, err := fx.service.Checkin(ctx, fx.user, configRepoID, service.CheckinInput{
+		BaseCommitSHA: initial.ConfigCommitSHA, IdempotencyKey: "config-direct-push",
+		Changes: []model.CheckinChange{{Path: "rbac/roles.yaml", Action: "modify", SHA256: digestBytes([]byte(original))}},
+	}, apiMeta()); model.Code(err) != "config_repo_pr_required" {
+		t.Fatalf("direct config checkin code = %q, want config_repo_pr_required (err=%v)", model.Code(err), err)
+	}
+
 	invalidRoles := strings.Replace(original, "  - policy:admin\n", "", 1)
 	if invalidRoles == original {
 		t.Fatal("failed to construct invalid roles fixture")
 	}
-	invalidDigest := uploadObject(t, fx, []byte(invalidRoles))
-
-	checkout := mustCheckout(t, fx, fx.user, configRepoID, "rbac/roles.yaml")
-	if checkout.BaseCommitSHA != initial.ConfigCommitSHA {
-		t.Fatalf("config checkout base = %q, want %q", checkout.BaseCommitSHA, initial.ConfigCommitSHA)
-	}
-	invalidResult, err := fx.service.Checkin(ctx, fx.user, configRepoID, service.CheckinInput{
-		BaseCommitSHA: checkout.BaseCommitSHA, IdempotencyKey: "config-invalid",
-		Changes: []model.CheckinChange{{Path: "rbac/roles.yaml", Action: "modify", SHA256: invalidDigest}},
-	}, apiMeta())
-	if err != nil {
-		t.Fatalf("invalid config checkin should be recorded as degraded, got error: %v", err)
-	}
-	if invalidResult.CommitSHA == "" || invalidResult.CommitSHA == initial.ConfigCommitSHA {
-		t.Fatalf("unexpected invalid config commit: %+v", invalidResult)
-	}
-	mustRelease(t, fx, fx.user, configRepoID, checkout.LockGroupID)
+	// Invalid config merged through PR release still commits the Git change but
+	// keeps the last working policy active and marks the project degraded.
+	invalidCommit := updateConfigFile(t, fx, fx.user, configRepoID, "rbac/roles.yaml", []byte(invalidRoles), "config-invalid")
 
 	degraded, err := fx.service.GetProject(ctx, fx.user, project.Slug)
 	if err != nil {
 		t.Fatalf("GetProject: %v", err)
 	}
 	if !degraded.DegradedPolicy {
-		t.Fatalf("project must be degraded after invalid config checkin: %+v", degraded)
+		t.Fatalf("project must be degraded after invalid config PR release: %+v", degraded)
 	}
 	kept, err := fx.store.GetCompiledPolicy(ctx, project.ID)
 	if err != nil {
@@ -287,7 +282,7 @@ func TestConfigPolicyDegradedFallbackAndRecovery(t *testing.T) {
 		project.ID).Scan(&failureMetadata); err != nil {
 		t.Fatalf("load policy_compile_failed audit: %v", err)
 	}
-	if !strings.Contains(failureMetadata, `"configCommitSha":"`+invalidResult.CommitSHA+`"`) ||
+	if !strings.Contains(failureMetadata, `"configCommitSha":"`+invalidCommit+`"`) ||
 		!strings.Contains(failureMetadata, `"diagnostics"`) ||
 		!strings.Contains(failureMetadata, `"invalid_value"`) {
 		t.Fatalf("unexpected policy_compile_failed metadata: %s", failureMetadata)
@@ -295,19 +290,15 @@ func TestConfigPolicyDegradedFallbackAndRecovery(t *testing.T) {
 	if !strings.Contains(failureMetadata, `"path":"permissions"`) {
 		t.Fatalf("policy_compile_failed metadata missing diagnostic path: %s", failureMetadata)
 	}
-
-	// Fix the config; the next valid checkin recovers and updates compiled policy.
-	validDigest := uploadObject(t, fx, []byte(original))
-	fixCheckout := mustCheckout(t, fx, fx.user, configRepoID, "rbac/roles.yaml")
-	fixResult, err := fx.service.Checkin(ctx, fx.user, configRepoID, service.CheckinInput{
-		BaseCommitSHA: fixCheckout.BaseCommitSHA, IdempotencyKey: "config-fix",
-		Changes: []model.CheckinChange{{Path: "rbac/roles.yaml", Action: "modify", SHA256: validDigest}},
-	}, apiMeta())
-	if err != nil {
-		t.Fatalf("fix config checkin: %v", err)
+	// PR release event and branch cleanup accompanied the config merge.
+	var prMergedCount int
+	if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = 'pr.merged' AND scope_id = ?`, configRepoID).Scan(&prMergedCount); err != nil || prMergedCount != 1 {
+		t.Fatalf("config PR merged audit count = %d err=%v, want 1", prMergedCount, err)
 	}
-	mustRelease(t, fx, fx.user, configRepoID, fixCheckout.LockGroupID)
-	if fixResult.CommitSHA == invalidResult.CommitSHA {
+
+	// Fix the config through another PR; the next valid release recovers.
+	fixCommit := updateConfigFile(t, fx, fx.user, configRepoID, "rbac/roles.yaml", []byte(original), "config-fix")
+	if fixCommit == invalidCommit {
 		t.Fatalf("fix commit did not advance config head")
 	}
 
@@ -319,8 +310,8 @@ func TestConfigPolicyDegradedFallbackAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetCompiledPolicy recovered: %v", err)
 	}
-	if compiled.ConfigCommitSHA != fixResult.CommitSHA || !bytes.Equal(compiled.PolicyBlob, initial.PolicyBlob) {
-		t.Fatalf("compiled policy not recovered: commit=%q want=%q", compiled.ConfigCommitSHA, fixResult.CommitSHA)
+	if compiled.ConfigCommitSHA != fixCommit || !bytes.Equal(compiled.PolicyBlob, initial.PolicyBlob) {
+		t.Fatalf("compiled policy not recovered: commit=%q want=%q", compiled.ConfigCommitSHA, fixCommit)
 	}
 	var compiledCount int
 	if err := fx.db.QueryRowContext(ctx,

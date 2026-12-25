@@ -267,7 +267,9 @@ type CommitChange struct {
 type BuildCommitParams struct {
 	RepoDir        string
 	Parent         string
+	Parents        []string
 	IdempotencyKey string
+	Message        string
 	AuthorDate     time.Time
 	Changes        []CommitChange
 }
@@ -284,6 +286,19 @@ func BuildCommit(ctx context.Context, params BuildCommitParams) (commitSHA, tree
 	}
 	if params.Parent != "" && !gitObjectIDPattern.MatchString(params.Parent) {
 		return "", "", fmt.Errorf("invalid parent commit id %q", params.Parent)
+	}
+	parents := make([]string, 0, 2)
+	if params.Parent != "" {
+		parents = append(parents, params.Parent)
+	}
+	for _, parent := range params.Parents {
+		if !gitObjectIDPattern.MatchString(parent) {
+			return "", "", fmt.Errorf("invalid parent commit id %q", parent)
+		}
+		if len(parents) > 0 && parents[len(parents)-1] == parent {
+			continue
+		}
+		parents = append(parents, parent)
 	}
 
 	changes := append([]CommitChange(nil), params.Changes...)
@@ -308,8 +323,8 @@ func BuildCommit(ctx context.Context, params BuildCommitParams) (commitSHA, tree
 		"GIT_COMMITTER_DATE=" + gitDate,
 	}
 
-	if params.Parent != "" {
-		if _, err := runGit(ctx, params.RepoDir, env, nil, "read-tree", params.Parent); err != nil {
+	if len(parents) > 0 {
+		if _, err := runGit(ctx, params.RepoDir, env, nil, "read-tree", parents[0]); err != nil {
 			return "", "", err
 		}
 	} else {
@@ -352,9 +367,12 @@ func BuildCommit(ctx context.Context, params BuildCommitParams) (commitSHA, tree
 	}
 
 	message := fmt.Sprintf("checkin: %s\n\n%s%s\n", params.IdempotencyKey, intentTrailerKey, params.IdempotencyKey)
+	if strings.TrimSpace(params.Message) != "" {
+		message = strings.TrimRight(params.Message, "\n") + "\n\n" + intentTrailerKey + params.IdempotencyKey + "\n"
+	}
 	commitArgs := []string{"commit-tree", treeSHA}
-	if params.Parent != "" {
-		commitArgs = append(commitArgs, "-p", params.Parent)
+	for _, parent := range parents {
+		commitArgs = append(commitArgs, "-p", parent)
 	}
 	commitResult, err := runGit(ctx, params.RepoDir, env, []byte(message), commitArgs...)
 	if err != nil {

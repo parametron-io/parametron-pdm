@@ -250,6 +250,15 @@ func (s *Service) Checkin(
 	if err != nil {
 		return CheckinResult{}, err
 	}
+	if repo.IsConfigRepo && branch == repo.DefaultBranch {
+		if _, policyErr := s.store.GetCompiledPolicy(ctx, repo.ProjectID); policyErr == nil {
+			return CheckinResult{}, model.NewErrorWithDetails("config_repo_pr_required", "config repository default branch changes require a pull request", map[string]any{
+				"repoId": repo.ID, "branch": branch,
+			})
+		} else if model.Code(policyErr) != "not_found" {
+			return CheckinResult{}, model.NewError("storage_failed", "load compiled policy failed")
+		}
+	}
 	changes, err := validateCheckinChanges(input.Changes)
 	if err != nil {
 		return CheckinResult{}, err
