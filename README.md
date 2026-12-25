@@ -22,8 +22,10 @@ bootstrap identity with bearer-token authentication, project and repository
 persistence with visibility ceiling enforcement, bare Git repository
 initialization, content-addressed object storage with presigned URLs, global
 file locks, checkout/check-in with write-ahead intents and branch ref CAS,
-recovery/orphan-GC hooks, and append-only audit events. The canonical design and
-ownership documents live in `parametron-docs`:
+recovery/orphan-GC hooks, runner registration/pick/complete protocol with
+job-scoped tokens, the Engine CLI executor, job/artifact persistence, and
+append-only audit events. The canonical design and ownership documents live in
+`parametron-docs`:
 
 - [PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md)
 - [System Overview](https://github.com/parametron-io/parametron-docs/blob/main/docs/architecture/system-overview.md)
@@ -37,20 +39,22 @@ Implementation decisions for this repository are recorded in
 | Path | Responsibility |
 | --- | --- |
 | `cmd/parametron-pdm/` | PDM HTTP server entry point |
+| `cmd/parametron-runner/` | Persistent Runner worker entry point |
 | `internal/pdm/config/` | Server configuration parsing |
 | `internal/pdm/model/` | Domain types, visibility ceiling, slug validation, and stable error codes |
 | `internal/pdm/audit/` | Append-only audit event writer |
 | `internal/pdm/gitstore/` | Bare Git repository initialization and plumbing commit construction |
 | `internal/pdm/objstore/` | Immutable content-addressed object storage and presigned URLs |
 | `internal/pdm/store/` | SQLite persistence, locks, intents, and audit co-writes |
-| `internal/pdm/service/` | Project and repository flows with bare Git coordination |
+| `internal/pdm/service/` | Project, repository, workspace, and job flows |
+| `internal/pdm/runner/` | Runner protocol client, worker loop, and Engine CLI executor |
 | `internal/pdm/storage/` | SQLite storage, embedded migrations, and core schema |
 | `internal/pdm/httpapi/` | Product-facing HTTP API handlers |
 | `api/openapi.yaml` | OpenAPI surface description |
 | `docs/` | Repository-local development docs and decision records |
 
-The Runner worker service (`cmd/parametron-runner`) is delivered in this
-repository with the runner/job task of the Phase 1 plan.
+The Runner worker service lives under `cmd/parametron-runner/` in this
+repository.
 
 ## Development
 

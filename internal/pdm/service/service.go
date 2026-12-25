@@ -20,21 +20,23 @@ import (
 // Service coordinates domain validation, persistence, object storage, and bare
 // Git repository operations.
 type Service struct {
-	store     *store.Store
-	gitRoot   string
-	objects   objstore.Store
-	presigner *objstore.Presigner
-	locks     *branchLocker
+	store         *store.Store
+	gitRoot       string
+	objects       objstore.Store
+	presigner     *objstore.Presigner
+	locks         *branchLocker
+	pickSemaphore chan struct{}
 }
 
 // New builds a Service over the store, git root, object storage, and presigner.
 func New(st *store.Store, gitRoot string, objects objstore.Store, presigner *objstore.Presigner) *Service {
 	return &Service{
-		store:     st,
-		gitRoot:   gitRoot,
-		objects:   objects,
-		presigner: presigner,
-		locks:     newBranchLocker(),
+		store:         st,
+		gitRoot:       gitRoot,
+		objects:       objects,
+		presigner:     presigner,
+		locks:         newBranchLocker(),
+		pickSemaphore: make(chan struct{}, 4),
 	}
 }
 

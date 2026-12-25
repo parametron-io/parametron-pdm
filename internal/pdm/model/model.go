@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -47,6 +48,9 @@ var (
 	ErrVisibilityExceedsProject = NewError("visibility_exceeds_project", "repository visibility cannot be broader than project visibility")
 	ErrUnsupportedLockScope     = NewError("unsupported_lock_scope", "only file scope locking is supported")
 	ErrStaleBase                = NewError("stale_base", "working copy base is stale; fetch latest state before check-in")
+	ErrInvalidJobToken          = NewError("invalid_job_token", "invalid or expired job token")
+	ErrInvalidJobState          = NewError("invalid_job_state", "job state transition is not allowed")
+	ErrUnsupportedWorkflow      = NewError("unsupported_workflow", "only the engine workflow is supported")
 )
 
 // Visibility is the product visibility level shared by projects and repositories.
@@ -208,6 +212,99 @@ type CheckinIntent struct {
 	IPAddress      string
 	CreatedAt      string
 	UpdatedAt      string
+}
+
+// Runner is one registered Parametron-Native Runner worker.
+type Runner struct {
+	ID              int64    `json:"id"`
+	ProjectID       *int64   `json:"project_id,omitempty"`
+	Name            string   `json:"name"`
+	OS              string   `json:"os"`
+	EngineVersion   string   `json:"engine_version"`
+	Adapters        []string `json:"adapters"`
+	LicenseSlots    int      `json:"license_slots"`
+	Status          string   `json:"status"`
+	LastHeartbeatAt string   `json:"last_heartbeat_at,omitempty"`
+	CreatedAt       string   `json:"created_at"`
+	TokenHash       string   `json:"-"`
+}
+
+var runnerNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+// ValidateRunnerName validates a worker registration name.
+func ValidateRunnerName(name string) error {
+	if !runnerNamePattern.MatchString(name) {
+		return NewError("invalid_runner_name", "runner name must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+	}
+	return nil
+}
+
+// JobStatus is the durable job lifecycle state.
+type JobStatus string
+
+const (
+	JobQueued   JobStatus = "queued"
+	JobRunning  JobStatus = "running"
+	JobPassed   JobStatus = "passed"
+	JobFailed   JobStatus = "failed"
+	JobCanceled JobStatus = "canceled"
+)
+
+// ValidateJobStatus accepts only the supported job status values.
+func ValidateJobStatus(status JobStatus) error {
+	switch status {
+	case JobQueued, JobRunning, JobPassed, JobFailed, JobCanceled:
+		return nil
+	default:
+		return NewError("invalid_job_status", "job status must be one of queued, running, passed, failed, canceled")
+	}
+}
+
+// IsTerminalJobStatus reports whether status is a terminal job state.
+func IsTerminalJobStatus(status JobStatus) bool {
+	return status == JobPassed || status == JobFailed || status == JobCanceled
+}
+
+// JobFailure is explicit deterministic failure information for a job.
+type JobFailure struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	LogTail string `json:"log_tail,omitempty"`
+}
+
+// Job is one scheduled Engine execution job.
+type Job struct {
+	ID                    int64           `json:"id"`
+	RepoID                int64           `json:"repo_id"`
+	CommitSHA             string          `json:"commit_sha"`
+	WorkItemID            *int64          `json:"work_item_id,omitempty"`
+	TriggerEvent          string          `json:"trigger_event"`
+	WorkflowName          string          `json:"workflow_name"`
+	RequiredEngineVersion string          `json:"required_engine_version,omitempty"`
+	RequiredAdapters      []string        `json:"required_adapters,omitempty"`
+	Status                JobStatus       `json:"status"`
+	RunnerID              *int64          `json:"runner_id,omitempty"`
+	NormalizedRecord      json.RawMessage `json:"normalized_record,omitempty"`
+	Failure               *JobFailure     `json:"failure,omitempty"`
+	ExitCode              *int            `json:"exit_code,omitempty"`
+	CreatedAt             string          `json:"created_at"`
+	StartedAt             *string         `json:"started_at,omitempty"`
+	FinishedAt            *string         `json:"finished_at,omitempty"`
+	Artifacts             []Artifact      `json:"artifacts,omitempty"`
+}
+
+// Artifact is one job-scoped stored artifact row.
+type Artifact struct {
+	ID          int64  `json:"id"`
+	JobID       int64  `json:"job_id"`
+	RepoID      int64  `json:"repo_id"`
+	CommitSHA   string `json:"commit_sha"`
+	Name        string `json:"name"`
+	ContentType string `json:"content_type"`
+	SizeBytes   int64  `json:"size_bytes"`
+	SHA256      string `json:"sha256"`
+	StorageKey  string `json:"storage_key"`
+	CreatedAt   string `json:"created_at"`
 }
 
 // User is the persisted PDM user identity.

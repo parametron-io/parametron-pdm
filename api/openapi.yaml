@@ -405,11 +405,254 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/jobs:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+    post:
+      operationId: createJob
+      summary: Enqueue an Engine job for a repository commit
+      description: |
+        Enqueues the Phase 1 `engine` workflow job for the requested commit
+        (default: current default-branch head). Assignment requires an eligible
+        registered Runner.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateJobRequest"
+      responses:
+        "201":
+          description: Job queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "400":
+          description: Invalid request (`invalid_commit`, `unsupported_workflow`, `invalid_request`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/jobs/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    get:
+      operationId: getJob
+      summary: Get job state, normalized record, failure details, and artifacts
+      responses:
+        "200":
+          description: Job
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/runner/register:
+    post:
+      operationId: registerRunner
+      security:
+        - runnerAuth: []
+      summary: Register or update a Parametron-Native Runner worker
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RunnerRegistrationRequest"
+      responses:
+        "200":
+          description: Registered runner
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Runner"
+        "400":
+          description: Invalid registration (`invalid_runner_name`, `invalid_scope`, `invalid_request`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/runner/heartbeat:
+    post:
+      operationId: heartbeatRunner
+      security:
+        - runnerAuth: []
+      summary: Report runner liveness
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RunnerHeartbeatRequest"
+      responses:
+        "200":
+          description: Updated runner
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Runner"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Runner token hash does not match (`forbidden`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/runner/tasks/pick:
+    post:
+      operationId: pickTask
+      security:
+        - runnerAuth: []
+      summary: Pick one eligible queued job and receive a job-scoped token
+      description: |
+        Assigns the oldest eligible queued job (scope, engine version, adapter
+        capability, and license-slot checks) and returns the job workspace file
+        tree with presigned download URLs plus a short-lived job-scoped token.
+        Returns `{"job": null}` when no job is assignable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RunnerPickRequest"
+      responses:
+        "200":
+          description: Picked job or null
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PickResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Runner token hash does not match (`forbidden`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/runner/jobs/{id}/objects:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    post:
+      operationId: createRunnerArtifactUploadTarget
+      security:
+        - bearerAuth: []
+      summary: Create a presigned artifact upload target using the job-scoped token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ObjectUploadTargetRequest"
+      responses:
+        "200":
+          description: Presigned upload target
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ObjectUploadTarget"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: Invalid or expired job token (`invalid_job_token`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Object size conflict (`object_conflict`) or invalid job state (`invalid_job_state`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/runner/jobs/{id}/complete:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    post:
+      operationId: completeRunnerJob
+      security:
+        - bearerAuth: []
+      summary: Complete a running job with terminal status, records, and artifacts
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JobCompletionRequest"
+      responses:
+        "200":
+          description: Completed job with artifacts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "400":
+          description: Invalid completion (`invalid_job_status`, `invalid_request`, `invalid_artifact`, `invalid_sha256`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Invalid or expired job token (`invalid_job_token`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Invalid transition (`invalid_job_state`), missing object (`missing_object`), or size conflict (`object_conflict`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 components:
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
+    runnerAuth:
+      type: http
+      scheme: bearer
+      description: Configured runner protocol bearer token (`--runner-token` on PDM, `--token` on Runner)
   parameters:
     project:
       name: project
@@ -690,6 +933,264 @@ components:
           type: string
         size_bytes:
           type: integer
+    CreateJobRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        commit_sha:
+          type: string
+          description: Full commit object id; defaults to current default-branch head
+        trigger_event:
+          type: string
+          default: manual
+        workflow_name:
+          type: string
+          enum: [engine]
+          default: engine
+        required_engine_version:
+          type: string
+        required_adapters:
+          type: array
+          items:
+            type: string
+    JobFailure:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        log_tail:
+          type: string
+    Artifact:
+      type: object
+      required: [id, job_id, repo_id, commit_sha, name, content_type, size_bytes, sha256, storage_key, created_at]
+      properties:
+        id:
+          type: integer
+        job_id:
+          type: integer
+        repo_id:
+          type: integer
+        commit_sha:
+          type: string
+        name:
+          type: string
+        content_type:
+          type: string
+        size_bytes:
+          type: integer
+        sha256:
+          type: string
+        storage_key:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    Job:
+      type: object
+      required: [id, repo_id, commit_sha, trigger_event, workflow_name, status, created_at]
+      properties:
+        id:
+          type: integer
+        repo_id:
+          type: integer
+        commit_sha:
+          type: string
+        work_item_id:
+          type: integer
+        trigger_event:
+          type: string
+        workflow_name:
+          type: string
+        required_engine_version:
+          type: string
+        required_adapters:
+          type: array
+          items:
+            type: string
+        status:
+          type: string
+          enum: [queued, running, passed, failed, canceled]
+        runner_id:
+          type: integer
+        normalized_record:
+          type: object
+          additionalProperties: true
+        failure:
+          $ref: "#/components/schemas/JobFailure"
+        exit_code:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+        artifacts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Artifact"
+    Runner:
+      type: object
+      required: [id, name, os, engine_version, adapters, license_slots, status, created_at]
+      properties:
+        id:
+          type: integer
+        project_id:
+          type: integer
+        name:
+          type: string
+        os:
+          type: string
+        engine_version:
+          type: string
+        adapters:
+          type: array
+          items:
+            type: string
+        license_slots:
+          type: integer
+          minimum: 1
+        status:
+          type: string
+          enum: [online, offline]
+        last_heartbeat_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    RunnerRegistrationRequest:
+      type: object
+      required: [name, os, engine_version, adapters, license_slots]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        os:
+          type: string
+        engine_version:
+          type: string
+        adapters:
+          type: array
+          items:
+            type: string
+        license_slots:
+          type: integer
+          minimum: 1
+        scope:
+          type: string
+          description: "`global` or `project:<id>`"
+    RunnerHeartbeatRequest:
+      type: object
+      required: [runner_id]
+      additionalProperties: false
+      properties:
+        runner_id:
+          type: integer
+          minimum: 1
+    RunnerPickRequest:
+      type: object
+      required: [runner_id]
+      additionalProperties: false
+      properties:
+        runner_id:
+          type: integer
+          minimum: 1
+    WorkspaceFile:
+      type: object
+      required: [path, sha256, size_bytes, download_url]
+      properties:
+        path:
+          type: string
+        sha256:
+          type: string
+        size_bytes:
+          type: integer
+        download_url:
+          type: string
+    PickedWorkspace:
+      type: object
+      required: [base_commit_sha, files]
+      properties:
+        base_commit_sha:
+          type: string
+        files:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkspaceFile"
+    PickedJob:
+      type: object
+      required: [id, repo_id, commit_sha, workflow_name, trigger_event, executor, job_token, token_expires_at, workspace]
+      properties:
+        id:
+          type: integer
+        repo_id:
+          type: integer
+        commit_sha:
+          type: string
+        workflow_name:
+          type: string
+        trigger_event:
+          type: string
+        executor:
+          type: string
+          const: engine
+        job_token:
+          type: string
+        token_expires_at:
+          type: string
+          format: date-time
+        workspace:
+          $ref: "#/components/schemas/PickedWorkspace"
+    PickResponse:
+      type: object
+      required: [job]
+      properties:
+        job:
+          oneOf:
+            - $ref: "#/components/schemas/PickedJob"
+            - type: "null"
+    JobCompletionArtifact:
+      type: object
+      required: [name, content_type, size_bytes, sha256]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        content_type:
+          type: string
+        size_bytes:
+          type: integer
+          minimum: 0
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+    JobCompletionRequest:
+      type: object
+      required: [status, exit_code]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [passed, failed, canceled]
+        exit_code:
+          type: integer
+        failure:
+          $ref: "#/components/schemas/JobFailure"
+        normalized_record:
+          type: object
+          additionalProperties: true
+        artifacts:
+          type: array
+          items:
+            $ref: "#/components/schemas/JobCompletionArtifact"
     ErrorResponse:
       type: object
       required: [error]

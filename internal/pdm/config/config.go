@@ -22,6 +22,7 @@ type Config struct {
 	Addr           string
 	DataDir        string
 	BootstrapToken string
+	RunnerToken    string
 	Help           bool
 }
 
@@ -34,6 +35,7 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	flags.StringVar(&cfg.Addr, "addr", DefaultAddr, "HTTP listen address")
 	flags.StringVar(&cfg.DataDir, "data-dir", DefaultDataDir, "PDM data directory (SQLite database, bare Git repositories, object storage)")
 	flags.StringVar(&cfg.BootstrapToken, "bootstrap-token", "", "Bearer token for the fixed Phase 1 bootstrap identity (required)")
+	flags.StringVar(&cfg.RunnerToken, "runner-token", "", "Bearer token for Parametron-Native Runner protocol endpoints (required)")
 	flags.BoolVar(&cfg.Help, "help", false, "Print help and exit")
 
 	if err := flags.Parse(args); err != nil {
@@ -54,6 +56,9 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	}
 	if strings.TrimSpace(cfg.BootstrapToken) == "" {
 		return Config{}, errors.New("bootstrap-token must not be empty")
+	}
+	if strings.TrimSpace(cfg.RunnerToken) == "" {
+		return Config{}, errors.New("runner-token must not be empty")
 	}
 
 	return cfg, nil

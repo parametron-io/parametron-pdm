@@ -54,6 +54,10 @@ Do not duplicate those documents here; link to them instead.
 - **Studio is not a dependency resolver:** `checkout --append` requests are
   resolved by PDM from the stored repository dependency graph; Studio only
   reports paths or asks PDM for additional locks.
+- **Runner protocol boundary:** Runners authenticate with the configured runner
+  token and never receive bootstrap credentials or direct bare-Git access.
+  Job-scoped tokens are short-lived and hashed at rest; Engine receives no PDM
+  credentials or job state.
 
 ## Determinism
 

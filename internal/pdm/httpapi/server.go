@@ -28,6 +28,7 @@ type Config struct {
 	DB             *storage.DB
 	Service        *service.Service
 	BootstrapToken string
+	RunnerToken    string
 	BootstrapUser  model.User
 }
 
@@ -37,6 +38,7 @@ type Handler struct {
 	db             *storage.DB
 	service        *service.Service
 	bootstrapToken []byte
+	runnerToken    []byte
 	bootstrapUser  model.User
 }
 
@@ -46,6 +48,7 @@ func NewHandler(cfg Config) http.Handler {
 		db:             cfg.DB,
 		service:        cfg.Service,
 		bootstrapToken: []byte(cfg.BootstrapToken),
+		runnerToken:    []byte(cfg.RunnerToken),
 		bootstrapUser:  cfg.BootstrapUser,
 	}
 
@@ -62,9 +65,29 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("POST /api/v1/repos/{repo}/checkin", h.authenticate(http.HandlerFunc(h.checkin)))
 	mux.Handle("POST /api/v1/repos/{repo}/objects", h.authenticate(http.HandlerFunc(h.createUploadTarget)))
 	mux.Handle("DELETE /api/v1/repos/{repo}/locks/{group}", h.authenticate(http.HandlerFunc(h.releaseLockGroup)))
+	mux.Handle("POST /api/v1/repos/{repo}/jobs", h.authenticate(http.HandlerFunc(h.createJob)))
+	mux.Handle("GET /api/v1/jobs/{id}", h.authenticate(http.HandlerFunc(h.getJob)))
+	mux.Handle("POST /api/v1/runner/register", h.authenticateRunner(http.HandlerFunc(h.registerRunner)))
+	mux.Handle("POST /api/v1/runner/heartbeat", h.authenticateRunner(http.HandlerFunc(h.heartbeatRunner)))
+	mux.Handle("POST /api/v1/runner/tasks/pick", h.authenticateRunner(http.HandlerFunc(h.pickTask)))
+	mux.Handle("POST /api/v1/runner/jobs/{id}/objects", http.HandlerFunc(h.createRunnerArtifactUploadTarget))
+	mux.Handle("POST /api/v1/runner/jobs/{id}/complete", http.HandlerFunc(h.completeRunnerJob))
 	mux.HandleFunc("PUT /api/v1/objects/{sha256}", h.putObject)
 	mux.HandleFunc("GET /api/v1/objects/{sha256}", h.getObject)
 	return mux
+}
+
+func (h *Handler) authenticateRunner(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token, ok := bearerToken(r.Header.Get("Authorization"))
+		if !ok || len(h.runnerToken) == 0 ||
+			subtle.ConstantTimeCompare([]byte(token), h.runnerToken) != 1 {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid runner token")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (h *Handler) authenticate(next http.Handler) http.Handler {
@@ -321,6 +344,152 @@ func repositoryIDFromRequest(r *http.Request) (int64, bool) {
 	return id, true
 }
 
+func jobIDFromRequest(r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+	return id, true
+}
+
+func (h *Handler) createJob(w http.ResponseWriter, r *http.Request) {
+	repoID, ok := repositoryIDFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	var req service.CreateJobInput
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	job, err := h.service.CreateJob(r.Context(), h.bootstrapUser, repoID, req, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, job)
+}
+
+func (h *Handler) getJob(w http.ResponseWriter, r *http.Request) {
+	jobID, ok := jobIDFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	job, err := h.service.GetJob(r.Context(), jobID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, job)
+}
+
+func (h *Handler) registerRunner(w http.ResponseWriter, r *http.Request) {
+	token, _ := bearerToken(r.Header.Get("Authorization"))
+	var req service.RunnerRegistrationInput
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	runner, err := h.service.RegisterRunner(r.Context(), token, req)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, runner)
+}
+
+type runnerHeartbeatRequest struct {
+	RunnerID int64 `json:"runner_id"`
+}
+
+func (h *Handler) heartbeatRunner(w http.ResponseWriter, r *http.Request) {
+	token, _ := bearerToken(r.Header.Get("Authorization"))
+	var req runnerHeartbeatRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if req.RunnerID <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "runner_id is required")
+		return
+	}
+	runner, err := h.service.HeartbeatRunner(r.Context(), req.RunnerID, token)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, runner)
+}
+
+func (h *Handler) pickTask(w http.ResponseWriter, r *http.Request) {
+	token, _ := bearerToken(r.Header.Get("Authorization"))
+	var req runnerHeartbeatRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if req.RunnerID <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "runner_id is required")
+		return
+	}
+	result, err := h.service.PickJob(r.Context(), req.RunnerID, token, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (h *Handler) createRunnerArtifactUploadTarget(w http.ResponseWriter, r *http.Request) {
+	jobID, ok := jobIDFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	jobToken, ok := bearerToken(r.Header.Get("Authorization"))
+	if !ok {
+		writeServiceError(w, model.ErrInvalidJobToken)
+		return
+	}
+	var req createUploadTargetRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	target, err := h.service.CreateRunnerArtifactUploadTarget(r.Context(), jobID, jobToken, req.SHA256, req.SizeBytes)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, target)
+}
+
+func (h *Handler) completeRunnerJob(w http.ResponseWriter, r *http.Request) {
+	jobID, ok := jobIDFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	jobToken, ok := bearerToken(r.Header.Get("Authorization"))
+	if !ok {
+		writeServiceError(w, model.ErrInvalidJobToken)
+		return
+	}
+	var req service.JobCompletionInput
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	job, err := h.service.CompleteRunnerJob(r.Context(), jobID, jobToken, req, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, job)
+}
+
 func bearerToken(header string) (string, bool) {
 	parts := strings.SplitN(strings.TrimSpace(header), " ", 2)
 	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
@@ -374,15 +543,19 @@ func statusForCode(code string) int {
 	switch code {
 	case "invalid_slug", "invalid_name", "invalid_visibility", "invalid_request", "visibility_exceeds_project",
 		"unsupported_lock_scope", "invalid_path", "invalid_sha256", "invalid_change",
-		"invalid_idempotency_key", "invalid_base_commit", "digest_mismatch":
+		"invalid_idempotency_key", "invalid_base_commit", "digest_mismatch",
+		"invalid_runner_name", "invalid_scope", "invalid_commit", "invalid_job_status", "invalid_artifact",
+		"unsupported_workflow":
 		return http.StatusBadRequest
 	case "forbidden", "invalid_presigned_url":
 		return http.StatusForbidden
+	case "invalid_job_token":
+		return http.StatusUnauthorized
 	case "not_found", "object_not_found":
 		return http.StatusNotFound
 	case "project_exists", "repository_exists", "stale_base", "lock_conflict", "lock_not_held",
 		"idempotency_conflict", "request_hash_mismatch", "path_exists", "path_not_found",
-		"missing_object", "intent_prepared", "object_conflict":
+		"missing_object", "intent_prepared", "object_conflict", "invalid_job_state":
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError
