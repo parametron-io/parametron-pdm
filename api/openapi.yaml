@@ -1960,7 +1960,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Invalid transition (`invalid_job_state`), missing object (`missing_object`), size conflict (`object_conflict`), or package conflict (`record_package_conflict`)
+          description: Invalid transition (`invalid_job_state`), missing object (`missing_object`), size conflict (`object_conflict`), package conflict (`record_package_conflict`), or project storage quota exceeded (`quota_exceeded`)
           content:
             application/json:
               schema:
@@ -2050,6 +2050,76 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/projects/{project}/storage-quota:
+    parameters:
+      - $ref: "#/components/parameters/project"
+    get:
+      operationId: getProjectStorageQuota
+      summary: Get authoritative project storage usage and quota
+      description: |
+        Requires project visibility and repo:read. Usage counts distinct
+        SHA-256 content references across non-config project repositories
+        (lfs_objects, artifacts, normalized record packages/manifest/records/
+        raw evidence/artifact files). Config repository storage is exempt.
+        Reserved bytes cover active quota reservations for pending uploads and
+        check-ins. NULL storage quota means unlimited; 0 means zero allowed
+        bytes.
+      responses:
+        "200":
+          description: Project storage usage and quota
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectStorageUsage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Project not visible or repo:read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateProjectStorageQuota
+      summary: Update project storage_quota_bytes limit
+      description: |
+        Requires project visibility and repo:admin (project owner/admin
+        ceiling). Body must contain exactly storage_quota_bytes: null means
+        unlimited; a non-negative integer sets the byte limit. Shrinking below
+        current usage is allowed; existing content remains readable and new
+        distinct content is rejected until usage fits. Records
+        project.quota_updated audit evidence.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateStorageQuotaRequest"
+      responses:
+        "200":
+          description: Updated project storage usage and quota
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectStorageUsage"
+        "400":
+          description: Invalid quota value or body shape (invalid_request)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Project not visible or repo:admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/v1/projects/{project}/records:
     parameters:
       - $ref: "#/components/parameters/project"
@@ -2409,6 +2479,11 @@ components:
         degradedPolicy:
           type: boolean
           description: True when the last config compile failed and the prior compiled policy remains active
+        storageQuotaBytes:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: Project storage quota in bytes; absent/null means unlimited, 0 means zero bytes allowed
         createdAt:
           type: string
           format: date-time
@@ -2449,6 +2524,44 @@ components:
           type: string
         visibility:
           $ref: "#/components/schemas/Visibility"
+        storage_quota_bytes:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: Optional initial project storage quota; null/omitted means unlimited
+    ProjectStorageUsage:
+      type: object
+      required: [project_id, storage_quota_bytes, used_bytes, reserved_bytes, remaining_bytes]
+      properties:
+        project_id:
+          type: integer
+        storage_quota_bytes:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: Project limit in bytes; null means unlimited
+        used_bytes:
+          type: integer
+          minimum: 0
+          description: Sum of distinct durable project content digest sizes (config repo excluded)
+        reserved_bytes:
+          type: integer
+          minimum: 0
+          description: Sum of active unexpired reservations for pending uploads/check-ins not yet durable
+        remaining_bytes:
+          type: integer
+          nullable: true
+          description: storage_quota_bytes - used_bytes - reserved_bytes; null when unlimited (may be negative after quota shrink)
+    UpdateStorageQuotaRequest:
+      type: object
+      required: [storage_quota_bytes]
+      additionalProperties: false
+      properties:
+        storage_quota_bytes:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: New project quota in bytes; null means unlimited
     PolicyValidateRequest:
       type: object
       additionalProperties: false

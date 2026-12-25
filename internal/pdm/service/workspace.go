@@ -435,6 +435,22 @@ func (s *Service) Checkin(
 	if err != nil {
 		return CheckinResult{}, model.NewError("storage_failed", "encode check-in changes failed")
 	}
+	quotaOwnerKey := "checkin:" + input.IdempotencyKey
+	quotaObjects := make([]store.QuotaObject, 0, len(objects))
+	for _, object := range objects {
+		quotaObjects = append(quotaObjects, store.QuotaObject{SHA256: object.SHA256, SizeBytes: object.SizeBytes})
+	}
+	if err := s.store.ReserveProjectQuota(ctx, store.ReserveProjectQuotaParams{
+		ProjectID: repo.ProjectID, RepoID: repo.ID, Objects: quotaObjects,
+		OwnerKind: "checkin", OwnerKey: quotaOwnerKey,
+		ActorID: actor.ID, Origin: meta.Origin, IPAddress: meta.IPAddress,
+		Operation: "checkin", Now: now,
+	}); err != nil {
+		return CheckinResult{}, wrapQuotaStorageError(err)
+	}
+	releaseQuota := func() {
+		_ = s.store.ReleaseProjectQuotaReservations(ctx, repo.ProjectID, quotaOwnerKey)
+	}
 	if err := s.store.CreateCheckinIntent(ctx, store.CreateCheckinIntentParams{
 		IdempotencyKey: input.IdempotencyKey,
 		RepoID:         repo.ID,
@@ -448,6 +464,7 @@ func (s *Service) Checkin(
 		IPAddress:      meta.IPAddress,
 		Now:            now,
 	}); err != nil {
+		releaseQuota()
 		return CheckinResult{}, err
 	}
 
@@ -462,6 +479,7 @@ func (s *Service) Checkin(
 			content, err := s.objects.Read(ctx, change.SHA256)
 			if err != nil {
 				_ = s.store.FailCheckinIntent(ctx, input.IdempotencyKey, now)
+				releaseQuota()
 				if errors.Is(err, objstore.ErrObjectNotFound) {
 					return CheckinResult{}, model.NewErrorWithDetails("missing_object", "referenced object is not in object storage", map[string]any{
 						"path":   change.Path,
@@ -484,10 +502,12 @@ func (s *Service) Checkin(
 	})
 	if err != nil {
 		_ = s.store.FailCheckinIntent(ctx, input.IdempotencyKey, now)
+		releaseQuota()
 		return CheckinResult{}, model.NewError("storage_failed", "construct git commit failed")
 	}
 	if err := gitstore.UpdateRefCAS(ctx, repoDir, branch, commitSHA, parent); err != nil {
 		_ = s.store.FailCheckinIntent(ctx, input.IdempotencyKey, now)
+		releaseQuota()
 		return CheckinResult{}, staleBaseError(headSHA, nil)
 	}
 	if err := s.store.FinalizeCheckin(ctx, store.FinalizeCheckinParams{
@@ -502,6 +522,10 @@ func (s *Service) Checkin(
 		IPAddress:      meta.IPAddress,
 		Now:            now,
 	}); err != nil {
+		releaseQuota()
+		if model.Code(err) == "quota_exceeded" {
+			return CheckinResult{}, err
+		}
 		return CheckinResult{}, model.NewError("storage_failed", "finalize check-in failed")
 	}
 	if repo.IsConfigRepo && branch == repo.DefaultBranch {
@@ -826,6 +850,7 @@ func (s *Service) finalizeFromCommit(
 		IPAddress:      ipAddress,
 		Now:            now,
 	}); err != nil {
+		_ = s.store.ReleaseProjectQuotaReservations(ctx, repo.ProjectID, "checkin:"+intent.IdempotencyKey)
 		return err
 	}
 	if repo.IsConfigRepo && branch == repo.DefaultBranch {

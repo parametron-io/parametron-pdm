@@ -96,12 +96,13 @@ func (s *Store) GetUserByUsername(ctx context.Context, username string) (model.U
 
 // CreateProjectParams carries the validated inputs for one project.
 type CreateProjectParams struct {
-	Slug       string
-	Name       string
-	Visibility model.Visibility
-	OwnerID    int64
-	Origin     audit.Origin
-	IPAddress  string
+	Slug              string
+	Name              string
+	Visibility        model.Visibility
+	OwnerID           int64
+	StorageQuotaBytes *int64
+	Origin            audit.Origin
+	IPAddress         string
 }
 
 // CreateProject inserts a project and its project.created audit event in one
@@ -118,6 +119,9 @@ func (s *Store) CreateProject(ctx context.Context, params CreateProjectParams) (
 	}
 	if params.OwnerID <= 0 {
 		return model.Project{}, model.NewError("invalid_request", "project owner is required")
+	}
+	if params.StorageQuotaBytes != nil && *params.StorageQuotaBytes < 0 {
+		return model.Project{}, model.NewError("invalid_request", "storage_quota_bytes must be null or non-negative")
 	}
 	name := strings.TrimSpace(params.Name)
 
@@ -137,9 +141,13 @@ func (s *Store) CreateProject(ctx context.Context, params CreateProjectParams) (
 
 	now := timeNow()
 	createdAt := formatTimestamp(now)
+	var quotaArg any
+	if params.StorageQuotaBytes != nil {
+		quotaArg = *params.StorageQuotaBytes
+	}
 	result, err := tx.ExecContext(ctx,
-		`INSERT INTO projects (slug, name, owner_id, visibility, created_at) VALUES (?, ?, ?, ?, ?)`,
-		params.Slug, name, params.OwnerID, string(params.Visibility), createdAt,
+		`INSERT INTO projects (slug, name, owner_id, visibility, storage_quota_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		params.Slug, name, params.OwnerID, string(params.Visibility), quotaArg, createdAt,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -172,19 +180,20 @@ func (s *Store) CreateProject(ctx context.Context, params CreateProjectParams) (
 	}
 
 	return model.Project{
-		ID:         id,
-		Slug:       params.Slug,
-		Name:       name,
-		OwnerID:    params.OwnerID,
-		Visibility: params.Visibility,
-		CreatedAt:  createdAt,
+		ID:                id,
+		Slug:              params.Slug,
+		Name:              name,
+		OwnerID:           params.OwnerID,
+		Visibility:        params.Visibility,
+		StorageQuotaBytes: params.StorageQuotaBytes,
+		CreatedAt:         createdAt,
 	}, nil
 }
 
 // GetProjectBySlug loads one project by slug.
 func (s *Store) GetProjectBySlug(ctx context.Context, slug string) (model.Project, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, slug, name, owner_id, visibility, config_repo_id, degraded_policy, created_at
+		`SELECT id, slug, name, owner_id, visibility, config_repo_id, degraded_policy, storage_quota_bytes, created_at
 		 FROM projects WHERE slug = ?`, slug,
 	)
 	project, err := scanProject(row)
@@ -200,7 +209,7 @@ func (s *Store) GetProjectBySlug(ctx context.Context, slug string) (model.Projec
 // ListProjects returns all projects ordered deterministically by slug.
 func (s *Store) ListProjects(ctx context.Context) ([]model.Project, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, slug, name, owner_id, visibility, config_repo_id, degraded_policy, created_at
+		`SELECT id, slug, name, owner_id, visibility, config_repo_id, degraded_policy, storage_quota_bytes, created_at
 		 FROM projects ORDER BY slug ASC`,
 	)
 	if err != nil {
@@ -417,9 +426,10 @@ func scanProject(row scanner) (model.Project, error) {
 	var visibility string
 	var configRepoID sql.NullInt64
 	var degradedPolicy int
+	var storageQuota sql.NullInt64
 	if err := row.Scan(
 		&project.ID, &project.Slug, &project.Name, &project.OwnerID, &visibility,
-		&configRepoID, &degradedPolicy, &project.CreatedAt,
+		&configRepoID, &degradedPolicy, &storageQuota, &project.CreatedAt,
 	); err != nil {
 		return model.Project{}, err
 	}
@@ -428,6 +438,10 @@ func scanProject(row scanner) (model.Project, error) {
 		project.ConfigRepoID = configRepoID.Int64
 	}
 	project.DegradedPolicy = degradedPolicy != 0
+	if storageQuota.Valid {
+		value := storageQuota.Int64
+		project.StorageQuotaBytes = &value
+	}
 	return project, nil
 }
 

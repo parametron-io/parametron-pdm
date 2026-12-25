@@ -35,7 +35,8 @@ hybrid release merge and config-repo gating, deterministic workflow
 engine/automation for repo lifecycle and Issue/PR events, a native in-app
 notification engine with outbox debounce/coalescing and SSE stream, durable
 Engine record-package ingestion and deterministic normalized record/package
-query APIs, and append-only audit events. The canonical design and ownership documents live in
+query APIs, deterministic project storage quota enforcement with concurrency-safe
+reservations, and append-only audit events. The canonical design and ownership documents live in
 `parametron-docs`:
 
 - [PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md)

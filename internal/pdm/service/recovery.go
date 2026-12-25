@@ -56,6 +56,9 @@ func (s *Service) RunRecovery(ctx context.Context, opts RecoveryOptions) (Recove
 	}
 	result.ExpiredLocks = len(expired)
 	s.enqueueExpiredLockNotifications(ctx, expired, opts.Now)
+	if _, err := s.store.DeleteExpiredQuotaReservations(ctx, opts.Now); err != nil {
+		return result, model.NewError("storage_failed", "cleanup expired quota reservations failed")
+	}
 
 	intents, err := s.store.ListPreparedIntents(ctx)
 	if err != nil {

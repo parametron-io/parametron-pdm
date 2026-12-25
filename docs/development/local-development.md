@@ -177,6 +177,36 @@ the oldest eligible queued job (scope, engine version, adapter capability, and
 license-slot checks) and returns a short-lived job-scoped token used for
 artifact upload targets and completion.
 
+### Project Storage Quota
+
+Project `storage_quota_bytes` limits distinct content digests referenced by
+non-config repositories across lfs objects, artifacts, and accepted record
+packages (`.parametron` config repo content is exempt). `NULL` means unlimited,
+`0` means zero allowed bytes. Usage reports durable used bytes plus active
+pending reservations; upload targets, check-ins, and job/record-package
+completion enforce the limit with `409 quota_exceeded` details
+(`limit_bytes`, `used_bytes`, `reserved_bytes`, `requested_bytes`,
+`additional_bytes`, `projected_bytes`) and `project.quota_rejected` audit.
+
+```bash
+# Read authoritative usage/quota
+curl -sS -H "$AUTH" http://127.0.0.1:8080/api/v1/projects/customer-a/storage-quota
+
+# Set a limit, or null for unlimited
+curl -sS -X PATCH -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"storage_quota_bytes":104857600}' \
+  http://127.0.0.1:8080/api/v1/projects/customer-a/storage-quota
+curl -sS -X PATCH -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"storage_quota_bytes":null}' \
+  http://127.0.0.1:8080/api/v1/projects/customer-a/storage-quota
+```
+
+Quota reads require project visibility + `repo:read`; updates require
+`repo:admin`. Shrinking below current usage is allowed (existing content remains
+readable, new distinct content is rejected until usage fits). Pending upload
+targets and check-in intents hold one-hour reservations; failed/expired
+operations and recovery cleanup never corrupt derived usage.
+
 ### Engine Record Packages and Normalized Record Queries
 
 Runner job completion accepts an optional `record_package` descriptor set for

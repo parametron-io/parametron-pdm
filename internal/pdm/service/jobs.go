@@ -272,7 +272,7 @@ func (s *Service) CreateRunnerArtifactUploadTarget(
 	if sizeBytes < 0 {
 		return UploadTarget{}, model.NewError("invalid_request", "size_bytes must not be negative")
 	}
-	_, job, err := s.store.ResolveJobToken(ctx, jobID, hashSecret(jobToken), time.Now().UTC())
+	runnerID, job, err := s.store.ResolveJobToken(ctx, jobID, hashSecret(jobToken), time.Now().UTC())
 	if err != nil {
 		return UploadTarget{}, err
 	}
@@ -297,6 +297,19 @@ func (s *Service) CreateRunnerArtifactUploadTarget(
 		return UploadTarget{}, model.NewError("storage_failed", "object storage stat failed")
 	}
 
+	repo, err := s.store.GetRepositoryByID(ctx, job.RepoID)
+	if err != nil {
+		return UploadTarget{}, model.NewError("storage_failed", "load job repository failed")
+	}
+	if err := s.store.ReserveProjectQuota(ctx, store.ReserveProjectQuotaParams{
+		ProjectID: repo.ProjectID, RepoID: repo.ID,
+		Objects:   []store.QuotaObject{{SHA256: digest, SizeBytes: sizeBytes}},
+		OwnerKind: "artifact", OwnerKey: fmt.Sprintf("artifact-job:%d", job.ID),
+		ActorCredential: fmt.Sprintf("runner:%d", runnerID), Origin: audit.OriginRunner,
+		Operation: "artifact_upload_target", Now: now,
+	}); err != nil {
+		return UploadTarget{}, wrapQuotaStorageError(err)
+	}
 	expires, signature := s.presigner.Sign("PUT", digest, now)
 	return UploadTarget{
 		SHA256:         digest,

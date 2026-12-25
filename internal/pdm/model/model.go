@@ -79,6 +79,7 @@ var (
 	ErrApprovalRequired         = NewError("approval_required", "config repository pull request requires an approved review")
 	ErrConfigRepoPRRequired     = NewError("config_repo_pr_required", "config repository default branch changes require a pull request")
 	ErrRecordPackageInvalid     = NewError("record_package_invalid", "record package is invalid")
+	ErrQuotaExceeded            = NewError("quota_exceeded", "project storage quota exceeded")
 	ErrRecordPackageConflict    = NewError("record_package_conflict", "record package conflicts with an existing package")
 	ErrRecordPackageNotFound    = NewError("record_package_not_found", "record package not found")
 	ErrRecordNotFound           = NewError("record_not_found", "normalized record not found")
@@ -553,14 +554,24 @@ type User struct {
 
 // Project is the top-level PDM project container.
 type Project struct {
-	ID             int64      `json:"id"`
-	Slug           string     `json:"slug"`
-	Name           string     `json:"name"`
-	OwnerID        int64      `json:"ownerId"`
-	Visibility     Visibility `json:"visibility"`
-	ConfigRepoID   int64      `json:"configRepoId,omitempty"`
-	DegradedPolicy bool       `json:"degradedPolicy"`
-	CreatedAt      string     `json:"createdAt"`
+	ID                int64      `json:"id"`
+	Slug              string     `json:"slug"`
+	Name              string     `json:"name"`
+	OwnerID           int64      `json:"ownerId"`
+	Visibility        Visibility `json:"visibility"`
+	ConfigRepoID      int64      `json:"configRepoId,omitempty"`
+	DegradedPolicy    bool       `json:"degradedPolicy"`
+	StorageQuotaBytes *int64     `json:"storageQuotaBytes,omitempty"`
+	CreatedAt         string     `json:"createdAt"`
+}
+
+// ProjectStorageUsage reports authoritative project storage accounting.
+type ProjectStorageUsage struct {
+	ProjectID         int64  `json:"project_id"`
+	StorageQuotaBytes *int64 `json:"storage_quota_bytes"`
+	UsedBytes         int64  `json:"used_bytes"`
+	ReservedBytes     int64  `json:"reserved_bytes"`
+	RemainingBytes    *int64 `json:"remaining_bytes"`
 }
 
 // CompiledPolicy is the cached compiled policy snapshot for one project.
