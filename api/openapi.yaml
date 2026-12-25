@@ -426,6 +426,458 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/work-items:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+    get:
+      operationId: listWorkItems
+      summary: List repository work items in deterministic number order
+      description: Requires work-items:read; optional kind, state, and issue_type filters.
+      parameters:
+        - name: kind
+          in: query
+          schema:
+            type: string
+            enum: [issue, pr]
+        - name: state
+          in: query
+          schema:
+            type: string
+            enum: [open, closed, released]
+        - name: issue_type
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Work item list ordered by number
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItemsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: work-items:read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      operationId: createIssue
+      summary: Create a repository-scoped Issue WorkItem
+      description: |
+        Requires work-items:write. Validates issue_type against compiled
+        metadata/issues-pr.yaml, applies typed field defaults, validates labels
+        and typed field values (including project-scope user/team reference
+        checks), allocates deterministic per-repo numbering, and emits
+        issue.opened audit/domain event.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateIssueRequest"
+      responses:
+        "201":
+          description: Issue created
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItem"
+        "400":
+          description: Invalid issue type, title, labels, or typed fields (invalid_issue_type, invalid_work_item_fields)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: work-items:write permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/repos/{repo}/work-items/{number}:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - $ref: "#/components/parameters/workItemNumber"
+    get:
+      operationId: getWorkItem
+      summary: Get one hydrated WorkItem by repository number
+      responses:
+        "200":
+          description: WorkItem with typed fields, labels, linked paths, and relations
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: work-items:read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work item not found (work_item_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    patch:
+      operationId: patchWorkItem
+      summary: Patch title, body, state, labels, and typed fields
+      description: |
+        Requires work-items:write. Emits deterministic audit/domain events:
+        issue.title_changed, issue.body_edited, issue.checklist_toggled,
+        issue.field_changed, issue.closed, and issue.reopened.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PatchWorkItemRequest"
+      responses:
+        "200":
+          description: Updated WorkItem
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItem"
+        "400":
+          description: Invalid fields/labels/title (invalid_work_item_fields, invalid_request)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: work-items:write permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work item not found (work_item_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Invalid state transition (invalid_work_item_state)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/work-items/{number}/close:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - $ref: "#/components/parameters/workItemNumber"
+    post:
+      operationId: closeWorkItem
+      summary: Close an open issue (idempotent)
+      responses:
+        "200":
+          description: Closed WorkItem
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: work-items:write permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work item not found (work_item_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Invalid state transition (invalid_work_item_state)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/work-items/{number}/reopen:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - $ref: "#/components/parameters/workItemNumber"
+    post:
+      operationId: reopenWorkItem
+      summary: Reopen a closed issue (idempotent)
+      responses:
+        "200":
+          description: Reopened WorkItem
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: work-items:write permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work item not found (work_item_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Invalid state transition (invalid_work_item_state)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/work-items/{number}/comments:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - $ref: "#/components/parameters/workItemNumber"
+    get:
+      operationId: listWorkItemComments
+      summary: List comments in ascending id order
+      responses:
+        "200":
+          description: Comment list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommentsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: work-items:read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work item not found (work_item_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      operationId: addWorkItemComment
+      summary: Add a comment to a work item
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddCommentRequest"
+      responses:
+        "201":
+          description: Created comment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItemComment"
+        "400":
+          description: Empty comment (invalid_comment)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: work-items:write permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work item not found (work_item_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/work-items/{number}/relations:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - $ref: "#/components/parameters/workItemNumber"
+    post:
+      operationId: addWorkItemRelation
+      summary: Add a typed sub_issue or blocks relation
+      description: |
+        Requires work-items:write. Self-relations and cycles (for both
+        sub_issue and blocks) are rejected with invalid_relation/relation_cycle;
+        target must exist in the same repository (work_item_not_found);
+        duplicates return relation_exists.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddRelationRequest"
+      responses:
+        "201":
+          description: Created relation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItemRelation"
+        "400":
+          description: Invalid relation (invalid_relation)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: work-items:write permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work item not found (work_item_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Duplicate or cyclic relation (relation_exists, relation_cycle)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/work-items/{number}/relations/{type}/{target}:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - $ref: "#/components/parameters/workItemNumber"
+      - name: type
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [sub_issue, blocks]
+      - name: target
+        in: path
+        required: true
+        description: Target work item number
+        schema:
+          type: integer
+          minimum: 1
+    delete:
+      operationId: removeWorkItemRelation
+      summary: Remove a directed relation from the current work item
+      responses:
+        "200":
+          description: Removed relation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItemRelation"
+        "400":
+          description: Invalid relation type or target (invalid_relation)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: work-items:write permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work item or relation not found (work_item_not_found, relation_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/work-items/{number}/linked-paths:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - $ref: "#/components/parameters/workItemNumber"
+    get:
+      operationId: getWorkItemLinkedPaths
+      summary: Get linked repository paths
+      responses:
+        "200":
+          description: Linked paths sorted lexically
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkedPathsResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: work-items:read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work item not found (work_item_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      operationId: setWorkItemLinkedPaths
+      summary: Replace linked repository paths for a work item
+      description: Requires work-items:write; paths must be valid repository-relative paths and are deduplicated/sorted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetLinkedPathsRequest"
+      responses:
+        "200":
+          description: Updated linked paths sorted lexically
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkedPathsResult"
+        "400":
+          description: Invalid repository path (invalid_path)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: work-items:write permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work item not found (work_item_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/repos/{repo}/dependency-graph:
     parameters:
       - $ref: "#/components/parameters/repoId"
@@ -1152,6 +1604,14 @@ components:
       schema:
         type: integer
         minimum: 1
+    workItemNumber:
+      name: number
+      in: path
+      required: true
+      description: Repository-scoped work item number
+      schema:
+        type: integer
+        minimum: 1
   responses:
     BadRequest:
       description: Invalid request (`invalid_request`, `invalid_slug`, `invalid_name`, `invalid_visibility`)
@@ -1385,6 +1845,207 @@ components:
           type: boolean
         previous_head_commit_sha:
           type: string
+    WorkItemFieldDiagnostic:
+      type: object
+      required: [field, code, message]
+      properties:
+        field:
+          type: string
+        code:
+          type: string
+        message:
+          type: string
+    WorkItem:
+      type: object
+      required: [id, repo_id, number, kind, title, body, state, author_id, labels, fields, linked_paths, created_at, updated_at]
+      properties:
+        id:
+          type: integer
+        repo_id:
+          type: integer
+        number:
+          type: integer
+        kind:
+          type: string
+          enum: [issue, pr]
+        issue_type_slug:
+          type: string
+        title:
+          type: string
+        body:
+          type: string
+        state:
+          type: string
+          enum: [open, closed, released]
+        author_id:
+          type: integer
+        source_branch:
+          type: string
+        target_branch:
+          type: string
+        head_sha:
+          type: string
+        labels:
+          type: array
+          items:
+            type: string
+        fields:
+          type: object
+          additionalProperties: true
+        linked_paths:
+          type: array
+          items:
+            type: string
+        relations:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkItemRelation"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        closed_at:
+          type: string
+          format: date-time
+    WorkItemRelation:
+      type: object
+      required: [id, src_item_id, dst_item_id, src_number, dst_number, relation_type]
+      properties:
+        id:
+          type: integer
+        src_item_id:
+          type: integer
+        dst_item_id:
+          type: integer
+        src_number:
+          type: integer
+        dst_number:
+          type: integer
+        relation_type:
+          type: string
+          enum: [sub_issue, blocks]
+        created_at:
+          type: string
+          format: date-time
+    WorkItemComment:
+      type: object
+      required: [id, work_item_id, author_id, author_username, body, created_at]
+      properties:
+        id:
+          type: integer
+        work_item_id:
+          type: integer
+        author_id:
+          type: integer
+        author_username:
+          type: string
+        body:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    CreateIssueRequest:
+      type: object
+      required: [title]
+      additionalProperties: false
+      properties:
+        issue_type:
+          type: string
+          description: Issue type slug alias for issue_type_slug
+        issue_type_slug:
+          type: string
+        title:
+          type: string
+        body:
+          type: string
+        labels:
+          type: array
+          items:
+            type: string
+        fields:
+          type: object
+          additionalProperties: true
+          description: Typed custom field values keyed by field key; validated against compiled metadata/issues-pr.yaml
+    PatchWorkItemRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        title:
+          type: string
+        body:
+          type: string
+        state:
+          type: string
+          enum: [open, closed]
+        labels:
+          type: array
+          items:
+            type: string
+        fields:
+          type: object
+          additionalProperties: true
+          description: Field overrides; null removes an override and re-applies schema default when present
+    AddCommentRequest:
+      type: object
+      required: [body]
+      additionalProperties: false
+      properties:
+        body:
+          type: string
+    AddRelationRequest:
+      type: object
+      required: [target_number]
+      additionalProperties: false
+      properties:
+        relation_type:
+          type: string
+          enum: [sub_issue, blocks]
+        type:
+          type: string
+          enum: [sub_issue, blocks]
+          description: Alias for relation_type
+        target_number:
+          type: integer
+          minimum: 1
+    SetLinkedPathsRequest:
+      type: object
+      required: [paths]
+      additionalProperties: false
+      properties:
+        paths:
+          type: array
+          items:
+            type: string
+    LinkedPathsResult:
+      type: object
+      required: [work_item_id, number, paths]
+      properties:
+        work_item_id:
+          type: integer
+        number:
+          type: integer
+        paths:
+          type: array
+          items:
+            type: string
+    WorkItemsResponse:
+      type: object
+      required: [work_items]
+      properties:
+        work_items:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkItem"
+    CommentsResponse:
+      type: object
+      required: [comments]
+      properties:
+        comments:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkItemComment"
     DependencyEdge:
       type: object
       required: [path, depends_on]

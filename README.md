@@ -29,8 +29,9 @@ configuration repositories with deterministic policy validation/compilation,
 declarative RBAC with concrete team memberships and workflow-state narrowing,
 branch-aware checkout/check-in and jobs over a branch model, dependency-aware
 locks with cached reference graphs and compiled lock-policy leases/heartbeat/
-transfer/force-unlock, and append-only audit events. The canonical design and
-ownership documents live in `parametron-docs`:
+transfer/force-unlock, a WorkItem core for repository-scoped Issues with typed
+fields/relations/comments/linked paths, and append-only audit events. The
+canonical design and ownership documents live in `parametron-docs`:
 
 - [PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md)
 - [System Overview](https://github.com/parametron-io/parametron-docs/blob/main/docs/architecture/system-overview.md)

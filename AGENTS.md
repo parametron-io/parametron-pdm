@@ -78,6 +78,13 @@ Do not duplicate those documents here; link to them instead.
   transfer, and force-unlock authority come from compiled `policies/lock.yaml`
   permission atoms; expiry, transfer, and force-unlock append audit events
   (`repo.lock_expired`, `repo.lock_transferred`, `repo.lock_force_unlocked`).
+- **WorkItem boundary:** Issues are validated against compiled
+  `metadata/issues-pr.yaml` (issue type, allowed typed fields, defaults,
+  required checks, labels), with WorkItem read/write permission atoms plus
+  project-scope user/team reference checks. Relations (`sub_issue`, `blocks`)
+  must be acyclic and same-repo; numbering is deterministic per repo; every
+  mutation emits durable `issue.*` audit/domain events in the same transaction
+  for downstream workflow/notification tasks.
 - **Non-blocking compile failure:** Once a config commit is finalized, policy
   compilation failure must not lose the commit or the last working compiled
   policy: set `degradedPolicy`, keep the previous snapshot, and record

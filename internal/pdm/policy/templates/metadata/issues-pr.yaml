@@ -28,6 +28,8 @@ fields:
   - key: needs_review
     type: boolean
     default: false
+  - key: owner_team
+    type: team
 issue_types:
   - slug: design-change
     name: Design Change (ECO)
@@ -38,6 +40,7 @@ issue_types:
       - assignee
       - due_date
       - needs_review
+      - owner_team
   - slug: defect
     name: Defect / Tolerance Issue
     description: Manufacturing or tolerance defect
@@ -47,6 +50,7 @@ issue_types:
       - assignee
       - due_date
       - estimated_days
+      - owner_team
   - slug: new-part
     name: New Part Request
     description: New standard or custom part request
@@ -55,6 +59,7 @@ issue_types:
       - priority
       - assignee
       - due_date
+      - owner_team
 labels:
   - bug
   - enhancement

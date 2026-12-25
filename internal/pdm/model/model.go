@@ -63,6 +63,15 @@ var (
 	ErrInvalidDependencyGraph   = NewError("invalid_dependency_graph", "dependency graph update is invalid")
 	ErrDependencyGraphNotFound  = NewError("dependency_graph_not_found", "repository dependency graph not found")
 	ErrInvalidTransferTarget    = NewError("invalid_transfer_target", "transfer target cannot hold repository locks")
+	ErrWorkItemNotFound         = NewError("work_item_not_found", "work item not found")
+	ErrInvalidIssueType         = NewError("invalid_issue_type", "issue type is not defined in project metadata schema")
+	ErrInvalidWorkItemFields    = NewError("invalid_work_item_fields", "work item fields are invalid")
+	ErrInvalidRelation          = NewError("invalid_relation", "work item relation is invalid")
+	ErrRelationExists           = NewError("relation_exists", "work item relation already exists")
+	ErrRelationNotFound         = NewError("relation_not_found", "work item relation not found")
+	ErrRelationCycle            = NewError("relation_cycle", "work item relation would create a cycle")
+	ErrInvalidWorkItemState     = NewError("invalid_work_item_state", "work item state transition is not allowed")
+	ErrInvalidComment           = NewError("invalid_comment", "comment is invalid")
 )
 
 // ConfigRepoSlug is the reserved repository slug for a project's .parametron
@@ -444,4 +453,55 @@ type Branch struct {
 	Name          string `json:"name"`
 	HeadCommitSHA string `json:"head_commit_sha,omitempty"`
 	Default       bool   `json:"default"`
+}
+
+// WorkItemFieldDiagnostic is one stable typed-field validation diagnostic.
+type WorkItemFieldDiagnostic struct {
+	Field   string `json:"field"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// WorkItem is one repository-scoped issue or pull request core row.
+type WorkItem struct {
+	ID            int64                      `json:"id"`
+	RepoID        int64                      `json:"repo_id"`
+	Number        int                        `json:"number"`
+	Kind          string                     `json:"kind"`
+	IssueTypeSlug string                     `json:"issue_type_slug,omitempty"`
+	Title         string                     `json:"title"`
+	Body          string                     `json:"body"`
+	State         string                     `json:"state"`
+	AuthorID      int64                      `json:"author_id"`
+	SourceBranch  string                     `json:"source_branch,omitempty"`
+	TargetBranch  string                     `json:"target_branch,omitempty"`
+	HeadSHA       string                     `json:"head_sha,omitempty"`
+	Labels        []string                   `json:"labels"`
+	Fields        map[string]json.RawMessage `json:"fields"`
+	LinkedPaths   []string                   `json:"linked_paths"`
+	Relations     []WorkItemRelation         `json:"relations,omitempty"`
+	CreatedAt     string                     `json:"created_at"`
+	UpdatedAt     string                     `json:"updated_at"`
+	ClosedAt      *string                    `json:"closed_at,omitempty"`
+}
+
+// WorkItemRelation is one directed typed relation between work items.
+type WorkItemRelation struct {
+	ID           int64  `json:"id"`
+	SrcItemID    int64  `json:"src_item_id"`
+	DstItemID    int64  `json:"dst_item_id"`
+	SrcNumber    int    `json:"src_number"`
+	DstNumber    int    `json:"dst_number"`
+	RelationType string `json:"relation_type"`
+	CreatedAt    string `json:"created_at,omitempty"`
+}
+
+// WorkItemComment is one comment on a work item.
+type WorkItemComment struct {
+	ID             int64  `json:"id"`
+	WorkItemID     int64  `json:"work_item_id"`
+	AuthorID       int64  `json:"author_id"`
+	AuthorUsername string `json:"author_username"`
+	Body           string `json:"body"`
+	CreatedAt      string `json:"created_at"`
 }
