@@ -177,6 +177,44 @@ the oldest eligible queued job (scope, engine version, adapter capability, and
 license-slot checks) and returns a short-lived job-scoped token used for
 artifact upload targets and completion.
 
+### Work Items: Issues, Typed Fields, Relations, and Comments
+
+Repository-scoped Issues live under `/api/v1/repos/{repo}/work-items` and are
+validated against compiled `metadata/issues-pr.yaml` (issue types, typed fields
+and defaults, labels; `work-items:read`/`work-items:write` plus project-scope
+`user`/compiled `team` field reference checks).
+
+```bash
+# Create an Issue with typed fields, labels, and checklist body
+curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"issue_type":"design-change","title":"Tolerance issue","body":"- [ ] inspect","labels":["bug"],"fields":{"priority":"high","assignee":"alice","owner_team":"mechanical"}}' \
+  http://127.0.0.1:8080/api/v1/repos/$REPO/work-items
+
+# Patch fields/title/body/labels, close/reopen
+curl -sS -X PATCH -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"title":"Updated","body":"- [x] inspect","fields":{"priority":"low","needs_review":null}}' \
+  http://127.0.0.1:8080/api/v1/repos/$REPO/work-items/1
+curl -sS -X POST -H "$AUTH" http://127.0.0.1:8080/api/v1/repos/$REPO/work-items/1/close
+
+# Comments, relations, linked paths
+curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' -d '{"body":"note"}' \
+  http://127.0.0.1:8080/api/v1/repos/$REPO/work-items/1/comments
+curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' -d '{"relation_type":"sub_issue","target_number":2}' \
+  http://127.0.0.1:8080/api/v1/repos/$REPO/work-items/1/relations
+curl -sS -X PUT -H "$AUTH" -H 'Content-Type: application/json' -d '{"paths":["parts/a.FCStd"]}' \
+  http://127.0.0.1:8080/api/v1/repos/$REPO/work-items/1/linked-paths
+```
+
+Field validation failures return `400 invalid_work_item_fields` with structured
+`diagnostics` (`field`, `code`, `message`). Issue numbering is deterministic per
+repository and list order is ascending number. Mutations emit durable
+audit/domain events (`issue.opened`, `issue.title_changed`,
+`issue.body_edited`, `issue.checklist_toggled`, `issue.field_changed`,
+`issue.closed`, `issue.reopened`, plus comment/relation/linked-path events) for
+later workflow and notification consumers. Relations (`sub_issue`, `blocks`) are
+directed acyclic edges; self/duplicate/cycle attempts return deterministic
+errors.
+
 ### Dependency Graph, Dependency Locks, and Lock Policy
 
 Cache a repository reference graph for a commit and use it for server-side

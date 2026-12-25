@@ -115,6 +115,16 @@ real CAD runtime, an external database, or network access.
   validation errors, dependency checkout, partial conflicts, checkout append,
   heartbeat, transfer, and force-unlock endpoints with audit verification and
   owner/foreign responses.
+- `internal/pdm/service` WorkItem coverage: Issue creation with typed field
+  defaults/validation diagnostics, issue type/label checks, deterministic
+  per-repo numbering and list filters, patch title/body/checklist/field/labels
+  plus close/reopen transitions, RBAC read/write gates and outsider hidden
+  repo, relations add/remove with self/duplicate/cycle/target errors, comments
+  ordering/validation, linked-path validation/replacement, and audit/domain
+  event payloads/counts.
+- `internal/pdm/httpapi` WorkItem coverage: create/list/get/patch/close/reopen
+  endpoints, validation error details diagnostics, comments, relations and
+  removal, linked paths, and RBAC 403/404/409 flows.
 
 ## Future Layers
 
