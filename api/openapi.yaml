@@ -1,0 +1,50 @@
+openapi: 3.1.0
+info:
+  title: Parametron PDM API
+  version: 1.0.0
+  description: |
+    Product-facing HTTP API of Parametron PDM, the single product-level API
+    entry point. The bootstrap surface exposes only the health endpoint; the
+    workspace, lock, lifecycle, work-item, notification, runner, and audit
+    surfaces are defined in the PDM design manifest and added by their owning
+    tasks.
+servers:
+  - url: http://127.0.0.1:8080
+paths:
+  /healthz:
+    get:
+      operationId: healthz
+      summary: Report PDM liveness and storage availability
+      responses:
+        "200":
+          description: PDM is reachable and storage is available
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, service, version]
+                properties:
+                  status:
+                    type: string
+                    const: ok
+                  service:
+                    type: string
+                    const: parametron-pdm
+                  version:
+                    type: string
+        "503":
+          description: Storage is unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    const: unavailable
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer

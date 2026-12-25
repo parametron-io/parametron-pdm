@@ -1,0 +1,34 @@
+# Documentation Map
+
+Documentation follows one ownership rule:
+
+> one fact -> one canonical documentation owner -> references elsewhere
+
+## Canonical product documentation (`parametron-docs`)
+
+Product-level architecture, ownership boundaries, and the PDM design manifest
+are maintained in `parametron-docs`:
+
+| Topic | Canonical location |
+| --- | --- |
+| Product system flow and component ownership | [System Overview](https://github.com/parametron-io/parametron-docs/blob/main/docs/architecture/system-overview.md) |
+| Repository ownership boundaries | [Repository Boundaries](https://github.com/parametron-io/parametron-docs/blob/main/docs/architecture/repo-boundaries.md) |
+| PDM architecture, data model, API surface, phased roadmap, and adopted engineering lessons | [PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md) |
+| Engine CLI, adapter, and record contracts | [Engine Documentation](https://github.com/parametron-io/parametron-docs/blob/main/docs/engine/README.md) |
+
+## Repository-local documentation (`parametron-pdm`)
+
+| Topic | File |
+| --- | --- |
+| Local build, run, and storage layout | [Local Development](local-development.md) |
+| Test layers and verification commands | [Testing Strategy](testing-strategy.md) |
+| SQLite storage and migration decisions | [ADR 0001](../decisions/0001-sqlite-storage.md) |
+| Bare Git and object storage separation | [ADR 0002](../decisions/0002-bare-git-and-object-storage.md) |
+| Check-in commit serialization and branch ref race handling | [ADR 0003](../decisions/0003-checkin-commit-serialization.md) |
+| Engine CLI invocation boundary | [ADR 0004](../decisions/0004-engine-cli-invocation.md) |
+| Studio file attributes and content-cache contract | [ADR 0005](../decisions/0005-studio-file-attributes-and-cache.md) |
+
+## OpenAPI
+
+The OpenAPI description of the product-facing API lives in
+[`api/openapi.yaml`](../../api/openapi.yaml).

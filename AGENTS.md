@@ -1,0 +1,94 @@
+# Parametron PDM Agent Guide
+
+Cross-repository boundaries, commit messages, phase definitions, and workflow
+rules are owned by the `parametron-ecosystem` skill and the canonical
+[parametron-docs](https://github.com/parametron-io/parametron-docs) repository.
+Read them before cross-repository work. This file covers only
+repository-local `parametron-pdm` rules.
+
+## Repository scope
+
+`parametron-pdm` owns the product-level orchestrator and single product-facing
+HTTP API: projects and repositories, server-side bare Git, content-addressed
+object storage with presigned URLs, global online checkout/locking policy,
+durable engineering data, append-only audit events, declarative policy
+validation, job scheduling, job-scoped tokens, and runner coordination. The
+Runner worker service is delivered in this repository during the initial
+phases.
+
+PDM does not own Engine validation, planning, engineering verification, CAD
+adapter contracts, normalized record semantics, or CAD-native operations. PDM
+persists and organizes accepted Engine outputs without reinterpreting raw
+native evidence or duplicating Engine normalization and verification rules.
+
+The canonical design manifest is maintained in `parametron-docs`:
+[docs/pdm/manifest.md](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md).
+The durable ownership boundary is defined by the
+[System Overview](https://github.com/parametron-io/parametron-docs/blob/main/docs/architecture/system-overview.md)
+and
+[Repository Boundaries](https://github.com/parametron-io/parametron-docs/blob/main/docs/architecture/repo-boundaries.md).
+Do not duplicate those documents here; link to them instead.
+
+## Hard storage and consistency rules
+
+- **SQLite first:** SQLite (pure-Go `modernc.org/sqlite`) with embedded SQL
+  migrations is the Phase 1 persistence layer. Keep SQL behind repository
+  packages so a PostgreSQL deployment can be added later without rewriting
+  domain logic. Do not add a second database driver casually.
+- **Bare Git on local disk:** bare `.git` repositories live on local disk under
+  the PDM data directory. Never place bare Git repositories in object storage.
+- **Object storage is immutable:** large CAD binaries and artifacts are
+  content-addressed by SHA-256 and never mutated in place. Implement storage
+  behind an `ObjectStorage` interface with a local adapter first; add
+  S3/MinIO without changing API contracts.
+- **Locks live in the database:** lock records are global across the repository
+  (no `branch` column) and stored in `file_locks`, never in Git.
+- **Check-in is write-ahead:** follow Prepare (DB) -> Git commit -> Finalize
+  (DB) -> Recovery; `checkin_intents` is the source of truth for recovery and
+  idempotency. Never silently overwrite a stale base; return `409 Conflict`.
+- **Append-only audit:** `audit_events` rejects UPDATE and DELETE at the
+  database layer. Never bypass the triggers or add mutation paths.
+- **Serialized branch updates:** protect `(repo_id, branch)` commit updates
+  with an in-process mutex plus `git update-ref <ref> <new> <expected>` CAS;
+  retry derivation only when lock sets are disjoint.
+- **Studio is not a dependency resolver:** `checkout --append` requests are
+  resolved by PDM from the stored repository dependency graph; Studio only
+  reports paths or asks PDM for additional locks.
+
+## Determinism
+
+Canonical ordering and serialization are product properties. Keep audit event
+ordering, lock-group ordering, JSON payload serialization, presigned URL
+parameter ordering, and job/runner assignment deterministic where defined.
+Avoid dependence on map iteration order or filesystem discovery order.
+
+## Language policy
+
+All code, comments, documentation, commit messages, issue bodies, and pull
+request text in this repository are written in English.
+
+## Local environment and verification
+
+The repository provides `flake.nix` with a devShell containing Go, Python, and
+Git. Run Go commands through the devShell:
+
+```bash
+nix develop --command go test ./...
+nix develop --command go vet ./...
+```
+
+Run the narrowest relevant package tests while iterating, then the full suite
+before closure.
+
+## Documentation and decisions
+
+- Public product-level architecture and contracts live in `parametron-docs`.
+- Repository-local development procedure, layout, and testing rules live under
+  `docs/development/`.
+- Architecture and implementation decisions that are local to this repository
+  are recorded as ADRs in `docs/decisions/`.
+- Start from [docs/development/docs-map.md](docs/development/docs-map.md).
+
+Do not create completion reports, planning scratch files, or temporary logs in
+the repository. Keep changes narrow and review the complete diff before
+finishing.

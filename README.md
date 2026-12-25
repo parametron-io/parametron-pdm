@@ -1,0 +1,53 @@
+# Parametron PDM
+
+Parametron PDM is the product orchestrator and single product-facing API entry
+point for Parametron. It owns projects and repositories, server-side bare Git
+and content-addressed object storage, global checkout/locking policy, durable
+engineering data, append-only audit events, job scheduling, and runner
+coordination.
+
+The supported product execution path is:
+
+```text
+Studio -> PDM -> Runner -> Engine -> CAD adapter
+```
+
+PDM does not perform Engine validation, planning, engineering verification, or
+CAD-native operations.
+
+## Status
+
+Initial implementation bootstrap. The canonical design and ownership documents
+live in `parametron-docs`:
+
+- [PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md)
+- [System Overview](https://github.com/parametron-io/parametron-docs/blob/main/docs/architecture/system-overview.md)
+- [Repository Boundaries](https://github.com/parametron-io/parametron-docs/blob/main/docs/architecture/repo-boundaries.md)
+
+Implementation decisions for this repository are recorded in
+[`docs/decisions/`](docs/decisions/).
+
+## Repository Layout
+
+| Path | Responsibility |
+| --- | --- |
+| `cmd/parametron-pdm/` | PDM HTTP server entry point |
+| `internal/pdm/config/` | Server configuration parsing |
+| `internal/pdm/storage/` | SQLite storage, embedded migrations, and core schema |
+| `internal/pdm/httpapi/` | Product-facing HTTP API handlers |
+| `api/openapi.yaml` | OpenAPI surface description |
+| `docs/` | Repository-local development docs and decision records |
+
+The Runner worker service (`cmd/parametron-runner`) is delivered in this
+repository with the runner/job task of the Phase 1 plan.
+
+## Development
+
+See [Local Development](docs/development/local-development.md),
+[Testing Strategy](docs/development/testing-strategy.md), and the
+[Documentation Map](docs/development/docs-map.md).
+
+## License
+
+Parametron PDM is distributed under the GNU Affero General Public License v3.0
+(AGPL-3.0). See [LICENSE](LICENSE).
