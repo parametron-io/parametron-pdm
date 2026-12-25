@@ -410,6 +410,7 @@ func (s *Service) CompleteRunnerJob(
 	}); err != nil {
 		return model.Job{}, err
 	}
+	s.processJobCIWorkflow(ctx, job, meta)
 	return s.getJob(ctx, job.ID)
 }
 

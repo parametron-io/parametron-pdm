@@ -283,6 +283,83 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/metadata:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+    get:
+      operationId: getRepositoryMetadata
+      summary: Get effective repository metadata values
+      description: Returns schema defaults overlaid by stored metadata values. Requires repo:read.
+      responses:
+        "200":
+          description: Effective repository metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepositoryMetadata"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateRepositoryMetadata
+      summary: Validate and apply repository metadata with workflow rule evaluation
+      description: |
+        Requires repo:write (ignoring read-only lifecycle narrowing so done-state
+        revisions can transition; config repositories require policy:admin).
+        Fields are validated against compiled metadata/repo.yaml (unknown fields,
+        invalid values/options/team references and missing required fields return
+        400 invalid_repo_metadata with diagnostics). When status changes, compiled
+        manual.transition rules are evaluated in rule order against pre-transition
+        metadata: guards failing return 409 workflow_guard_failed with workflow,
+        event, rule, guard, failedGuards and details context; unmatched or
+        mismatching transitions return 409 workflow_transition_not_allowed.
+        Passing rules run declarative actions (set-repo-metadata,
+        set-repo-readonly, hide-repo-from-teams) and persist changed values with
+        repo.metadata_changed and workflow.rule_applied audit events.
+        Body may be a flat field map or {"fields": {...}}; null resets to schema
+        default when present.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateRepositoryMetadataRequest"
+      responses:
+        "200":
+          description: Effective repository metadata after validation and workflow evaluation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepositoryMetadata"
+        "400":
+          description: Invalid metadata (invalid_repo_metadata with field diagnostics)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:write (and policy:admin for config repos) required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Workflow guard failed or transition not allowed (workflow_guard_failed with rule/guard context, workflow_transition_not_allowed, workflow_action_failed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/repos/{repo}/branches:
     parameters:
       - $ref: "#/components/parameters/repoId"
@@ -670,7 +747,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: Merge conflict, missing config approval, invalid state, branch busy, or stale base (merge_conflict, approval_required, invalid_work_item_state, branch_in_use, stale_base)
+          description: Merge conflict, missing config approval, workflow guard/transition failure, invalid state, branch busy, or stale base (merge_conflict, approval_required, workflow_guard_failed, invalid_work_item_state, branch_in_use, stale_base)
           content:
             application/json:
               schema:
@@ -2175,6 +2252,46 @@ components:
           enum: [text, binary, file, branch]
         reason:
           type: string
+    RepositoryMetadata:
+      type: object
+      required: [repo_id, fields]
+      properties:
+        repo_id:
+          type: integer
+        fields:
+          type: object
+          additionalProperties: true
+          description: Effective metadata values keyed by field key (defaults overlaid by stored values)
+    UpdateRepositoryMetadataRequest:
+      type: object
+      additionalProperties: true
+      description: |
+        Flat map of metadata field key to JSON value (or {"fields": {...}}).
+        Values must match metadata/repo.yaml field types/options; null resets to
+        the schema default when present.
+      example:
+        status: in-review
+        priority: high
+    WorkflowGuardFailure:
+      type: object
+      required: [workflow, event, rule, guard, failedGuards]
+      properties:
+        workflow:
+          type: string
+          enum: [repo-lifecycle, issues-pr]
+        event:
+          type: string
+        rule:
+          type: string
+        guard:
+          type: string
+        failedGuards:
+          type: array
+          items:
+            type: string
+        details:
+          type: object
+          additionalProperties: true
     WorkItemFieldDiagnostic:
       type: object
       required: [field, code, message]

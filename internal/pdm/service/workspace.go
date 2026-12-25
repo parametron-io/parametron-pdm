@@ -330,6 +330,7 @@ func (s *Service) Checkin(
 	if !headExists && branch != repo.DefaultBranch {
 		return CheckinResult{}, model.ErrBranchNotFound
 	}
+	firstCheckin := !headExists && branch == repo.DefaultBranch
 	parent := ""
 	if headExists {
 		switch {
@@ -490,6 +491,11 @@ func (s *Service) Checkin(
 	}
 	if err := s.extendLocksAfterCheckin(ctx, actor.ID, repo, now, meta); err != nil {
 		return CheckinResult{}, err
+	}
+	if firstCheckin && !repo.IsConfigRepo {
+		if err := s.processFirstCheckinWorkflow(ctx, repo, actor, meta, now); err != nil {
+			return CheckinResult{}, err
+		}
 	}
 
 	return checkinResult(repo, branch, input.BaseCommitSHA, commitSHA, requestHash, input.IdempotencyKey, changes), nil

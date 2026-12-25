@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"parametron/internal/pdm/audit"
 	"parametron/internal/pdm/gitstore"
 	"parametron/internal/pdm/model"
 	"parametron/internal/pdm/store"
@@ -106,7 +107,15 @@ func (s *Service) CreatePullRequest(ctx context.Context, actor model.User, repoI
 	if err != nil {
 		return model.WorkItem{}, wrapWorkItemStorage(err)
 	}
-	return s.hydrateWorkItem(ctx, item)
+	hydrated, err := s.hydrateWorkItem(ctx, item)
+	if err != nil {
+		return model.WorkItem{}, err
+	}
+	updated, _, err := s.processIssuePRWorkflowEvent(ctx, wctx, hydrated, "pr.opened", actor, meta, now)
+	if err != nil {
+		return model.WorkItem{}, err
+	}
+	return updated, nil
 }
 
 // ListPullRequests lists repository pull requests ordered by number.
@@ -129,7 +138,7 @@ func (s *Service) GetPullRequest(ctx context.Context, actor model.User, repoID i
 // AddPullRequestReview records a review with repo:approve permission (and
 // policy:admin for .parametron config repositories).
 func (s *Service) AddPullRequestReview(ctx context.Context, actor model.User, repoID int64, number int, input AddPullRequestReviewInput, meta RequestMeta) (model.WorkItemReview, error) {
-	repo, _, decision, err := s.repoAccessForID(ctx, actor, repoID)
+	repo, project, decision, err := s.repoAccessForID(ctx, actor, repoID)
 	if err != nil {
 		return model.WorkItemReview{}, err
 	}
@@ -191,6 +200,24 @@ func (s *Service) AddPullRequestReview(ctx context.Context, actor model.User, re
 		}
 	}
 	now := time.Now().UTC()
+	compiled, err := s.loadCompiledPolicy(ctx, project.ID)
+	if err != nil {
+		return model.WorkItemReview{}, wrapPolicyStorageError(err)
+	}
+	wctx := workItemContext{repo: repo, project: project, compiled: compiled, access: decision}
+	var repoBefore, repoWorking map[string]json.RawMessage
+	var repoEvents []audit.Event
+	if status == "approved" {
+		repoBefore, err = s.loadEffectiveRepoMetadata(ctx, repo.ID, compiled)
+		if err != nil {
+			return model.WorkItemReview{}, err
+		}
+		repoWorking = copyRawMap(repoBefore)
+		_, repoEvents, err = s.evaluateRepoWorkflowRules(ctx, wctx, "pr.approved", repoWorking, actor, meta, now, false, &pr)
+		if err != nil {
+			return model.WorkItemReview{}, err
+		}
+	}
 	review, err := s.store.AddWorkItemReview(ctx, store.AddWorkItemReviewParams{
 		RepoID: repo.ID, WorkItemID: pr.ID, Number: pr.Number, ReviewerID: actor.ID,
 		Status: status, CommitSHA: commitSHA, Body: input.Body,
@@ -198,6 +225,18 @@ func (s *Service) AddPullRequestReview(ctx context.Context, actor model.User, re
 	})
 	if err != nil {
 		return model.WorkItemReview{}, wrapWorkItemStorage(err)
+	}
+	if status == "approved" {
+		if err := s.commitRepoMetadataChanges(ctx, repo, repoBefore, repoWorking, repoEvents, actor.ID, meta, now); err != nil {
+			return model.WorkItemReview{}, err
+		}
+	}
+	hydratedPR, err := s.hydrateWorkItem(ctx, pr)
+	if err != nil {
+		return model.WorkItemReview{}, err
+	}
+	if _, _, err := s.processIssuePRWorkflowEvent(ctx, wctx, hydratedPR, "pr.review_submitted", actor, meta, now); err != nil {
+		return model.WorkItemReview{}, err
 	}
 	return review, nil
 }
@@ -427,7 +466,7 @@ func (s *Service) ReleasePullRequest(
 	input ReleasePullRequestInput,
 	meta RequestMeta,
 ) (model.WorkItem, error) {
-	repo, _, decision, err := s.repoAccessForID(ctx, actor, repoID)
+	repo, project, decision, err := s.repoAccessForID(ctx, actor, repoID)
 	if err != nil {
 		return model.WorkItem{}, err
 	}
@@ -483,6 +522,20 @@ func (s *Service) ReleasePullRequest(
 		if !approved {
 			return model.WorkItem{}, model.ErrApprovalRequired
 		}
+	}
+
+	compiled, err := s.loadCompiledPolicy(ctx, project.ID)
+	if err != nil {
+		return model.WorkItem{}, wrapPolicyStorageError(err)
+	}
+	wctx := workItemContext{repo: repo, project: project, compiled: compiled, access: decision}
+	hydratedPR, err := s.hydrateWorkItem(ctx, pr)
+	if err != nil {
+		return model.WorkItem{}, err
+	}
+	workflowOutcome, err := s.evaluateIssuePRWorkflowRules(ctx, wctx, hydratedPR, "pr.merged", actor, meta, time.Now().UTC())
+	if err != nil {
+		return model.WorkItem{}, err
 	}
 
 	lockKeys := []string{
@@ -612,5 +665,15 @@ func (s *Service) ReleasePullRequest(
 	if err != nil {
 		return model.WorkItem{}, wrapWorkItemStorage(err)
 	}
-	return s.hydrateWorkItem(ctx, reloaded)
+	released, err := s.hydrateWorkItem(ctx, reloaded)
+	if err != nil {
+		return model.WorkItem{}, err
+	}
+	if len(workflowOutcome.ChangedFields) > 0 || len(workflowOutcome.Events) > 0 {
+		released, err = s.applyIssuePRWorkflowOutcome(ctx, wctx, released, workflowOutcome, now)
+		if err != nil {
+			return model.WorkItem{}, err
+		}
+	}
+	return released, nil
 }

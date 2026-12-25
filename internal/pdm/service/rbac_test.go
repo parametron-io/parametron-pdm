@@ -438,8 +438,8 @@ func TestWorkflowStateNarrowingVisibilityAndReadOnly(t *testing.T) {
 	mustRelease(t, fx, owner, repo.ID, ownerCheckout.LockGroupID)
 
 	var metadataAudits int
-	if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = 'repo.metadata_changed' AND scope_id = ?`, repo.ID).Scan(&metadataAudits); err != nil || metadataAudits != 3 {
-		t.Fatalf("metadata audit count = %d err=%v, want 3", metadataAudits, err)
+	if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = 'repo.metadata_changed' AND scope_id = ?`, repo.ID).Scan(&metadataAudits); err != nil || metadataAudits != 4 {
+		t.Fatalf("metadata audit count = %d err=%v, want 4 (first checkin workflow + 3 lifecycle writes)", metadataAudits, err)
 	}
 }
 
