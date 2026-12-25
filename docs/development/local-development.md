@@ -21,11 +21,12 @@ nix develop --command go vet ./...
 ## Running the PDM Server
 
 ```bash
-go run ./cmd/parametron-pdm --addr :8080 --data-dir ./data --bootstrap-token dev-token
+go run ./cmd/parametron-pdm --addr :8080 --data-dir ./data --bootstrap-token dev-token --runner-token dev-runner-token
 ```
 
-`--bootstrap-token` is required and has no built-in default. On startup, PDM
-creates the data directory, opens `<data-dir>/pdm.db` (SQLite, WAL mode),
+`--bootstrap-token` and `--runner-token` are required and have no built-in
+defaults. The bootstrap token guards the product API; the runner token guards
+the runner protocol endpoints. On startup, PDM creates the data directory, opens `<data-dir>/pdm.db` (SQLite, WAL mode),
 applies embedded migrations, ensures the fixed bootstrap identity (`admin`),
 and listens on `--addr`.
 
@@ -130,6 +131,51 @@ Check-in behavior:
   LFS-style pointer in Git while the bytes remain in object storage.
 - A background recovery pass expires locks, finalizes or fails stale prepared
   intents, and deletes unreferenced objects older than the grace period.
+
+## Running a Runner
+
+Runner is a persistent worker that registers with PDM, polls outbound for jobs,
+materializes the job workspace from presigned URLs, runs Engine CLI one-shot,
+uploads artifacts, and reports completion:
+
+```bash
+go run ./cmd/parametron-runner \
+  --pdm-url http://127.0.0.1:8080 \
+  --token dev-runner-token \
+  --name local-runner \
+  --engine-version dev \
+  --adapters freecad \
+  --license-slots 1 \
+  --scope global \
+  --engine-bin parametron \
+  --work-dir ./runner-work
+```
+
+Key flags: `--once` runs one register/heartbeat/pick cycle and exits; `--scope`
+is `global` or `project:<id>`; `--job-timeout` bounds Engine execution;
+`--poll-interval` and `--heartbeat-interval` tune polling. Engine is invoked as
+`<engine-bin> --project <workspace>/prm.project.json --out <output-dir>` from
+the job workspace directory. Runner owns timeout and cancellation (process
+group kill) and reports explicit failure codes such as `engine_exit_nonzero`,
+`job_timeout`, `job_canceled`, `invalid_engine_output`, `artifact_missing`,
+`artifact_checksum_mismatch`, `artifact_size_mismatch`,
+`workspace_materialization_failed`, and `artifact_upload_failed`.
+
+Enqueue a job and inspect it:
+
+```bash
+# Enqueue an Engine job for the current default-branch head
+curl -sS -H "$AUTH" -H 'Content-Type: application/json' -d '{}' \
+  http://127.0.0.1:8080/api/v1/repos/$REPO/jobs
+
+# Inspect job state, normalized record, failures, and artifacts
+curl -sS -H "$AUTH" http://127.0.0.1:8080/api/v1/jobs/1
+```
+
+Job lifecycle: `queued -> running -> passed | failed | canceled`. Pick assigns
+the oldest eligible queued job (scope, engine version, adapter capability, and
+license-slot checks) and returns a short-lived job-scoped token used for
+artifact upload targets and completion.
 
 ## Database Migrations
 

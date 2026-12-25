@@ -47,17 +47,24 @@ real CAD runtime, an external database, or network access.
   with tree/lock/writable state and presigned downloads, check-in pipeline
   (Prepare -> Git commit -> Finalize), stale-base disjoint rebase and overlap
   conflict, idempotency, concurrent disjoint check-ins, object upload/download
-  presigning, lock release, and recovery/orphan GC.
-- `internal/pdm/httpapi`: `/healthz`, bearer-token authentication, project and
-  repository endpoints, workspace checkout/check-in, presigned object upload and
-  download, lock release, strict JSON decoding, error envelope with details,
-  and status mapping.
+  presigning, lock release, recovery/orphan GC, runner registration and
+  heartbeat, eligibility/license-slot picking, job-scoped tokens, workspace
+  presigning, job creation, and validated completion with artifacts.
+- `internal/pdm/httpapi`: `/healthz`, bootstrap/runner/job-token authentication,
+  project and repository endpoints, workspace checkout/check-in, presigned
+  object upload and download, lock release, job trigger/inspection, runner
+  register/heartbeat/pick/complete, strict JSON decoding, error envelope with
+  details, and status mapping.
+- `internal/pdm/runner`: runner config parsing, PDM protocol client, worker
+  register/heartbeat/pick/complete loop, workspace materialization with digest
+  verification, Engine CLI one-shot executor with timeout/cancellation and
+  process-group cleanup, artifact collection/checksum validation/upload, and
+  failure classification.
 
 ## Future Layers
 
-Later Phase 1 tasks add coverage for the runner protocol, the Engine CLI
-executor, and an end-to-end Hello CAD flow. Bare Git tests use temporary
-directories and never depend on a remote or network.
+The remaining Phase 1 task adds end-to-end Hello CAD coverage. Bare Git tests
+use temporary directories and never depend on a remote or network.
 
 ## Verification Commands
 

@@ -22,14 +22,15 @@ import (
 )
 
 type testEnv struct {
-	handler   http.Handler
-	db        *storage.DB
-	user      model.User
-	gitRoot   string
-	objRoot   string
-	objects   *objstore.Local
-	presigner *objstore.Presigner
-	token     string
+	handler     http.Handler
+	db          *storage.DB
+	user        model.User
+	gitRoot     string
+	objRoot     string
+	objects     *objstore.Local
+	presigner   *objstore.Presigner
+	token       string
+	runnerToken string
 }
 
 func newTestEnv(t *testing.T) testEnv {
@@ -53,21 +54,24 @@ func newTestEnv(t *testing.T) testEnv {
 	objects := objstore.NewLocal(objRoot)
 	presigner := objstore.NewPresigner([]byte("0123456789abcdef0123456789abcdef"), objstore.DefaultPresignTTL)
 	token := "test-token"
+	runnerToken := "runner-token"
 	handler := NewHandler(Config{
 		DB:             db,
 		Service:        service.New(st, gitRoot, objects, presigner),
 		BootstrapToken: token,
+		RunnerToken:    runnerToken,
 		BootstrapUser:  user,
 	})
 	return testEnv{
-		handler:   handler,
-		db:        db,
-		user:      user,
-		gitRoot:   gitRoot,
-		objRoot:   objRoot,
-		objects:   objects,
-		presigner: presigner,
-		token:     token,
+		handler:     handler,
+		db:          db,
+		user:        user,
+		gitRoot:     gitRoot,
+		objRoot:     objRoot,
+		objects:     objects,
+		presigner:   presigner,
+		token:       token,
+		runnerToken: runnerToken,
 	}
 }
 

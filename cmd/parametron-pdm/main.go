@@ -80,6 +80,7 @@ func run(args []string) error {
 			DB:             db,
 			Service:        pdmService,
 			BootstrapToken: cfg.BootstrapToken,
+			RunnerToken:    cfg.RunnerToken,
 			BootstrapUser:  bootstrapUser,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
