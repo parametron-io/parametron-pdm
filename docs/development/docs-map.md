@@ -15,6 +15,7 @@ are maintained in `parametron-docs`:
 | Repository ownership boundaries | [Repository Boundaries](https://github.com/parametron-io/parametron-docs/blob/main/docs/architecture/repo-boundaries.md) |
 | PDM architecture, data model, API surface, phased roadmap, and adopted engineering lessons | [PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md) |
 | Engine CLI, adapter, and record contracts | [Engine Documentation](https://github.com/parametron-io/parametron-docs/blob/main/docs/engine/README.md) |
+| Engine record-package ingestion and ownership boundary | [PDM Engine Record-Package Ingestion Boundary](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/record-package-ingestion.md) |
 
 ## Repository-local documentation (`parametron-pdm`)
 
@@ -38,6 +39,7 @@ are maintained in `parametron-docs`:
 | Pull request lifecycle, reviews, hybrid release merge, and config gating | [ADR 0013](../decisions/0013-pull-request-lifecycle-and-hybrid-merge.md) |
 | Workflow engine for repository lifecycle and Issue/PR automation | [ADR 0014](../decisions/0014-workflow-engine.md) |
 | Native in-app notification engine with outbox, debounce, and SSE | [ADR 0015](../decisions/0015-notification-engine.md) |
+| Engine record-package ingestion boundary (canonical policy pointer) | [ADR 0016](../decisions/0016-record-package-ingestion-boundary.md) |
 
 ## OpenAPI
 
