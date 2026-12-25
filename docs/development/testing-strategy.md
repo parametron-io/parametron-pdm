@@ -28,24 +28,34 @@ real CAD runtime, an external database, or network access.
 - `internal/pdm/storage`: embedded SQLite migrations, idempotent re-run,
   foreign-key enforcement, and append-only `audit_events` triggers.
 - `internal/pdm/model`: visibility parsing/defaults, visibility-ceiling matrix,
-  slug and name validation, stable error codes.
+  slug/name/path/checksum validation, visibility/change actions, stable error
+  codes.
 - `internal/pdm/audit`: append-only event insertion with deterministic metadata
   serialization and database-level UPDATE/DELETE rejection.
 - `internal/pdm/gitstore`: bare repository initialization under
-  `<data-dir>/git/<repo-id>.git` on branch `main`, no worktree, `HEAD` check.
+  `<data-dir>/git/<repo-id>.git` on branch `main`, no worktree, deterministic
+  plumbing commit construction, text/LFS-pointer storage, modify/delete trees,
+  ref CAS, ancestry/diff queries, and commit lookup by intent trailer.
+- `internal/pdm/objstore`: immutable content-addressed local storage
+  (`<aa>/<sha256>`), digest verification, read-only objects, deterministic
+  listing, presigned URL signing/verification/expiry, and key file handling.
 - `internal/pdm/store`: bootstrap identity idempotency, project/repository
   persistence, deterministic slug ordering, duplicate conflicts, transactional
-  rollback when bare Git initialization fails, and audit co-writing.
-- `internal/pdm/service`: project creation defaults/validation, repository
-  visibility ceiling matrix, bare Git coordination, rollback behavior.
+  rollback, atomic global file locks, expired-lock reclamation, write-ahead
+  intents, idempotent finalize, and audit co-writing.
+- `internal/pdm/service`: project/repository flows, visibility ceiling, checkout
+  with tree/lock/writable state and presigned downloads, check-in pipeline
+  (Prepare -> Git commit -> Finalize), stale-base disjoint rebase and overlap
+  conflict, idempotency, concurrent disjoint check-ins, object upload/download
+  presigning, lock release, and recovery/orphan GC.
 - `internal/pdm/httpapi`: `/healthz`, bearer-token authentication, project and
-  repository create/get/list flows, strict JSON decoding, error envelope and
-  status mapping, visibility ceiling rejection, not-found behavior.
+  repository endpoints, workspace checkout/check-in, presigned object upload and
+  download, lock release, strict JSON decoding, error envelope with details,
+  and status mapping.
 
 ## Future Layers
 
-Later Phase 1 tasks add coverage for object storage, checkout/check-in with
-global locks and write-ahead intents, the runner protocol, the Engine CLI
+Later Phase 1 tasks add coverage for the runner protocol, the Engine CLI
 executor, and an end-to-end Hello CAD flow. Bare Git tests use temporary
 directories and never depend on a remote or network.
 

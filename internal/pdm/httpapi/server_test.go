@@ -15,17 +15,21 @@ import (
 
 	"parametron/internal/pdm/config"
 	"parametron/internal/pdm/model"
+	"parametron/internal/pdm/objstore"
 	"parametron/internal/pdm/service"
 	"parametron/internal/pdm/storage"
 	"parametron/internal/pdm/store"
 )
 
 type testEnv struct {
-	handler http.Handler
-	db      *storage.DB
-	user    model.User
-	gitRoot string
-	token   string
+	handler   http.Handler
+	db        *storage.DB
+	user      model.User
+	gitRoot   string
+	objRoot   string
+	objects   *objstore.Local
+	presigner *objstore.Presigner
+	token     string
 }
 
 func newTestEnv(t *testing.T) testEnv {
@@ -45,14 +49,26 @@ func newTestEnv(t *testing.T) testEnv {
 		t.Fatalf("EnsureBootstrapUser: %v", err)
 	}
 	gitRoot := filepath.Join(dataDir, "git")
+	objRoot := filepath.Join(dataDir, "objects")
+	objects := objstore.NewLocal(objRoot)
+	presigner := objstore.NewPresigner([]byte("0123456789abcdef0123456789abcdef"), objstore.DefaultPresignTTL)
 	token := "test-token"
 	handler := NewHandler(Config{
 		DB:             db,
-		Service:        service.New(st, gitRoot),
+		Service:        service.New(st, gitRoot, objects, presigner),
 		BootstrapToken: token,
 		BootstrapUser:  user,
 	})
-	return testEnv{handler: handler, db: db, user: user, gitRoot: gitRoot, token: token}
+	return testEnv{
+		handler:   handler,
+		db:        db,
+		user:      user,
+		gitRoot:   gitRoot,
+		objRoot:   objRoot,
+		objects:   objects,
+		presigner: presigner,
+		token:     token,
+	}
 }
 
 func (e testEnv) request(t *testing.T, method, path, token string, body any) *httptest.ResponseRecorder {
