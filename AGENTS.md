@@ -12,9 +12,9 @@ repository-local `parametron-pdm` rules.
 HTTP API: projects and repositories, server-side bare Git, content-addressed
 object storage with presigned URLs, global online checkout/locking policy,
 durable engineering data, append-only audit events, declarative policy
-validation, job scheduling, job-scoped tokens, and runner coordination. The
-Runner worker service is delivered in this repository during the initial
-phases.
+validation and enforcement, job scheduling, job-scoped tokens, and runner
+coordination. The Runner worker service is delivered in this repository during
+the initial phases.
 
 PDM does not own Engine validation, planning, engineering verification, CAD
 adapter contracts, normalized record semantics, or CAD-native operations. PDM
@@ -29,127 +29,171 @@ and
 [Repository Boundaries](https://github.com/parametron-io/parametron-docs/blob/main/docs/architecture/repo-boundaries.md).
 Do not duplicate those documents here; link to them instead.
 
-## Hard storage and consistency rules
+Before changing behavior, inspect the relevant source, tests, and permanent
+documentation. Do not describe unsupported behavior as implemented.
 
-- **SQLite first:** SQLite (pure-Go `modernc.org/sqlite`) with embedded SQL
-  migrations is the Phase 1 persistence layer. Keep SQL behind repository
-  packages so a PostgreSQL deployment can be added later without rewriting
-  domain logic. Do not add a second database driver casually.
-- **Bare Git on local disk:** bare `.git` repositories live on local disk under
-  the PDM data directory. Never place bare Git repositories in object storage.
-- **Object storage is immutable:** large CAD binaries and artifacts are
-  content-addressed by SHA-256 and never mutated in place. Implement storage
-  behind an `ObjectStorage` interface with a local adapter first; add
-  S3/MinIO without changing API contracts.
-- **Locks live in the database:** lock records are global across the repository
-  (no `branch` column) and stored in `file_locks`, never in Git.
-- **Check-in is write-ahead:** follow Prepare (DB) -> Git commit -> Finalize
-  (DB) -> Recovery; `checkin_intents` is the source of truth for recovery and
-  idempotency. Never silently overwrite a stale base; return `409 Conflict`.
-- **Append-only audit:** `audit_events` rejects UPDATE and DELETE at the
-  database layer. Never bypass the triggers or add mutation paths.
-- **Serialized branch updates:** protect `(repo_id, branch)` commit updates
-  with an in-process mutex plus `git update-ref <ref> <new> <expected>` CAS;
-  retry derivation only when lock sets are disjoint.
-- **Studio is not a dependency resolver:** `checkout --append` requests are
-  resolved by PDM from the stored repository dependency graph; Studio only
-  reports paths or asks PDM for additional locks.
-- **Config repository ownership:** `.parametron` is a reserved per-project
-  repository bootstrapped on project creation. Policy schemas, diagnostics,
-  canonical compilation, and degraded fallback are PDM-owned
-  (`internal/pdm/policy`); consumers read `compiled_policies`, never re-parse
-  YAML. Client repository creation cannot claim the `.parametron` slug.
-- **RBAC boundary:** Authorization is evaluated in the service layer from
-  `compiled_policies`: effective permission = RBAC ceiling (owner/team roles)
-  ∩ workflow-state narrowing (hidden teams/read-only states from compiled
-  repository lifecycle rules). Instance admins retain full access; non-admin
-  authorization must never bypass the compiled policy. Compile protections must
-  reject orphaned bindings and self-lockout with stable diagnostics while
-  keeping the last working policy active.
-- **Branch boundary:** Branch refs live only in bare Git and are validated with
-  deterministic git-safe names. The default branch is protected from deletion;
-  non-default deletion uses ref CAS and refuses branches with prepared check-in
-  intents. Locks stay repository-global across branches. Check-in request
-  hashes, intents, recovery, and audit metadata include the branch; config
-  policy only recompiles for default-branch commits until PR release gating.
-- **Lock policy boundary:** Dependency expansion always comes from the cached
-  `repo_dependency_graph` with a visited set and compiled `exclude_paths`;
-  clients never compute dependencies themselves. Lock leases, heartbeat,
-  transfer, and force-unlock authority come from compiled `policies/lock.yaml`
-  permission atoms; expiry, transfer, and force-unlock append audit events
-  (`repo.lock_expired`, `repo.lock_transferred`, `repo.lock_force_unlocked`).
-- **WorkItem boundary:** Issues are validated against compiled
-  `metadata/issues-pr.yaml` (issue type, allowed typed fields, defaults,
-  required checks, labels), with WorkItem read/write permission atoms plus
-  project-scope user/team reference checks. Relations (`sub_issue`, `blocks`)
-  must be acyclic and same-repo; numbering is deterministic per repo; every
-  mutation emits durable `issue.*` audit/domain events in the same transaction
-  for downstream workflow/notification tasks.
-- **Pull Request boundary:** PRs are WorkItems with live source-branch head
-  tracking; reviews require `repo:approve` and emit `pr.review_submitted`/
-  `pr.approved`; releases use hybrid three-way text merge + binary content
-  copy, return `409 merge_conflict` with explicit source|target resolution,
-  update target via CAS, delete the source branch, mark `released`, and emit
-  `pr.merged`. `.parametron` direct default-branch check-in is rejected
-  (`config_repo_pr_required`); config PRs require policy:admin review/approval
-  on release and recompile with degraded fallback/audit on invalid policy or
-  protection diagnostics.
-- **Workflow boundary:** compiled repo-lifecycle and issues-pr rules evaluate
-  in declared order against evolving working metadata/fields; guard failures
-  return `409 workflow_guard_failed` with workflow/event/rule/guard context,
-  invalid metadata returns `400 invalid_repo_metadata`, and unmatched status
-  transitions return `409 workflow_transition_not_allowed`. Actions set repo
-  metadata/read-only/visibility narrowing, set Issue/PR typed fields, and
-  assign reviewers; workflow updates emit `workflow.rule_applied`/
-  `workflow.guard_failed` plus standard domain events (`*.field_changed` with
-  `source:"workflow"`, `*.reviewer_assigned`). Workflow evaluation must never
-  widen RBAC or visibility ceilings; PR events re-check config repo policy admin
-  permissions.
-- **Non-blocking compile failure:** Once a config commit is finalized, policy
-  compilation failure must not lose the commit or the last working compiled
-  policy: set `degradedPolicy`, keep the previous snapshot, and record
-  `policy_compile_failed` with structured diagnostics.
-- **Runner protocol boundary:** Runners authenticate with the configured runner
-  token and never receive bootstrap credentials or direct bare-Git access.
-  Job-scoped tokens are short-lived and hashed at rest; Engine receives no PDM
+## Repository boundaries
+
+Keep PDM on the product-facing orchestration side of the execution flow:
+
+```text
+Studio -> PDM
+            |
+            v
+         Runner -> Engine (one-shot CLI) -> CAD adapter
+            ^
+            |
+      job-scoped outputs
+```
+
+Ownership rules:
+
+* PDM owns the single product-facing HTTP API, durable orchestration state,
+  server-side bare Git, object storage, global locks, audit, policy/RBAC/
+  workflow/notification enforcement, and job/runner coordination.
+* PDM does not invoke Engine directly; Runner collects job-scoped Engine CLI
+  outputs and reports completion through the PDM runner protocol.
+* Runner never receives bootstrap credentials or direct bare-Git access;
+  job-scoped tokens are short-lived and hashed at rest; Engine receives no PDM
   credentials or job state.
+* PDM persists and indexes accepted Engine outputs without re-normalizing,
+  re-verifying, or inspecting CAD; raw evidence and normalized records remain
+  distinct.
+* Keep SQL and Git plumbing behind repository packages; do not leak storage
+  mechanics into handlers or introduce a second database driver casually.
 
-## Determinism
+Canonical descriptions of this boundary live in
+[parametron-docs](https://github.com/parametron-io/parametron-docs/blob/main/docs/architecture/repo-boundaries.md),
+including the
+[PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md)
+and
+[Engine Record-Package Ingestion Boundary](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/record-package-ingestion.md).
 
-Canonical ordering and serialization are product properties. Keep audit event
-ordering, lock-group ordering, JSON payload serialization, presigned URL
-parameter ordering, and job/runner assignment deterministic where defined.
-Avoid dependence on map iteration order or filesystem discovery order.
-
-## Language policy
-
-All code, comments, documentation, commit messages, issue bodies, and pull
-request text in this repository are written in English.
+Repository-local implementation invariants for storage, locks, check-in,
+policy/RBAC, branches, WorkItems/PRs, workflow, notifications, and runner
+protocol live in
+[PDM Repository Architecture and Invariants](docs/development/architecture.md)
+and the linked ADRs. Read that page before changing subsystem behavior instead
+of relying on this file as a contract manual.
 
 ## Local environment and verification
 
 The repository provides `flake.nix` with a devShell containing Go, Python, and
-Git. Run Go commands through the devShell:
+Git. When a `flake.nix` / Nix devShell is available in the local environment,
+run tests and builds inside it for determinism:
 
 ```bash
 nix develop --command go test ./...
 nix develop --command go vet ./...
 ```
 
+The underlying project-native commands remain the canonical verification
+interface:
+
+```bash
+go test ./...
+go vet ./...
+```
+
 Run the narrowest relevant package tests while iterating, then the full suite
-before closure. The Hello CAD end-to-end test additionally requires the Engine
-CLI (`PARAMETRON_ENGINE_BIN`, `PARAMETRON_ENGINE_REPO`, or a sibling
-`../parametron-engine` checkout); CI checks out and builds it explicitly.
+before closure when the change can affect shared behavior. The Hello CAD
+end-to-end test additionally requires the Engine CLI resolved via
+`PARAMETRON_ENGINE_BIN`, `PARAMETRON_ENGINE_REPO`, or a sibling
+`../parametron-engine` checkout; CI checks out and builds it explicitly. Do not
+bundle or silently fake the sibling binary.
 
-## Documentation and decisions
+Default tests must not require network access or real FreeCAD availability unless
+a task explicitly changes that policy; real FreeCAD coverage remains opt-in.
+Failure behavior is part of the contract: invalid inputs should fail
+deterministically, at the correct ownership boundary, with stable classification
+where the repository defines one. Never claim determinism without repeatable
+evidence.
 
-- Public product-level architecture and contracts live in `parametron-docs`.
-- Repository-local development procedure, layout, and testing rules live under
-  `docs/development/`.
-- Architecture and implementation decisions that are local to this repository
-  are recorded as ADRs in `docs/decisions/`.
-- Start from [docs/development/docs-map.md](docs/development/docs-map.md).
+See [testing strategy](docs/development/testing-strategy.md) for test layers and
+verification commands, and
+[local development](docs/development/local-development.md) for environment
+setup and storage layout.
 
-Do not create completion reports, planning scratch files, or temporary logs in
-the repository. Keep changes narrow and review the complete diff before
-finishing.
+## Determinism
+
+Determinism is a core PDM property.
+
+When changing identities, manifests, records, packages, cache keys,
+normalization, workflow evaluation, or notification ordering behavior:
+
+* inspect canonical ordering and serialization rules
+* preserve deterministic serialization where defined
+* consider repeated equivalent runs
+* verify stable identity surfaces
+* avoid dependence on map iteration order, filesystem discovery order, or other
+  incidental runtime ordering
+
+Raw runtime evidence may intentionally preserve operational timestamps, paths,
+or other run-specific material. Do not confuse raw-evidence byte equality with
+PDM-owned normalized determinism.
+
+## Naming
+
+Use explicit, descriptive names and established Parametron terminology. Prefer
+clarity over brevity. Do not introduce synonyms when a canonical term already
+exists.
+
+* `validation` means syntax, semantic, schema, or contract checking
+* `observation` means runtime state returned as evidence
+* `verification` means Engine-owned expected-versus-observed decisions; PDM does
+  not re-verify accepted Engine results
+* `raw evidence` means preserved runtime or operational evidence that has not
+  become an Engine-normalized record
+* `record` means an Engine-owned normalized representation that PDM may
+  durably store, index, and query
+* `work item` means the repository-scoped Issue/PR core; a pull request is a
+  work item with branch/merge lifecycle
+* `workflow` means compiled repository-lifecycle or Issue/PR rule evaluation;
+  do not confuse it with the product development process
+
+Use lowercase hyphenated names for multi-word documentation files. Versioned
+JSON contracts should follow established repository naming and schema
+conventions; do not invent parallel formats casually.
+
+## Compatibility and legacy surfaces
+
+Do not preserve or expand compatibility behavior merely because tests exist for
+it. First determine whether the behavior is part of the current public contract.
+Likewise, do not remove an architectural boundary merely because it has few
+callers.
+
+When encountering apparently legacy code: identify current callers, inspect
+tests and current documentation, determine whether the behavior is contractual,
+transitional, or dead, and report ambiguity before deleting or redesigning it.
+Do not reintroduce retired execution models, bridges, shims, or embedded Engine
+implementations without an explicit task requiring them.
+
+## Documentation
+
+Public product-level architecture and contracts live in `parametron-docs`.
+Repository-local development procedure, layout, testing rules, and subsystem
+invariants live under `docs/development/`; local architecture and implementation
+decisions are recorded as ADRs in `docs/decisions/`.
+
+Start from [docs/development/docs-map.md](docs/development/docs-map.md) to locate
+the canonical document for a subsystem before writing new prose. When source,
+tests, and documentation disagree, investigate the discrepancy instead of
+choosing whichever version is convenient. Do not create completion reports,
+planning scratch files, or temporary logs in the repository.
+
+## Agent behavior
+
+Keep changes narrow. Do not modify unrelated files or silently expand scope.
+Treat source and tests as authoritative evidence for implemented behavior, and
+permanent documentation as the public contract surface. If they disagree,
+investigate and report the inconsistency instead of guessing.
+
+Do not infer that unused code is obsolete solely from caller count. Preserve
+backward compatibility and versioned contracts when they are current public
+contracts unless the task explicitly requires a breaking change. Do not invent
+future architecture, product behavior, or roadmap commitments to fill gaps in
+the current implementation.
+
+Before finishing: review the complete diff, confirm changed paths match the
+requested scope, and run relevant focused validation and broader validation when
+warranted.

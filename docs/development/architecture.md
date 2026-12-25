@@ -1,0 +1,162 @@
+# PDM Repository Architecture and Invariants
+
+This page collects repository-local implementation invariants that apply across
+`parametron-pdm` subsystems. Product-level architecture and ownership live in
+`parametron-docs` ([PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md),
+[System Overview](https://github.com/parametron-io/parametron-docs/blob/main/docs/architecture/system-overview.md),
+[Repository Boundaries](https://github.com/parametron-io/parametron-docs/blob/main/docs/architecture/repo-boundaries.md));
+detailed decisions are recorded in [docs/decisions](../decisions/) and
+[ADR 0001](../decisions/0001-sqlite-storage.md)–[ADR 0016](../decisions/0016-record-package-ingestion-boundary.md).
+
+## Storage and consistency invariants
+
+- **SQLite first:** SQLite (pure-Go `modernc.org/sqlite`) with embedded SQL
+  migrations is the Phase 1 persistence layer. Keep SQL behind repository
+  packages so a PostgreSQL deployment can be added later without rewriting
+  domain logic. Do not add a second database driver casually. See
+  [ADR 0001](../decisions/0001-sqlite-storage.md).
+- **Bare Git on local disk:** bare `.git` repositories live on local disk under
+  the PDM data directory. Never place bare Git repositories in object storage.
+  See [ADR 0002](../decisions/0002-bare-git-and-object-storage.md).
+- **Object storage is immutable:** large CAD binaries and artifacts are
+  content-addressed by SHA-256 and never mutated in place. Implement storage
+  behind an `ObjectStorage` interface with a local adapter first; add
+  S3/MinIO without changing API contracts. See
+  [ADR 0002](../decisions/0002-bare-git-and-object-storage.md).
+- **Locks live in the database:** lock records are global across the repository
+  (no `branch` column) and stored in `file_locks`, never in Git.
+- **Check-in is write-ahead:** follow Prepare (DB) -> Git commit -> Finalize
+  (DB) -> Recovery; `checkin_intents` is the source of truth for recovery and
+  idempotency. Never silently overwrite a stale base; return `409 Conflict`. See
+  [ADR 0003](../decisions/0003-checkin-commit-serialization.md).
+- **Append-only audit:** `audit_events` rejects UPDATE and DELETE at the
+  database layer. Never bypass the triggers or add mutation paths.
+- **Serialized branch updates:** protect `(repo_id, branch)` commit updates
+  with an in-process mutex plus `git update-ref <ref> <new> <expected>` CAS;
+  retry derivation only when lock sets are disjoint. See
+  [ADR 0003](../decisions/0003-checkin-commit-serialization.md) and
+  [ADR 0010](../decisions/0010-branch-model-and-branch-aware-flows.md).
+- **Studio is not a dependency resolver:** `checkout --append` requests are
+  resolved by PDM from the stored repository dependency graph; Studio only
+  reports paths or asks PDM for additional locks. See
+  [ADR 0011](../decisions/0011-dependency-locks-and-lock-policy.md).
+
+## Policy, authorization, and collaboration boundaries
+
+- **Config repository ownership:** `.parametron` is a reserved per-project
+  repository bootstrapped on project creation. Policy schemas, diagnostics,
+  canonical compilation, and degraded fallback are PDM-owned
+  (`internal/pdm/policy`); consumers read `compiled_policies`, never re-parse
+  YAML. Client repository creation cannot claim the `.parametron` slug. See
+  [ADR 0008](../decisions/0008-config-repository-and-policy-compiler.md).
+- **RBAC boundary:** Authorization is evaluated in the service layer from
+  `compiled_policies`: effective permission = RBAC ceiling (owner/team roles) ∩
+  workflow-state narrowing (hidden teams/read-only states from compiled
+  repository lifecycle rules). Instance admins retain full access; non-admin
+  authorization must never bypass the compiled policy. Compile protections must
+  reject orphaned bindings and self-lockout with stable diagnostics while
+  keeping the last working policy active. See
+  [ADR 0009](../decisions/0009-declarative-rbac-and-effective-permissions.md).
+- **Non-blocking compile failure:** Once a config commit is finalized, policy
+  compilation failure must not lose the commit or the last working compiled
+  policy: set `degradedPolicy`, keep the previous snapshot, and record
+  `policy_compile_failed` with structured diagnostics.
+- **Branch boundary:** Branch refs live only in bare Git and are validated with
+  deterministic git-safe names. The default branch is protected from deletion;
+  non-default deletion uses ref CAS and refuses branches with prepared check-in
+  intents. Locks stay repository-global across branches. Check-in request
+  hashes, intents, recovery, and audit metadata include the branch. Config
+  policy recompiles synchronously after bootstrap config commits and on
+  `.parametron` PR release; direct default-branch check-ins after bootstrap are
+  rejected (`config_repo_pr_required`). See
+  [ADR 0010](../decisions/0010-branch-model-and-branch-aware-flows.md).
+- **Lock policy boundary:** Dependency expansion always comes from the cached
+  `repo_dependency_graph` with a visited set and compiled `exclude_paths`;
+  clients never compute dependencies themselves. Lock leases, heartbeat,
+  transfer, and force-unlock authority come from compiled `policies/lock.yaml`
+  permission atoms; expiry, transfer, and force-unlock append audit events
+  (`repo.lock_expired`, `repo.lock_transferred`, `repo.lock_force_unlocked`).
+  See [ADR 0011](../decisions/0011-dependency-locks-and-lock-policy.md).
+- **WorkItem boundary:** Issues are validated against compiled
+  `metadata/issues-pr.yaml` (issue type, allowed typed fields, defaults,
+  required checks, labels), with WorkItem read/write permission atoms plus
+  project-scope user/team reference checks. Relations (`sub_issue`, `blocks`)
+  must be acyclic and same-repo; numbering is deterministic per repo; every
+  mutation emits durable `issue.*` audit/domain events in the same transaction
+  for downstream workflow/notification integration. See
+  [ADR 0012](../decisions/0012-workitem-core-issues.md).
+- **Pull Request boundary:** PRs are WorkItems with live source-branch head
+  tracking; reviews require `repo:approve` and emit `pr.review_submitted`/
+  `pr.approved`; releases use hybrid three-way text merge + binary content copy,
+  return `409 merge_conflict` with explicit `source|target` resolution, update
+  the target via CAS, delete the source branch, mark the PR `released`, and
+  emit `pr.merged`. `.parametron` direct default-branch check-in is rejected
+  (`config_repo_pr_required`); config PRs must target the default branch and
+  require `policy:admin` review/approval on release, then recompile with
+  degraded fallback/audit on invalid policy or protection diagnostics. See
+  [ADR 0013](../decisions/0013-pull-request-lifecycle-and-hybrid-merge.md).
+- **Workflow boundary:** Compiled repo-lifecycle and issues-pr rules evaluate in
+  declared order against evolving working metadata/fields; guard failures return
+  `409 workflow_guard_failed` with workflow/event/rule/guard context, invalid
+  metadata returns `400 invalid_repo_metadata`, and unmatched status transitions
+  return `409 workflow_transition_not_allowed`. Actions set repo
+  metadata/read-only/visibility narrowing, set Issue/PR typed fields, and assign
+  reviewers; workflow updates emit `workflow.rule_applied`/
+  `workflow.guard_failed` plus standard domain events (`*.field_changed` with
+  `source:"workflow"`, `*.reviewer_assigned`). Workflow evaluation must never
+  widen RBAC or visibility ceilings; PR events re-check config repo policy admin
+  permissions. See [ADR 0014](../decisions/0014-workflow-engine.md).
+- **Notification boundary:** Notification rules come from compiled
+  `notifications/rules.yaml`; recipients resolve to users/teams via
+  `project_team_members`. Event producers enqueue best-effort diff-only outbox
+  events (never full issue bodies) with fixed-window debounce/coalescing by
+  rule/event/actor/target, bounded retries, and `notification.dispatched`/
+  `notification.failed` audit. Dispatch and list re-check visibility and RBAC so
+  hidden `in-revision` repositories, outsiders, and unauthorized roles never
+  receive or list notifications. In-app APIs are `GET /api/v1/notifications`
+  (newest-first, filters/pagination), `POST /api/v1/notifications/read`, and
+  `GET /api/v1/notifications/stream` (Server-Sent Events). See
+  [ADR 0015](../decisions/0015-notification-engine.md).
+- **Runner protocol boundary:** Runners authenticate with the configured runner
+  token and never receive bootstrap credentials or direct bare-Git access.
+  Job-scoped tokens are short-lived and hashed at rest; Engine receives no PDM
+  credentials or job state. See
+  [ADR 0007](../decisions/0007-runner-protocol-and-job-lifecycle.md).
+- **Engine record-package ingestion boundary:** PDM accepts Engine normalized
+  record packages only as job-scoped Engine CLI outputs collected by Runner
+  through job completion; raw evidence stays separate from normalized records,
+  and PDM stores/indexes accepted normalized families without re-normalizing,
+  re-verifying, or inspecting CAD. The canonical boundary lives in
+  [PDM Engine Record-Package Ingestion Boundary](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/record-package-ingestion.md)
+  and is recorded locally in
+  [ADR 0016](../decisions/0016-record-package-ingestion-boundary.md).
+
+## Determinism and ordering
+
+Canonical ordering and serialization are product properties. Keep audit event
+ordering, lock-group ordering, JSON payload serialization, presigned URL
+parameter ordering, job/runner assignment, workflow rule/action evaluation, and
+notification outbox/recipient/list ordering deterministic where defined. Avoid
+dependence on map iteration order or filesystem discovery order.
+
+When changing identities, manifests, records, packages, cache keys, or
+normalization behavior: inspect canonical ordering rules, preserve deterministic
+serialization, consider repeated equivalent runs, verify stable identity
+surfaces, and avoid incidental runtime ordering. Raw runtime evidence may
+intentionally preserve operational timestamps, paths, or other run-specific
+material; do not confuse raw-evidence byte equality with PDM-owned normalized
+determinism.
+
+## Language and documentation conventions
+
+All code, comments, documentation, commit messages, issue bodies, and pull
+request text in this repository are written in English. Use lowercase
+hyphenated names for multi-word documentation files and established Parametron
+terminology; do not invent parallel formats or synonyms casually.
+
+## Related documentation
+
+- [Documentation Map](docs-map.md)
+- [Local Development](local-development.md)
+- [Testing Strategy](testing-strategy.md)
+- [Hello CAD End-to-End Proof](hello-cad-e2e.md)
