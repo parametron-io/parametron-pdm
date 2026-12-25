@@ -33,6 +33,7 @@ are maintained in `parametron-docs`:
 | `.parametron` project config repository and policy compiler | [ADR 0008](../decisions/0008-config-repository-and-policy-compiler.md) |
 | Declarative RBAC, team membership, and effective permissions | [ADR 0009](../decisions/0009-declarative-rbac-and-effective-permissions.md) |
 | Repository branch model and branch-aware workspace flows | [ADR 0010](../decisions/0010-branch-model-and-branch-aware-flows.md) |
+| Dependency lock scope, reference graph cache, and lock policy | [ADR 0011](../decisions/0011-dependency-locks-and-lock-policy.md) |
 
 ## OpenAPI
 

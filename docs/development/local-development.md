@@ -177,6 +177,40 @@ the oldest eligible queued job (scope, engine version, adapter capability, and
 license-slot checks) and returns a short-lived job-scoped token used for
 artifact upload targets and completion.
 
+### Dependency Graph, Dependency Locks, and Lock Policy
+
+Cache a repository reference graph for a commit and use it for server-side
+dependency locking:
+
+```bash
+# Ingest graph edges (source: local_checkin or runner_engine)
+curl -sS -X PUT -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"commit_sha":"<40-hex>","source":"local_checkin","edges":[{"path":"assemblies/top.FCStd","depends_on":["parts/a.FCStd","library/bolt.FCStd"]}]}' \
+  http://127.0.0.1:8080/api/v1/repos/$REPO/dependency-graph
+
+# Dependency-scope checkout (adds transitive child locks; exclude_paths stay read-only)
+curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"scope":"dependencies","paths":["assemblies/top.FCStd"]}' \
+  http://127.0.0.1:8080/api/v1/repos/$REPO/checkout
+
+# Server-resolved append into the existing lock group
+curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"lock_group_id":"<group>","paths":["parts/new.FCStd"]}' \
+  http://127.0.0.1:8080/api/v1/repos/$REPO/checkout/append
+```
+
+Compiled `.parametron/policies/lock.yaml` supplies `lease_hours` (`null` or
+positive hours), heartbeat interval, `exclude_paths` (globs with `**`), and
+`force_unlock`/`transfer` permission atoms. Use `partial: true` to lock the
+available subset and inspect `conflicts` (sorted by path) while unavailable
+paths stay read-only. `POST /api/v1/repos/{repo}/locks/heartbeat` extends the
+actor's active leases; `POST /api/v1/repos/{repo}/locks/{id}/transfer` moves one
+lock to a validated user with the transfer permission; `DELETE
+/api/v1/repos/{repo}/locks/{group}` releases own locks or force-unlocks another
+owner's group when the actor holds the policy force-unlock permission (audited
+as `repo.lock_released` vs `repo.lock_force_unlocked`). Expired locks reclaimed
+during acquisition or recovery emit `repo.lock_expired`.
+
 ### Branches and Branch-Aware Flows
 
 Repositories expose branch refs through

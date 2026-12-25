@@ -157,12 +157,15 @@ func TestCheckoutValidatesScopePathsAndLockConflicts(t *testing.T) {
 	fx := newFixture(t)
 	ctx := context.Background()
 	repo := setupTaskRepo(t, fx)
-	other, err := fx.store.EnsureBootstrapUser(ctx, "other", "other@parametron.local")
+	other, err := fx.store.CreateUser(ctx, "other", "other@parametron.local", false)
 	if err != nil {
 		t.Fatalf("second user: %v", err)
 	}
+	if _, err := fx.service.ReplaceTeamMembers(ctx, fx.user, "project-a", "mechanical", service.ReplaceTeamMembersInput{UserIDs: []int64{other.ID}}, apiMeta()); err != nil {
+		t.Fatalf("assign other to mechanical: %v", err)
+	}
 
-	if _, err := fx.service.Checkout(ctx, fx.user, repo.ID, service.CheckoutInput{Scope: "dependencies", Paths: []string{"a.txt"}}, apiMeta()); model.Code(err) != "unsupported_lock_scope" {
+	if _, err := fx.service.Checkout(ctx, fx.user, repo.ID, service.CheckoutInput{Scope: "repo", Paths: []string{"a.txt"}}, apiMeta()); model.Code(err) != "unsupported_lock_scope" {
 		t.Fatalf("scope code = %q, want unsupported_lock_scope", model.Code(err))
 	}
 	for _, paths := range [][]string{{}, {"../escape.txt"}, {"a.txt", "a.txt"}} {

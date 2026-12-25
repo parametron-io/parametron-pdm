@@ -76,9 +76,14 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("POST /api/v1/repos/{repo}/branches", h.authenticate(http.HandlerFunc(h.createBranch)))
 	mux.Handle("GET /api/v1/repos/{repo}/branches/{name...}", h.authenticate(http.HandlerFunc(h.getBranch)))
 	mux.Handle("DELETE /api/v1/repos/{repo}/branches/{name...}", h.authenticate(http.HandlerFunc(h.deleteBranch)))
+	mux.Handle("PUT /api/v1/repos/{repo}/dependency-graph", h.authenticate(http.HandlerFunc(h.putDependencyGraph)))
+	mux.Handle("GET /api/v1/repos/{repo}/dependency-graph", h.authenticate(http.HandlerFunc(h.getDependencyGraph)))
 	mux.Handle("POST /api/v1/repos/{repo}/checkout", h.authenticate(http.HandlerFunc(h.checkout)))
+	mux.Handle("POST /api/v1/repos/{repo}/checkout/append", h.authenticate(http.HandlerFunc(h.checkoutAppend)))
 	mux.Handle("POST /api/v1/repos/{repo}/checkin", h.authenticate(http.HandlerFunc(h.checkin)))
 	mux.Handle("POST /api/v1/repos/{repo}/objects", h.authenticate(http.HandlerFunc(h.createUploadTarget)))
+	mux.Handle("POST /api/v1/repos/{repo}/locks/heartbeat", h.authenticate(http.HandlerFunc(h.heartbeatLocks)))
+	mux.Handle("POST /api/v1/repos/{repo}/locks/{id}/transfer", h.authenticate(http.HandlerFunc(h.transferLock)))
 	mux.Handle("DELETE /api/v1/repos/{repo}/locks/{group}", h.authenticate(http.HandlerFunc(h.releaseLockGroup)))
 	mux.Handle("POST /api/v1/repos/{repo}/jobs", h.authenticate(http.HandlerFunc(h.createJob)))
 	mux.Handle("GET /api/v1/jobs/{id}", h.authenticate(http.HandlerFunc(h.getJob)))
@@ -371,6 +376,101 @@ func (h *Handler) getRepository(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, repository)
+}
+
+func (h *Handler) putDependencyGraph(w http.ResponseWriter, r *http.Request) {
+	repoID, ok := repositoryIDFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	var req service.DependencyGraphInput
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	graph, err := h.service.IngestDependencyGraph(r.Context(), requestActor(r), repoID, req, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, graph)
+}
+
+func (h *Handler) getDependencyGraph(w http.ResponseWriter, r *http.Request) {
+	repoID, ok := repositoryIDFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	graph, err := h.service.GetLatestDependencyGraph(r.Context(), requestActor(r), repoID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, graph)
+}
+
+func (h *Handler) checkoutAppend(w http.ResponseWriter, r *http.Request) {
+	repoID, ok := repositoryIDFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	var req service.CheckoutAppendInput
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	result, err := h.service.CheckoutAppend(r.Context(), requestActor(r), repoID, req, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (h *Handler) heartbeatLocks(w http.ResponseWriter, r *http.Request) {
+	repoID, ok := repositoryIDFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	var req service.LockHeartbeatInput
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	result, err := h.service.HeartbeatLocks(r.Context(), requestActor(r), repoID, req, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (h *Handler) transferLock(w http.ResponseWriter, r *http.Request) {
+	repoID, ok := repositoryIDFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	lockID, ok := jobIDFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	var req service.LockTransferInput
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	result, err := h.service.TransferLock(r.Context(), requestActor(r), repoID, lockID, req, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (h *Handler) checkout(w http.ResponseWriter, r *http.Request) {
@@ -705,13 +805,15 @@ func statusForCode(code string) int {
 		"unsupported_lock_scope", "invalid_path", "invalid_sha256", "invalid_change",
 		"invalid_idempotency_key", "invalid_base_commit", "digest_mismatch",
 		"invalid_runner_name", "invalid_scope", "invalid_commit", "invalid_job_status", "invalid_artifact",
-		"unsupported_workflow", "invalid_branch_name", "invalid_branch_start":
+		"unsupported_workflow", "invalid_branch_name", "invalid_branch_start",
+		"invalid_dependency_graph", "invalid_transfer_target":
 		return http.StatusBadRequest
 	case "forbidden", "invalid_presigned_url":
 		return http.StatusForbidden
 	case "invalid_job_token":
 		return http.StatusUnauthorized
-	case "not_found", "object_not_found", "config_repo_not_found", "team_not_found", "user_not_found", "branch_not_found":
+	case "not_found", "object_not_found", "config_repo_not_found", "team_not_found", "user_not_found", "branch_not_found",
+		"dependency_graph_not_found":
 		return http.StatusNotFound
 	case "project_exists", "repository_exists", "stale_base", "lock_conflict", "lock_not_held",
 		"idempotency_conflict", "request_hash_mismatch", "path_exists", "path_not_found",
