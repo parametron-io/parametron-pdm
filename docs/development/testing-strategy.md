@@ -101,6 +101,20 @@ real CAD runtime, an external database, or network access.
   branch routes, branch checkout/check-in, branch job trigger, error codes
   (`branch_exists`, `branch_not_found`, `invalid_branch_name`,
   `invalid_branch_start`, `default_branch_protected`).
+- `internal/pdm/service` dependency/lock coverage: graph ingestion
+  canonicalization/validation/cycles/permissions/latest lookup; dependency
+  checkout transitive expansion with visited-set cycle protection and
+  exclude_paths; atomic vs partial conflicts and read-only files; append
+  server-side resolution (success, partial conflict, foreign/unknown group);
+  compiled lease_hours null/positive and exclude policy updates; heartbeat
+  extension and permissions; check-in lease extension; expired lock
+  reclaim/recovery audit; transfer permission/target validation/audit; force
+  unlock permissions/audit and policy authority change; invalid lock policy
+  validation integration.
+- `internal/pdm/httpapi` dependency/lock coverage: dependency-graph PUT/GET and
+  validation errors, dependency checkout, partial conflicts, checkout append,
+  heartbeat, transfer, and force-unlock endpoints with audit verification and
+  owner/foreign responses.
 
 ## Future Layers
 

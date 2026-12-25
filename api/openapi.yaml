@@ -426,17 +426,84 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/dependency-graph:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+    get:
+      operationId: getDependencyGraph
+      summary: Get the latest cached repository dependency graph
+      description: Requires repository read permission; missing graph returns dependency_graph_not_found.
+      responses:
+        "200":
+          description: Latest dependency graph
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DependencyGraph"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Repository read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Graph not found (dependency_graph_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      operationId: putDependencyGraph
+      summary: Validate and cache a dependency graph for one repository commit
+      description: |
+        Requires repo:write. Edges are canonicalized (sorted parents and sorted
+        children), duplicate/self/invalid edges are rejected with
+        invalid_dependency_graph, and cycles are allowed (traversal uses a
+        visited set). Records repo.dependency_graph_updated audit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DependencyGraphInput"
+      responses:
+        "200":
+          description: Stored dependency graph
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DependencyGraph"
+        "400":
+          description: Invalid commit or graph (invalid_commit, invalid_dependency_graph)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Repository write permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/v1/repos/{repo}/checkout:
     parameters:
       - $ref: "#/components/parameters/repoId"
     post:
       operationId: checkout
-      summary: Acquire file-scope repository-global locks and return the repository tree
+      summary: Acquire repository-global locks (file or dependencies) and return the repository tree
       description: |
-        Atomically acquires file-scope global locks for all requested paths or
-        none (all-or-nothing), then returns the repository tree at the current
-        branch head with per-path SHA-256, base commit, lock/writable state,
-        lock identifiers, and presigned download URLs.
+        Acquires repository-global locks for requested paths (file scope) or
+        includes transitive children from the cached dependency graph
+        (dependencies scope, honoring compiled lock policy exclude_paths). By
+        default acquisition is all-or-nothing; partial=true locks the available
+        subset and returns deterministic conflicts while unavailable paths stay
+        read-only. Lock leases follow the compiled lock policy lease_hours.
       requestBody:
         required: true
         content:
@@ -451,7 +518,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/CheckoutResult"
         "400":
-          description: Invalid request (`invalid_request`, `invalid_path`, `unsupported_lock_scope`)
+          description: Invalid request (invalid_request, invalid_path, invalid_branch_name, unsupported_lock_scope)
           content:
             application/json:
               schema:
@@ -459,9 +526,145 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
+          description: Repository or branch not found (branch_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Path locked (lock_conflict with lock holder details)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/checkout/append:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+    post:
+      operationId: checkoutAppend
+      summary: Extend an existing lock group using server-side graph resolution
+      description: |
+        Requires repo:checkout (.parametron additionally policy:admin). The
+        actor must own the existing lock group. Roots are the union of existing
+        locked paths and requested paths; the stored graph is expanded
+        transitively with exclude_paths honored. Supports partial conflicts.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CheckoutAppendRequest"
+      responses:
+        "200":
+          description: Updated checkout result for the same lock group
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckoutResult"
+        "400":
+          description: Invalid request (invalid_request, invalid_path, invalid_branch_name)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Lock group owned by another actor or permission denied (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Path locked (`lock_conflict` with lock holder details)
+          description: Lock conflict (lock_conflict)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/locks/heartbeat:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+    post:
+      operationId: heartbeatLocks
+      summary: Extend active lock leases for the acting owner
+      description: |
+        Requires lock-holding permission (repo:checkout or repo:write;
+        .parametron additionally policy:admin). Extends all active locks owned
+        by the actor in the repository, optionally limited to lock_group_id,
+        using the compiled lock policy lease_hours (null means indefinite).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LockHeartbeatRequest"
+      responses:
+        "200":
+          description: Extended lock paths and new expiry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LockHeartbeatResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Permission denied or lock group owned by another actor (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/repos/{repo}/locks/{id}/transfer:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - name: id
+        in: path
+        required: true
+        description: Lock database id
+        schema:
+          type: integer
+          minimum: 1
+    post:
+      operationId: transferLock
+      summary: Transfer one lock to another user
+      description: |
+        Requires the compiled lock policy transfer permission (default
+        locks:transfer; .parametron also policy:admin). Target must exist and
+        be able to hold repository locks. Records repo.lock_transferred audit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LockTransferRequest"
+      responses:
+        "200":
+          description: Updated lock
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileLock"
+        "400":
+          description: Invalid target (invalid_request, invalid_transfer_target)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Transfer permission missing (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Lock not found or target user not found (not_found, user_not_found)
           content:
             application/json:
               schema:
@@ -1182,6 +1385,128 @@ components:
           type: boolean
         previous_head_commit_sha:
           type: string
+    DependencyEdge:
+      type: object
+      required: [path, depends_on]
+      additionalProperties: false
+      properties:
+        path:
+          type: string
+        depends_on:
+          type: array
+          items:
+            type: string
+    DependencyGraphInput:
+      type: object
+      required: [commit_sha, source, edges]
+      additionalProperties: false
+      properties:
+        commit_sha:
+          type: string
+          description: Full commit object id existing in the repository
+        source:
+          type: string
+          enum: [local_checkin, runner_engine]
+        edges:
+          type: array
+          items:
+            $ref: "#/components/schemas/DependencyEdge"
+    DependencyGraph:
+      type: object
+      required: [repo_id, commit_sha, source, edges, updated_at]
+      properties:
+        repo_id:
+          type: integer
+        commit_sha:
+          type: string
+        source:
+          type: string
+          enum: [local_checkin, runner_engine]
+        edges:
+          type: array
+          items:
+            $ref: "#/components/schemas/DependencyEdge"
+        updated_at:
+          type: string
+          format: date-time
+    LockConflict:
+      type: object
+      required: [path]
+      properties:
+        path:
+          type: string
+        owner_id:
+          type: integer
+        lock_group_id:
+          type: string
+        expires_at:
+          type: string
+    FileLock:
+      type: object
+      required: [id, repoId, ownerId, lockGroupId, scope, path, createdAt]
+      properties:
+        id:
+          type: integer
+        repoId:
+          type: integer
+        ownerId:
+          type: integer
+        lockGroupId:
+          type: string
+        scope:
+          type: string
+          enum: [file, dependencies, repo]
+        path:
+          type: string
+        expiresAt:
+          type: string
+        createdAt:
+          type: string
+    CheckoutAppendRequest:
+      type: object
+      required: [lock_group_id]
+      additionalProperties: false
+      properties:
+        lock_group_id:
+          type: string
+        branch:
+          type: string
+        paths:
+          type: array
+          items:
+            type: string
+        partial:
+          type: boolean
+          default: false
+    LockHeartbeatRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        lock_group_id:
+          type: string
+    LockHeartbeatResult:
+      type: object
+      required: [repo_id, extended_paths]
+      properties:
+        repo_id:
+          type: integer
+        lock_group_id:
+          type: string
+        extended_paths:
+          type: array
+          items:
+            type: string
+        expires_at:
+          type: string
+    LockTransferRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        user_id:
+          type: integer
+          minimum: 1
+        username:
+          type: string
     CheckoutRequest:
       type: object
       required: [paths]
@@ -1189,11 +1514,15 @@ components:
       properties:
         scope:
           type: string
-          enum: [file]
+          enum: [file, dependencies]
           default: file
         branch:
           type: string
           description: Branch to check out; defaults to repositories.default_branch. Locks remain repository-global across branches.
+        partial:
+          type: boolean
+          default: false
+          description: For dependencies scope (and file scope), lock the available subset and report conflicts instead of failing atomically.
         paths:
           type: array
           minItems: 1
@@ -1236,13 +1565,24 @@ components:
           type: string
         lock_scope:
           type: string
-          const: file
+          enum: [file, dependencies]
         lock_group_id:
           type: string
+          description: Empty when no lock was acquired (for example all dependency paths excluded or partial with zero available locks)
         files:
           type: array
           items:
             $ref: "#/components/schemas/CheckoutFile"
+        partial:
+          type: boolean
+        conflicts:
+          type: array
+          items:
+            $ref: "#/components/schemas/LockConflict"
+        excluded_paths:
+          type: array
+          items:
+            type: string
     CheckinChange:
       type: object
       required: [path, action]

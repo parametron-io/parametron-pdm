@@ -27,9 +27,10 @@ job-scoped tokens, the Engine CLI executor, job/artifact persistence, audit
 event queries, the end-to-end Hello CAD proof, project `.parametron`
 configuration repositories with deterministic policy validation/compilation,
 declarative RBAC with concrete team memberships and workflow-state narrowing,
-branch-aware checkout/check-in and jobs over a branch model, and append-only
-audit events. The canonical design and ownership documents live
-in `parametron-docs`:
+branch-aware checkout/check-in and jobs over a branch model, dependency-aware
+locks with cached reference graphs and compiled lock-policy leases/heartbeat/
+transfer/force-unlock, and append-only audit events. The canonical design and
+ownership documents live in `parametron-docs`:
 
 - [PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md)
 - [System Overview](https://github.com/parametron-io/parametron-docs/blob/main/docs/architecture/system-overview.md)

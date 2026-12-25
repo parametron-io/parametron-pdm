@@ -43,9 +43,10 @@ func (l *branchLocker) lock(key string) func() {
 
 // CheckoutInput is the API input for checkout.
 type CheckoutInput struct {
-	Scope  string   `json:"scope"`
-	Branch string   `json:"branch,omitempty"`
-	Paths  []string `json:"paths"`
+	Scope   string   `json:"scope"`
+	Branch  string   `json:"branch,omitempty"`
+	Paths   []string `json:"paths"`
+	Partial bool     `json:"partial,omitempty"`
 }
 
 // CheckoutFile describes one repository file in the checkout response.
@@ -63,13 +64,16 @@ type CheckoutFile struct {
 
 // CheckoutResult is the checkout response.
 type CheckoutResult struct {
-	RepoID        int64          `json:"repo_id"`
-	ProjectID     int64          `json:"project_id"`
-	Branch        string         `json:"branch"`
-	BaseCommitSHA string         `json:"base_commit_sha"`
-	LockScope     string         `json:"lock_scope"`
-	LockGroupID   string         `json:"lock_group_id"`
-	Files         []CheckoutFile `json:"files"`
+	RepoID        int64                `json:"repo_id"`
+	ProjectID     int64                `json:"project_id"`
+	Branch        string               `json:"branch"`
+	BaseCommitSHA string               `json:"base_commit_sha"`
+	LockScope     string               `json:"lock_scope"`
+	LockGroupID   string               `json:"lock_group_id"`
+	Files         []CheckoutFile       `json:"files"`
+	Partial       bool                 `json:"partial,omitempty"`
+	Conflicts     []model.LockConflict `json:"conflicts,omitempty"`
+	ExcludedPaths []string             `json:"excluded_paths,omitempty"`
 }
 
 // CheckinInput is the API input for check-in.
@@ -121,9 +125,9 @@ func (s *Service) resolveBranchSelection(ctx context.Context, repo model.Reposit
 	return branch, head, exists, nil
 }
 
-// Checkout validates the file-scope lock request, acquires repository-global
-// locks atomically, and returns the repository tree with per-path lock and
-// writable state plus presigned download URLs.
+// Checkout validates the lock request, acquires repository-global locks
+// (file or dependency scope, atomic or partial), and returns the repository
+// tree with per-path lock and writable state plus presigned download URLs.
 func (s *Service) Checkout(
 	ctx context.Context,
 	actor model.User,
@@ -143,22 +147,12 @@ func (s *Service) Checkout(
 	if scope == "" {
 		scope = "file"
 	}
-	if scope != "file" {
+	if scope != "file" && scope != "dependencies" {
 		return CheckoutResult{}, model.ErrUnsupportedLockScope
 	}
-
-	if len(input.Paths) == 0 {
-		return CheckoutResult{}, model.NewError("invalid_path", "paths must not be empty")
-	}
-	paths := append([]string(nil), input.Paths...)
-	sort.Strings(paths)
-	for i, path := range paths {
-		if err := model.ValidateRepoPath(path); err != nil {
-			return CheckoutResult{}, err
-		}
-		if i > 0 && paths[i-1] == path {
-			return CheckoutResult{}, model.NewError("invalid_path", "duplicate lock path")
-		}
+	paths, err := validateCheckoutPaths(input.Paths)
+	if err != nil {
+		return CheckoutResult{}, err
 	}
 
 	branch, headSHA, headExists, err := s.resolveBranchSelection(ctx, repo, input.Branch)
@@ -188,60 +182,50 @@ func (s *Service) Checkout(
 		}
 	}
 
+	policy, err := s.lockPolicyForProject(ctx, repo.ProjectID)
+	if err != nil {
+		return CheckoutResult{}, err
+	}
+	lockPaths := paths
+	excludedPaths := []string{}
+	if scope == "dependencies" {
+		graph, err := s.latestDependencyGraphOptional(ctx, repo.ID)
+		if err != nil {
+			return CheckoutResult{}, err
+		}
+		lockPaths, excludedPaths = resolveDependencyLockPaths(graph, paths, policy.ExcludePaths)
+	}
+
 	lockGroupID, err := newLockGroupID()
 	if err != nil {
 		return CheckoutResult{}, model.NewError("storage_failed", "generate lock group id failed")
 	}
-	if _, err := s.store.AcquireFileLocks(ctx, store.AcquireFileLocksParams{
-		RepoID:      repo.ID,
-		OwnerID:     actor.ID,
-		LockGroupID: lockGroupID,
-		Branch:      branch,
-		Paths:       paths,
-		Origin:      meta.Origin,
-		IPAddress:   meta.IPAddress,
-		Now:         now,
-	}); err != nil {
-		return CheckoutResult{}, err
-	}
-
-	activeLocks, err := s.store.ActiveLocksForRepoOwner(ctx, repo.ID, actor.ID, now)
-	if err != nil {
-		return CheckoutResult{}, model.NewError("storage_failed", "load active locks failed")
-	}
-	locksByPath := make(map[string]model.FileLock, len(activeLocks))
-	for _, lock := range activeLocks {
-		locksByPath[lock.Path] = lock
-	}
-
-	files := make([]CheckoutFile, 0, len(treeFiles))
-	for _, file := range treeFiles {
-		entry := CheckoutFile{
-			Path:          file.Path,
-			SHA256:        file.SHA256,
-			SizeBytes:     file.SizeBytes,
-			BaseCommitSHA: baseCommitSHA,
-			DownloadURL:   s.presignedGetURL(file.SHA256, now),
+	conflicts := []model.LockConflict{}
+	if len(lockPaths) > 0 {
+		expiry := leaseExpiry(policy, now)
+		acquired, conflictRows, err := s.store.AcquireFileLocksWithOptions(ctx, store.AcquireFileLocksParams{
+			RepoID:      repo.ID,
+			OwnerID:     actor.ID,
+			LockGroupID: lockGroupID,
+			Branch:      branch,
+			Scope:       scope,
+			Paths:       lockPaths,
+			ExpiresAt:   expiry,
+			Origin:      meta.Origin,
+			IPAddress:   meta.IPAddress,
+			Now:         now,
+		}, store.AcquireLocksOptions{Partial: input.Partial})
+		if err != nil {
+			return CheckoutResult{}, err
 		}
-		if lock, ok := locksByPath[file.Path]; ok {
-			lockID := lock.ID
-			entry.Locked = true
-			entry.Writable = true
-			entry.LockID = &lockID
-			entry.LockGroupID = lock.LockGroupID
+		conflicts = conflictRows
+		if len(acquired) == 0 {
+			lockGroupID = ""
 		}
-		files = append(files, entry)
+	} else {
+		lockGroupID = ""
 	}
-
-	return CheckoutResult{
-		RepoID:        repo.ID,
-		ProjectID:     repo.ProjectID,
-		Branch:        branch,
-		BaseCommitSHA: baseCommitSHA,
-		LockScope:     scope,
-		LockGroupID:   lockGroupID,
-		Files:         files,
-	}, nil
+	return s.buildCheckoutResult(ctx, repo, actor, branch, baseCommitSHA, scope, lockGroupID, treeFiles, now, input.Partial, conflicts, excludedPaths)
 }
 
 // Checkin validates the request, serializes commits per (repo, branch),
@@ -495,11 +479,16 @@ func (s *Service) Checkin(
 			return CheckinResult{}, err
 		}
 	}
+	if err := s.extendLocksAfterCheckin(ctx, actor.ID, repo, now, meta); err != nil {
+		return CheckinResult{}, err
+	}
 
 	return checkinResult(repo, branch, input.BaseCommitSHA, commitSHA, requestHash, input.IdempotencyKey, changes), nil
 }
 
 // ReleaseLockGroup releases all locks acquired in one checkout lock group.
+// Owners release their own group; actors with the compiled force_unlock
+// permission may force-unlock any group with audit evidence.
 func (s *Service) ReleaseLockGroup(
 	ctx context.Context,
 	actor model.User,
@@ -518,22 +507,57 @@ func (s *Service) ReleaseLockGroup(
 	if err != nil {
 		return LockReleaseResult{}, err
 	}
-	if repo.IsConfigRepo && !decision.allowsIgnoringReadOnly(PermissionPolicyAdmin) {
-		return LockReleaseResult{}, model.ErrForbidden
-	}
-	if !decision.allowsIgnoringReadOnly(PermissionRepoCheckout) && !decision.allowsIgnoringReadOnly(PermissionRepoWrite) {
-		return LockReleaseResult{}, model.ErrForbidden
-	}
-	locks, err := s.store.ReleaseLockGroup(ctx, store.ReleaseLockGroupParams{
-		RepoID:      repo.ID,
-		OwnerID:     actor.ID,
-		LockGroupID: lockGroupID,
-		Origin:      meta.Origin,
-		IPAddress:   meta.IPAddress,
-		Now:         time.Now().UTC(),
-	})
+	policy, err := s.lockPolicyForProject(ctx, repo.ProjectID)
 	if err != nil {
 		return LockReleaseResult{}, err
+	}
+	if repo.IsConfigRepo && !decision.allows(PermissionPolicyAdmin) {
+		return LockReleaseResult{}, model.ErrForbidden
+	}
+	canOwn := decision.allowsIgnoringReadOnly(PermissionRepoCheckout) || decision.allowsIgnoringReadOnly(PermissionRepoWrite)
+	canForce := decision.allows(policy.ForceUnlock.Permission)
+	if !canOwn && !canForce {
+		return LockReleaseResult{}, model.ErrForbidden
+	}
+	locks, err := s.store.GetLockGroup(ctx, repo.ID, lockGroupID)
+	if err != nil {
+		if model.Code(err) == "not_found" {
+			return LockReleaseResult{}, model.ErrNotFound
+		}
+		return LockReleaseResult{}, model.NewError("storage_failed", "load lock group failed")
+	}
+	ownsAll := len(locks) > 0
+	for _, lock := range locks {
+		if lock.OwnerID != actor.ID {
+			ownsAll = false
+			break
+		}
+	}
+	now := time.Now().UTC()
+	if ownsAll && canOwn {
+		released, err := s.store.ReleaseLockGroup(ctx, store.ReleaseLockGroupParams{
+			RepoID: repo.ID, OwnerID: actor.ID, LockGroupID: lockGroupID,
+			Origin: meta.Origin, IPAddress: meta.IPAddress, Now: now,
+		})
+		if err != nil {
+			return LockReleaseResult{}, err
+		}
+		locks = released
+	} else {
+		if !canForce {
+			return LockReleaseResult{}, model.ErrForbidden
+		}
+		forced, err := s.store.ForceReleaseLockGroup(ctx, store.ForceReleaseLockGroupParams{
+			RepoID: repo.ID, LockGroupID: lockGroupID, ActorID: actor.ID,
+			Origin: meta.Origin, IPAddress: meta.IPAddress, Now: now,
+		})
+		if err != nil {
+			if model.Code(err) == "not_found" {
+				return LockReleaseResult{}, model.ErrNotFound
+			}
+			return LockReleaseResult{}, model.NewError("storage_failed", "force unlock failed")
+		}
+		locks = forced
 	}
 	paths := make([]string, 0, len(locks))
 	for _, lock := range locks {
@@ -748,6 +772,11 @@ func (s *Service) finalizeFromCommit(
 		if _, err := s.compileConfigRepoCommit(ctx, repo.ProjectID, repo.ID, commitSHA, actorID, RequestMeta{
 			Origin: origin, IPAddress: ipAddress,
 		}); err != nil {
+			return err
+		}
+	}
+	if actorID > 0 {
+		if err := s.extendLocksAfterCheckin(ctx, actorID, repo, now, RequestMeta{Origin: origin, IPAddress: ipAddress}); err != nil {
 			return err
 		}
 	}

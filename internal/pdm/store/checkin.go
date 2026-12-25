@@ -36,134 +36,12 @@ type AcquireFileLocksParams struct {
 	OwnerID     int64
 	LockGroupID string
 	Branch      string
+	Scope       string
 	Paths       []string
 	ExpiresAt   *time.Time
 	Origin      audit.Origin
 	IPAddress   string
 	Now         time.Time
-}
-
-// AcquireFileLocks atomically acquires repo-global file locks for all paths or
-// none. Expired locks on requested paths are reclaimed in the same transaction.
-func (s *Store) AcquireFileLocks(ctx context.Context, params AcquireFileLocksParams) ([]model.FileLock, error) {
-	if params.RepoID <= 0 || params.OwnerID <= 0 {
-		return nil, model.NewError("invalid_request", "repository id and owner id are required")
-	}
-	if strings.TrimSpace(params.LockGroupID) == "" {
-		return nil, model.NewError("invalid_request", "lock group id is required")
-	}
-	if len(params.Paths) == 0 {
-		return nil, model.NewError("invalid_request", "paths must not be empty")
-	}
-	paths := append([]string(nil), params.Paths...)
-	sort.Strings(paths)
-	for i, path := range paths {
-		if err := model.ValidateRepoPath(path); err != nil {
-			return nil, err
-		}
-		if i > 0 && paths[i-1] == path {
-			return nil, model.NewError("invalid_path", "duplicate lock path")
-		}
-	}
-
-	now := params.Now
-	if now.IsZero() {
-		now = timeNow()
-	}
-	var expiresText *string
-	if params.ExpiresAt != nil {
-		formatted := formatTimestamp(params.ExpiresAt.UTC())
-		expiresText = &formatted
-	}
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("begin lock transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	createdAt := formatTimestamp(now)
-	locks := make([]model.FileLock, 0, len(paths))
-	for _, path := range paths {
-		var existingID, existingOwner int64
-		var existingGroup string
-		var existingExpires sql.NullString
-		err := tx.QueryRowContext(ctx,
-			`SELECT id, owner_id, lock_group_id, expires_at FROM file_locks WHERE repo_id = ? AND path = ?`,
-			params.RepoID, path,
-		).Scan(&existingID, &existingOwner, &existingGroup, &existingExpires)
-		if err == nil {
-			if lockExpired(existingExpires, now) {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM file_locks WHERE id = ?`, existingID); err != nil {
-					return nil, fmt.Errorf("reclaim expired lock: %w", err)
-				}
-			} else {
-				details := map[string]any{
-					"path":        path,
-					"ownerId":     existingOwner,
-					"lockGroupId": existingGroup,
-				}
-				if existingExpires.Valid {
-					details["expiresAt"] = existingExpires.String
-				}
-				return nil, model.NewErrorWithDetails("lock_conflict", "path is already locked", details)
-			}
-		} else if !errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("check existing lock: %w", err)
-		}
-
-		var expiresArg any
-		if expiresText != nil {
-			expiresArg = *expiresText
-		}
-		result, err := tx.ExecContext(ctx,
-			`INSERT INTO file_locks (repo_id, owner_id, lock_group_id, scope, path, expires_at, created_at)
-			 VALUES (?, ?, ?, 'file', ?, ?, ?)`,
-			params.RepoID, params.OwnerID, params.LockGroupID, path, expiresArg, createdAt,
-		)
-		if err != nil {
-			if isUniqueConstraint(err) {
-				return nil, model.NewErrorWithDetails("lock_conflict", "path is already locked", map[string]any{"path": path})
-			}
-			return nil, fmt.Errorf("insert file lock: %w", err)
-		}
-		id, err := result.LastInsertId()
-		if err != nil {
-			return nil, fmt.Errorf("resolve lock id: %w", err)
-		}
-		locks = append(locks, model.FileLock{
-			ID:          id,
-			RepoID:      params.RepoID,
-			OwnerID:     params.OwnerID,
-			LockGroupID: params.LockGroupID,
-			Scope:       "file",
-			Path:        path,
-			ExpiresAt:   expiresText,
-			CreatedAt:   createdAt,
-		})
-	}
-
-	if err := audit.Record(ctx, tx, audit.Event{
-		Action:    "repo.lock_acquired",
-		ActorID:   audit.Ptr(params.OwnerID),
-		ScopeType: audit.ScopeRepo,
-		ScopeID:   audit.Ptr(params.RepoID),
-		Origin:    params.Origin,
-		IPAddress: params.IPAddress,
-		Metadata: map[string]any{
-			"lockGroupId": params.LockGroupID,
-			"scope":       "file",
-			"branch":      params.Branch,
-			"paths":       paths,
-		},
-		CreatedAt: now,
-	}); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit lock acquisition: %w", err)
-	}
-	return locks, nil
 }
 
 // ActiveLocksForRepoOwner returns active (non-expired) locks owned by ownerID,
@@ -293,55 +171,6 @@ func (s *Store) ReleaseLockGroup(ctx context.Context, params ReleaseLockGroupPar
 		return nil, fmt.Errorf("commit lock release: %w", err)
 	}
 	return locks, nil
-}
-
-// ReleaseExpiredLocks removes expired lock rows and returns the removed count.
-func (s *Store) ReleaseExpiredLocks(ctx context.Context, now time.Time) (int, error) {
-	if now.IsZero() {
-		now = timeNow()
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, fmt.Errorf("begin expired lock transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	rows, err := tx.QueryContext(ctx, `SELECT id, expires_at FROM file_locks WHERE expires_at IS NOT NULL`)
-	if err != nil {
-		return 0, fmt.Errorf("load expiring locks: %w", err)
-	}
-	expiredIDs := make([]int64, 0)
-	for rows.Next() {
-		var id int64
-		var expires string
-		if err := rows.Scan(&id, &expires); err != nil {
-			rows.Close()
-			return 0, fmt.Errorf("scan expiring lock: %w", err)
-		}
-		parsed, err := time.Parse(time.RFC3339Nano, expires)
-		if err != nil {
-			rows.Close()
-			return 0, fmt.Errorf("parse lock expiry: %w", err)
-		}
-		if !parsed.After(now) {
-			expiredIDs = append(expiredIDs, id)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return 0, fmt.Errorf("iterate expiring locks: %w", err)
-	}
-	rows.Close()
-
-	for _, id := range expiredIDs {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM file_locks WHERE id = ?`, id); err != nil {
-			return 0, fmt.Errorf("delete expired lock: %w", err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit expired locks: %w", err)
-	}
-	return len(expiredIDs), nil
 }
 
 func lockExpired(expires sql.NullString, now time.Time) bool {

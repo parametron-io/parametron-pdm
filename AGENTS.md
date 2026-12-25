@@ -72,6 +72,12 @@ Do not duplicate those documents here; link to them instead.
   intents. Locks stay repository-global across branches. Check-in request
   hashes, intents, recovery, and audit metadata include the branch; config
   policy only recompiles for default-branch commits until PR release gating.
+- **Lock policy boundary:** Dependency expansion always comes from the cached
+  `repo_dependency_graph` with a visited set and compiled `exclude_paths`;
+  clients never compute dependencies themselves. Lock leases, heartbeat,
+  transfer, and force-unlock authority come from compiled `policies/lock.yaml`
+  permission atoms; expiry, transfer, and force-unlock append audit events
+  (`repo.lock_expired`, `repo.lock_transferred`, `repo.lock_force_unlocked`).
 - **Non-blocking compile failure:** Once a config commit is finalized, policy
   compilation failure must not lose the commit or the last working compiled
   policy: set `degradedPolicy`, keep the previous snapshot, and record
