@@ -335,7 +335,8 @@ func TestCreateRepositoryInitializesBareGitAndDefaultsToPrivate(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		t.Fatalf("decode repo list: %v", err)
 	}
-	if len(list.Repositories) != 1 || list.Repositories[0] != repository {
+	if len(list.Repositories) != 2 || !list.Repositories[0].IsConfigRepo || list.Repositories[0].Slug != model.ConfigRepoSlug ||
+		list.Repositories[1] != repository {
 		t.Fatalf("unexpected repositories: %+v", list.Repositories)
 	}
 
@@ -361,6 +362,10 @@ func TestCreateRepositoryRejectsVisibilityCeilingViolation(t *testing.T) {
 		t.Fatalf("create project status = %d, want 201", rec.Code)
 	}
 
+	beforeEntries, err := os.ReadDir(env.gitRoot)
+	if err != nil {
+		t.Fatalf("read git root before rejected repository: %v", err)
+	}
 	rec = env.request(t, http.MethodPost, "/api/v1/projects/private-project/repos", env.token, map[string]any{
 		"slug":       "too-wide",
 		"visibility": "internal",
@@ -380,8 +385,9 @@ func TestCreateRepositoryRejectsVisibilityCeilingViolation(t *testing.T) {
 		t.Fatalf("get rejected repo code = %q, want not_found", code)
 	}
 
-	if entries, err := os.ReadDir(env.gitRoot); err == nil && len(entries) != 0 {
-		t.Fatalf("rejected repository left bare git entries: %v", entries)
+	afterEntries, _ := os.ReadDir(env.gitRoot)
+	if len(afterEntries) != len(beforeEntries) {
+		t.Fatalf("rejected repository left bare git entries: before=%v after=%v", beforeEntries, afterEntries)
 	}
 }
 

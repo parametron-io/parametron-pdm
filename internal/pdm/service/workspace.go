@@ -455,6 +455,11 @@ func (s *Service) Checkin(
 	}); err != nil {
 		return CheckinResult{}, model.NewError("storage_failed", "finalize check-in failed")
 	}
+	if repo.IsConfigRepo {
+		if _, err := s.compileConfigRepoCommit(ctx, repo.ProjectID, repo.ID, commitSHA, actor.ID, meta); err != nil {
+			return CheckinResult{}, err
+		}
+	}
 
 	return checkinResult(repo, input.BaseCommitSHA, commitSHA, requestHash, input.IdempotencyKey, changes), nil
 }
@@ -670,7 +675,7 @@ func (s *Service) finalizeFromCommit(
 	if origin == "" {
 		origin = audit.OriginAPI
 	}
-	return s.store.FinalizeCheckin(ctx, store.FinalizeCheckinParams{
+	if err := s.store.FinalizeCheckin(ctx, store.FinalizeCheckinParams{
 		IdempotencyKey: intent.IdempotencyKey,
 		RepoID:         repo.ID,
 		CommitSHA:      commitSHA,
@@ -681,5 +686,15 @@ func (s *Service) finalizeFromCommit(
 		Origin:         origin,
 		IPAddress:      ipAddress,
 		Now:            now,
-	})
+	}); err != nil {
+		return err
+	}
+	if repo.IsConfigRepo {
+		if _, err := s.compileConfigRepoCommit(ctx, repo.ProjectID, repo.ID, commitSHA, actorID, RequestMeta{
+			Origin: origin, IPAddress: ipAddress,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }

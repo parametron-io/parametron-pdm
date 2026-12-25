@@ -84,7 +84,7 @@ func (s *Service) CreateProject(
 	if err != nil {
 		return model.Project{}, err
 	}
-	return s.store.CreateProject(ctx, store.CreateProjectParams{
+	created, err := s.store.CreateProject(ctx, store.CreateProjectParams{
 		Slug:       input.Slug,
 		Name:       strings.TrimSpace(input.Name),
 		Visibility: visibility,
@@ -92,6 +92,10 @@ func (s *Service) CreateProject(
 		Origin:     meta.Origin,
 		IPAddress:  meta.IPAddress,
 	})
+	if err != nil {
+		return model.Project{}, err
+	}
+	return s.bootstrapProjectConfiguration(ctx, actor, created, meta)
 }
 
 // GetProject returns one project by slug.

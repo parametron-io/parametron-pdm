@@ -1,0 +1,30 @@
+apiVersion: parametron.pdm/v1
+kind: NotificationRules
+debounce_seconds: 45
+rules:
+  - name: issue-updates
+    events:
+      - issue.opened
+      - issue.closed
+      - issue.field_changed
+    recipients:
+      - team: mechanical
+      - team: managers
+    template: "{{.EventType}} on {{.RepositorySlug}}#{{.WorkItemNumber}}: {{.Summary}}"
+  - name: pr-updates
+    events:
+      - pr.opened
+      - pr.approved
+      - pr.merged
+    recipients:
+      - team: managers
+      - team: product-team
+  - name: repo-lock-events
+    events:
+      - repo.lock_acquired
+      - repo.lock_expired
+      - repo.lock_transferred
+      - repo.lock_force_unlocked
+    recipients:
+      - team: mechanical
+    debounce_seconds: 30

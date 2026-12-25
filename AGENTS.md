@@ -54,6 +54,15 @@ Do not duplicate those documents here; link to them instead.
 - **Studio is not a dependency resolver:** `checkout --append` requests are
   resolved by PDM from the stored repository dependency graph; Studio only
   reports paths or asks PDM for additional locks.
+- **Config repository ownership:** `.parametron` is a reserved per-project
+  repository bootstrapped on project creation. Policy schemas, diagnostics,
+  canonical compilation, and degraded fallback are PDM-owned
+  (`internal/pdm/policy`); consumers read `compiled_policies`, never re-parse
+  YAML. Client repository creation cannot claim the `.parametron` slug.
+- **Non-blocking compile failure:** Once a config commit is finalized, policy
+  compilation failure must not lose the commit or the last working compiled
+  policy: set `degradedPolicy`, keep the previous snapshot, and record
+  `policy_compile_failed` with structured diagnostics.
 - **Runner protocol boundary:** Runners authenticate with the configured runner
   token and never receive bootstrap credentials or direct bare-Git access.
   Job-scoped tokens are short-lived and hashed at rest; Engine receives no PDM

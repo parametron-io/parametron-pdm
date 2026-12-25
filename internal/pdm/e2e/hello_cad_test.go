@@ -771,17 +771,18 @@ func TestHelloCADEndToEnd(t *testing.T) {
 		}
 	}
 	for action, want := range map[string]int{
-		"project.created": 1, "repo.created": 1,
-		"repo.lock_acquired": 3, "repo.lock_released": 3, "repo.checkin": 3,
-		"job.queued": 2, "job.picked": 2, "job.completed": 2,
+		"project.created": 1, "repo.created": 2,
+		"repo.lock_acquired": 4, "repo.lock_released": 4, "repo.checkin": 4,
+		"policy_compiled": 1,
+		"job.queued":      2, "job.picked": 2, "job.completed": 2,
 	} {
 		if actionCounts[action] != want {
 			t.Fatalf("audit action %q count = %d, want %d (counts=%v)", action, actionCounts[action], want, actionCounts)
 		}
 	}
 	filtered := h.getAuditEvents(t, "repo.checkin")
-	if len(filtered) != 3 {
-		t.Fatalf("filtered repo.checkin events = %d, want 3", len(filtered))
+	if len(filtered) != 4 {
+		t.Fatalf("filtered repo.checkin events = %d, want 4", len(filtered))
 	}
 	for _, event := range filtered {
 		if event.Action != "repo.checkin" {

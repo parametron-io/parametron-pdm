@@ -1,0 +1,62 @@
+apiVersion: parametron.pdm/v1
+kind: WorkItemMetadataSchema
+fields:
+  - key: card_status
+    type: single-select
+    required: true
+    options:
+      - backlog
+      - in-progress
+      - in-review
+      - done
+    default: backlog
+  - key: priority
+    type: single-select
+    required: false
+    options:
+      - low
+      - medium
+      - high
+      - urgent
+    default: medium
+  - key: assignee
+    type: user
+  - key: due_date
+    type: date
+  - key: estimated_days
+    type: number
+  - key: needs_review
+    type: boolean
+    default: false
+issue_types:
+  - slug: design-change
+    name: Design Change (ECO)
+    description: Engineering change order
+    fields:
+      - card_status
+      - priority
+      - assignee
+      - due_date
+      - needs_review
+  - slug: defect
+    name: Defect / Tolerance Issue
+    description: Manufacturing or tolerance defect
+    fields:
+      - card_status
+      - priority
+      - assignee
+      - due_date
+      - estimated_days
+  - slug: new-part
+    name: New Part Request
+    description: New standard or custom part request
+    fields:
+      - card_status
+      - priority
+      - assignee
+      - due_date
+labels:
+  - bug
+  - enhancement
+  - design-change
+  - documentation

@@ -1,0 +1,26 @@
+apiVersion: parametron.pdm/v1
+kind: RepoMetadataSchema
+fields:
+  - key: status
+    type: single-select
+    required: true
+    options:
+      - planned
+      - in-progress
+      - in-review
+      - in-revision
+      - done
+    default: planned
+  - key: priority
+    type: single-select
+    required: false
+    options:
+      - low
+      - medium
+      - high
+      - urgent
+    default: medium
+  - key: target_date
+    type: date
+  - key: owner_team
+    type: team

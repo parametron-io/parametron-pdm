@@ -51,7 +51,12 @@ var (
 	ErrInvalidJobToken          = NewError("invalid_job_token", "invalid or expired job token")
 	ErrInvalidJobState          = NewError("invalid_job_state", "job state transition is not allowed")
 	ErrUnsupportedWorkflow      = NewError("unsupported_workflow", "only the engine workflow is supported")
+	ErrConfigRepoNotFound       = NewError("config_repo_not_found", "project config repository not found")
 )
+
+// ConfigRepoSlug is the reserved repository slug for a project's .parametron
+// configuration repository.
+const ConfigRepoSlug = ".parametron"
 
 // Visibility is the product visibility level shared by projects and repositories.
 type Visibility string
@@ -332,12 +337,22 @@ type User struct {
 
 // Project is the top-level PDM project container.
 type Project struct {
-	ID         int64      `json:"id"`
-	Slug       string     `json:"slug"`
-	Name       string     `json:"name"`
-	OwnerID    int64      `json:"ownerId"`
-	Visibility Visibility `json:"visibility"`
-	CreatedAt  string     `json:"createdAt"`
+	ID             int64      `json:"id"`
+	Slug           string     `json:"slug"`
+	Name           string     `json:"name"`
+	OwnerID        int64      `json:"ownerId"`
+	Visibility     Visibility `json:"visibility"`
+	ConfigRepoID   int64      `json:"configRepoId,omitempty"`
+	DegradedPolicy bool       `json:"degradedPolicy"`
+	CreatedAt      string     `json:"createdAt"`
+}
+
+// CompiledPolicy is the cached compiled policy snapshot for one project.
+type CompiledPolicy struct {
+	ProjectID       int64           `json:"projectId"`
+	ConfigCommitSHA string          `json:"configCommitSha"`
+	PolicyBlob      json.RawMessage `json:"policyBlob"`
+	UpdatedAt       string          `json:"updatedAt"`
 }
 
 // Repository is a versioned project repository backed by a bare Git repository.
