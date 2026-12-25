@@ -125,6 +125,21 @@ real CAD runtime, an external database, or network access.
 - `internal/pdm/httpapi` WorkItem coverage: create/list/get/patch/close/reopen
   endpoints, validation error details diagnostics, comments, relations and
   removal, linked paths, and RBAC 403/404/409 flows.
+- `internal/pdm/service` Pull Request coverage: PR creation/validation/head
+  tracking, review permissions/status/commit validation and
+  `pr.review_submitted`/`pr.approved` events, close/reopen/release state
+  transitions, clean three-way text merge, binary copy and `lfs_objects`
+  retention, conflict reporting (text/binary/delete-modify) with
+  source/target resolution and untouched refs on conflict, merge commit
+  ancestry/CAS, branch cleanup, and `pr.merged` audit metadata; config repo
+  direct check-in rejection, PR target gating, policy-admin review/release
+  permission and approval requirement, synchronous recompile on release, and
+  degraded fallback/`policy_compile_failed` audit for invalid config PRs.
+- `internal/pdm/httpapi` Pull Request coverage: dedicated PR create/list/get,
+  head tracking, reviews/listing, close/reopen via work-items, conflict 409
+  with resolution release, release RBAC/branch cleanup, config repo direct
+  check-in 409, PR targeting default branch, approval-required gating, review
+  permission, successful config release recompile, and PR event presence.
 
 ## Future Layers
 

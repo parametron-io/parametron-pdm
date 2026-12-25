@@ -88,6 +88,12 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("DELETE /api/v1/repos/{repo}/work-items/{number}/relations/{type}/{target}", h.authenticate(http.HandlerFunc(h.removeWorkItemRelation)))
 	mux.Handle("GET /api/v1/repos/{repo}/work-items/{number}/linked-paths", h.authenticate(http.HandlerFunc(h.getWorkItemLinkedPaths)))
 	mux.Handle("PUT /api/v1/repos/{repo}/work-items/{number}/linked-paths", h.authenticate(http.HandlerFunc(h.putWorkItemLinkedPaths)))
+	mux.Handle("GET /api/v1/repos/{repo}/pull-requests", h.authenticate(http.HandlerFunc(h.listPullRequests)))
+	mux.Handle("POST /api/v1/repos/{repo}/pull-requests", h.authenticate(http.HandlerFunc(h.createPullRequest)))
+	mux.Handle("GET /api/v1/repos/{repo}/pull-requests/{number}", h.authenticate(http.HandlerFunc(h.getPullRequest)))
+	mux.Handle("GET /api/v1/repos/{repo}/pull-requests/{number}/reviews", h.authenticate(http.HandlerFunc(h.listPullRequestReviews)))
+	mux.Handle("POST /api/v1/repos/{repo}/pull-requests/{number}/reviews", h.authenticate(http.HandlerFunc(h.addPullRequestReview)))
+	mux.Handle("POST /api/v1/repos/{repo}/pull-requests/{number}/release", h.authenticate(http.HandlerFunc(h.releasePullRequest)))
 	mux.Handle("PUT /api/v1/repos/{repo}/dependency-graph", h.authenticate(http.HandlerFunc(h.putDependencyGraph)))
 	mux.Handle("GET /api/v1/repos/{repo}/dependency-graph", h.authenticate(http.HandlerFunc(h.getDependencyGraph)))
 	mux.Handle("POST /api/v1/repos/{repo}/checkout", h.authenticate(http.HandlerFunc(h.checkout)))
@@ -819,7 +825,8 @@ func statusForCode(code string) int {
 		"invalid_runner_name", "invalid_scope", "invalid_commit", "invalid_job_status", "invalid_artifact",
 		"unsupported_workflow", "invalid_branch_name", "invalid_branch_start",
 		"invalid_dependency_graph", "invalid_transfer_target",
-		"invalid_issue_type", "invalid_work_item_fields", "invalid_relation", "invalid_comment":
+		"invalid_issue_type", "invalid_work_item_fields", "invalid_relation", "invalid_comment",
+		"invalid_pull_request", "invalid_review", "invalid_resolution":
 		return http.StatusBadRequest
 	case "forbidden", "invalid_presigned_url":
 		return http.StatusForbidden
@@ -832,7 +839,8 @@ func statusForCode(code string) int {
 		"idempotency_conflict", "request_hash_mismatch", "path_exists", "path_not_found",
 		"missing_object", "intent_prepared", "object_conflict", "invalid_job_state", "self_lockout",
 		"branch_exists", "default_branch_protected", "branch_in_use",
-		"relation_exists", "relation_cycle", "invalid_work_item_state", "conflict":
+		"relation_exists", "relation_cycle", "invalid_work_item_state", "conflict",
+		"merge_conflict", "approval_required", "config_repo_pr_required":
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError

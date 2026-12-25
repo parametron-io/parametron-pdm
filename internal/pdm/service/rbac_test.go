@@ -79,22 +79,41 @@ func setRepoStatus(t *testing.T, fx fixture, repoID int64, actorID int64, status
 func updateConfigFile(t *testing.T, fx fixture, actor model.User, repoID int64, path string, content []byte, key string) string {
 	t.Helper()
 	ctx := context.Background()
-	checkout, err := fx.service.Checkout(ctx, actor, repoID, service.CheckoutInput{Paths: []string{path}}, apiMeta())
+	branchName := "cfg-" + key
+	if _, err := fx.service.CreateBranch(ctx, actor, repoID, service.CreateBranchInput{Name: branchName, StartPoint: "main"}, apiMeta()); err != nil {
+		t.Fatalf("config branch %s: %v", branchName, err)
+	}
+	checkout, err := fx.service.Checkout(ctx, actor, repoID, service.CheckoutInput{Branch: branchName, Paths: []string{path}}, apiMeta())
 	if err != nil {
 		t.Fatalf("config checkout by %s: %v", actor.Username, err)
 	}
 	digest := uploadObject(t, fx, content)
-	result, err := fx.service.Checkin(ctx, actor, repoID, service.CheckinInput{
-		BaseCommitSHA: checkout.BaseCommitSHA, IdempotencyKey: key,
+	if _, err := fx.service.Checkin(ctx, actor, repoID, service.CheckinInput{
+		Branch: branchName, BaseCommitSHA: checkout.BaseCommitSHA, IdempotencyKey: key,
 		Changes: []model.CheckinChange{{Path: path, Action: string(model.ActionModify), SHA256: digest}},
-	}, apiMeta())
-	if err != nil {
-		t.Fatalf("config checkin: %v", err)
+	}, apiMeta()); err != nil {
+		t.Fatalf("config branch checkin: %v", err)
 	}
 	if _, err := fx.service.ReleaseLockGroup(ctx, actor, repoID, checkout.LockGroupID, apiMeta()); err != nil {
 		t.Fatalf("config lock release: %v", err)
 	}
-	return result.CommitSHA
+	pr, err := fx.service.CreatePullRequest(ctx, actor, repoID, service.CreatePullRequestInput{
+		Title: "Config update " + key, Body: "config change", SourceBranch: branchName, TargetBranch: "main",
+	}, apiMeta())
+	if err != nil {
+		t.Fatalf("config PR create: %v", err)
+	}
+	if _, err := fx.service.AddPullRequestReview(ctx, actor, repoID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+		t.Fatalf("config PR review: %v", err)
+	}
+	if _, err := fx.service.ReleasePullRequest(ctx, actor, repoID, pr.Number, service.ReleasePullRequestInput{}, apiMeta()); err != nil {
+		t.Fatalf("config PR release: %v", err)
+	}
+	head, err := fx.service.GetBranch(ctx, actor, repoID, "main")
+	if err != nil {
+		t.Fatalf("config main head: %v", err)
+	}
+	return head.HeadCommitSHA
 }
 
 func TestRBACPermissionMatrixAndProjectVisibility(t *testing.T) {

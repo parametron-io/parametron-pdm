@@ -35,6 +35,7 @@ are maintained in `parametron-docs`:
 | Repository branch model and branch-aware workspace flows | [ADR 0010](../decisions/0010-branch-model-and-branch-aware-flows.md) |
 | Dependency lock scope, reference graph cache, and lock policy | [ADR 0011](../decisions/0011-dependency-locks-and-lock-policy.md) |
 | WorkItem core for Issues with typed fields, relations, and comments | [ADR 0012](../decisions/0012-workitem-core-issues.md) |
+| Pull request lifecycle, reviews, hybrid release merge, and config gating | [ADR 0013](../decisions/0013-pull-request-lifecycle-and-hybrid-merge.md) |
 
 ## OpenAPI
 

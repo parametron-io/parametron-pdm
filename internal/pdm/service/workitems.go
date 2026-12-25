@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"parametron/internal/pdm/audit"
+	"parametron/internal/pdm/gitstore"
 	"parametron/internal/pdm/model"
 	policypkg "parametron/internal/pdm/policy"
 	"parametron/internal/pdm/store"
@@ -17,12 +18,15 @@ import (
 
 // CreateIssueInput is the API input for creating an issue WorkItem.
 type CreateIssueInput struct {
+	Kind          string                     `json:"kind,omitempty"`
 	IssueType     string                     `json:"issue_type,omitempty"`
 	IssueTypeSlug string                     `json:"issue_type_slug,omitempty"`
 	Title         string                     `json:"title"`
 	Body          string                     `json:"body"`
 	Labels        []string                   `json:"labels,omitempty"`
 	Fields        map[string]json.RawMessage `json:"fields,omitempty"`
+	SourceBranch  string                     `json:"source_branch,omitempty"`
+	TargetBranch  string                     `json:"target_branch,omitempty"`
 }
 
 // PatchWorkItemInput is the API input for patching an issue WorkItem.
@@ -122,10 +126,26 @@ func (s *Service) hydrateWorkItem(ctx context.Context, item model.WorkItem) (mod
 	if err != nil {
 		return model.WorkItem{}, wrapWorkItemStorage(err)
 	}
-	if relations == nil {
+	if len(relations) == 0 {
 		relations = []model.WorkItemRelation{}
 	}
 	item.Relations = relations
+	if item.Kind == "pr" {
+		reviews, err := s.store.ListWorkItemReviews(ctx, item.ID)
+		if err != nil {
+			return model.WorkItem{}, wrapWorkItemStorage(err)
+		}
+		if reviews == nil {
+			reviews = []model.WorkItemReview{}
+		}
+		item.Reviews = reviews
+		if item.State != "released" && strings.TrimSpace(item.SourceBranch) != "" {
+			repoDir := gitstore.BarePath(s.gitRoot, item.RepoID)
+			if head, exists, headErr := gitstore.Head(ctx, repoDir, item.SourceBranch); headErr == nil && exists {
+				item.HeadSHA = head
+			}
+		}
+	}
 	if item.Labels == nil {
 		item.Labels = []string{}
 	}
@@ -408,6 +428,19 @@ func workItemEvent(action string, repoID, actorID int64, meta RequestMeta, now t
 // CreateIssue creates a repository-scoped issue WorkItem with typed fields,
 // labels, deterministic numbering, and issue.opened audit/domain event.
 func (s *Service) CreateIssue(ctx context.Context, actor model.User, repoID int64, input CreateIssueInput, meta RequestMeta) (model.WorkItem, error) {
+	kind := strings.TrimSpace(input.Kind)
+	if kind == "pr" {
+		return s.CreatePullRequest(ctx, actor, repoID, CreatePullRequestInput{
+			Title: input.Title, Body: input.Body, SourceBranch: input.SourceBranch,
+			TargetBranch: input.TargetBranch, Labels: input.Labels,
+		}, meta)
+	}
+	if kind != "" && kind != "issue" {
+		return model.WorkItem{}, model.NewError("invalid_request", "kind must be issue or pr")
+	}
+	if strings.TrimSpace(input.SourceBranch) != "" || strings.TrimSpace(input.TargetBranch) != "" {
+		return model.WorkItem{}, model.NewError("invalid_request", "source_branch and target_branch are only valid for pull requests")
+	}
 	wctx, err := s.loadWorkItemContext(ctx, actor, repoID, PermissionWorkItemsWrite)
 	if err != nil {
 		return model.WorkItem{}, err
@@ -519,9 +552,17 @@ func (s *Service) PatchWorkItem(ctx context.Context, actor model.User, repoID in
 	if err != nil {
 		return model.WorkItem{}, err
 	}
-	issueType, ok := compiledIssueType(wctx.compiled, existing.IssueTypeSlug)
-	if !ok {
-		return model.WorkItem{}, model.NewErrorWithDetails("invalid_issue_type", "issue type is not defined in project metadata schema", map[string]any{"issueType": existing.IssueTypeSlug})
+	var issueType policypkg.IssueType
+	if existing.Kind == "pr" {
+		if len(input.Fields) > 0 {
+			return model.WorkItem{}, model.NewError("invalid_work_item_fields", "typed fields are not supported for pull requests")
+		}
+	} else {
+		var ok bool
+		issueType, ok = compiledIssueType(wctx.compiled, existing.IssueTypeSlug)
+		if !ok {
+			return model.WorkItem{}, model.NewErrorWithDetails("invalid_issue_type", "issue type is not defined in project metadata schema", map[string]any{"issueType": existing.IssueTypeSlug})
+		}
 	}
 
 	newTitle := existing.Title
@@ -557,7 +598,7 @@ func (s *Service) PatchWorkItem(ctx context.Context, actor model.User, repoID in
 	fields := existing.Fields
 	fieldsChanged := false
 	changedFieldKeys := []string{}
-	if input.Fields != nil {
+	if input.Fields != nil && existing.Kind != "pr" {
 		effective, diags, err := s.validateWorkItemFields(ctx, wctx, issueType, input.Fields, existing.Fields)
 		if err != nil {
 			return model.WorkItem{}, err
@@ -605,18 +646,22 @@ func (s *Service) PatchWorkItem(ctx context.Context, actor model.User, repoID in
 	if !titleChanged && !bodyChanged && !labelsChanged && !fieldsChanged && !stateChanged {
 		return existing, nil
 	}
+	eventPrefix := "issue"
+	if existing.Kind == "pr" {
+		eventPrefix = "pr"
+	}
 	events := make([]audit.Event, 0, 4)
 	if titleChanged {
-		events = append(events, workItemEvent("issue.title_changed", wctx.repo.ID, actor.ID, meta, now, map[string]any{
+		events = append(events, workItemEvent(eventPrefix+".title_changed", wctx.repo.ID, actor.ID, meta, now, map[string]any{
 			"workItemId": existing.ID, "number": existing.Number, "oldTitle": existing.Title, "newTitle": newTitle,
 		}))
 	}
 	if bodyChanged {
-		events = append(events, workItemEvent("issue.body_edited", wctx.repo.ID, actor.ID, meta, now, map[string]any{
+		events = append(events, workItemEvent(eventPrefix+".body_edited", wctx.repo.ID, actor.ID, meta, now, map[string]any{
 			"workItemId": existing.ID, "number": existing.Number, "oldLength": len(existing.Body), "newLength": len(newBody),
 		}))
 		if toggled, count, checkedBefore, checkedAfter := checklistTransition(existing.Body, newBody); toggled {
-			events = append(events, workItemEvent("issue.checklist_toggled", wctx.repo.ID, actor.ID, meta, now, map[string]any{
+			events = append(events, workItemEvent(eventPrefix+".checklist_toggled", wctx.repo.ID, actor.ID, meta, now, map[string]any{
 				"workItemId": existing.ID, "number": existing.Number, "toggledCount": count,
 				"checkedBefore": checkedBefore, "checkedAfter": checkedAfter,
 			}))
@@ -634,13 +679,13 @@ func (s *Service) PatchWorkItem(ctx context.Context, actor model.User, repoID in
 		if labelsChanged {
 			metadata["labels"] = labels
 		}
-		events = append(events, workItemEvent("issue.field_changed", wctx.repo.ID, actor.ID, meta, now, metadata))
+		events = append(events, workItemEvent(eventPrefix+".field_changed", wctx.repo.ID, actor.ID, meta, now, metadata))
 	}
 	if stateChanged {
-		action := "issue.closed"
+		action := eventPrefix + ".closed"
 		metadata := map[string]any{"workItemId": existing.ID, "number": existing.Number, "state": newState}
 		if newState == "open" {
-			action = "issue.reopened"
+			action = eventPrefix + ".reopened"
 		} else if newClosedAt != nil {
 			metadata["closedAt"] = *newClosedAt
 		}

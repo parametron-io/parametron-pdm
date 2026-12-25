@@ -72,6 +72,12 @@ var (
 	ErrRelationCycle            = NewError("relation_cycle", "work item relation would create a cycle")
 	ErrInvalidWorkItemState     = NewError("invalid_work_item_state", "work item state transition is not allowed")
 	ErrInvalidComment           = NewError("invalid_comment", "comment is invalid")
+	ErrInvalidPullRequest       = NewError("invalid_pull_request", "pull request operation is invalid")
+	ErrInvalidReview            = NewError("invalid_review", "review is invalid")
+	ErrMergeConflict            = NewError("merge_conflict", "merge conflict requires explicit resolution")
+	ErrInvalidResolution        = NewError("invalid_resolution", "resolution must be source or target")
+	ErrApprovalRequired         = NewError("approval_required", "config repository pull request requires an approved review")
+	ErrConfigRepoPRRequired     = NewError("config_repo_pr_required", "config repository default branch changes require a pull request")
 )
 
 // ConfigRepoSlug is the reserved repository slug for a project's .parametron
@@ -480,9 +486,29 @@ type WorkItem struct {
 	Fields        map[string]json.RawMessage `json:"fields"`
 	LinkedPaths   []string                   `json:"linked_paths"`
 	Relations     []WorkItemRelation         `json:"relations,omitempty"`
+	Reviews       []WorkItemReview           `json:"reviews,omitempty"`
 	CreatedAt     string                     `json:"created_at"`
 	UpdatedAt     string                     `json:"updated_at"`
 	ClosedAt      *string                    `json:"closed_at,omitempty"`
+}
+
+// WorkItemReview is one pull request review submission.
+type WorkItemReview struct {
+	ID               int64  `json:"id"`
+	WorkItemID       int64  `json:"work_item_id"`
+	ReviewerID       int64  `json:"reviewer_id"`
+	ReviewerUsername string `json:"reviewer_username"`
+	Status           string `json:"status"`
+	CommitSHA        string `json:"commit_sha"`
+	Body             string `json:"body,omitempty"`
+	CreatedAt        string `json:"created_at"`
+}
+
+// MergeConflict is one deterministic hybrid merge conflict entry.
+type MergeConflict struct {
+	Path   string `json:"path"`
+	Kind   string `json:"kind"`
+	Reason string `json:"reason"`
 }
 
 // WorkItemRelation is one directed typed relation between work items.

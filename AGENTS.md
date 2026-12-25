@@ -85,6 +85,15 @@ Do not duplicate those documents here; link to them instead.
   must be acyclic and same-repo; numbering is deterministic per repo; every
   mutation emits durable `issue.*` audit/domain events in the same transaction
   for downstream workflow/notification tasks.
+- **Pull Request boundary:** PRs are WorkItems with live source-branch head
+  tracking; reviews require `repo:approve` and emit `pr.review_submitted`/
+  `pr.approved`; releases use hybrid three-way text merge + binary content
+  copy, return `409 merge_conflict` with explicit source|target resolution,
+  update target via CAS, delete the source branch, mark `released`, and emit
+  `pr.merged`. `.parametron` direct default-branch check-in is rejected
+  (`config_repo_pr_required`); config PRs require policy:admin review/approval
+  on release and recompile with degraded fallback/audit on invalid policy or
+  protection diagnostics.
 - **Non-blocking compile failure:** Once a config commit is finalized, policy
   compilation failure must not lose the commit or the last working compiled
   policy: set `degradedPolicy`, keep the previous snapshot, and record
