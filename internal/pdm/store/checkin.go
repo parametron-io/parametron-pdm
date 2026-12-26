@@ -443,6 +443,19 @@ func (s *Store) FinalizeCheckin(ctx context.Context, params FinalizeCheckinParam
 	}
 
 	createdAt := formatTimestamp(now)
+	quotaObjects := make([]QuotaObject, 0, len(params.Objects))
+	for _, object := range params.Objects {
+		quotaObjects = append(quotaObjects, QuotaObject{SHA256: object.SHA256, SizeBytes: object.SizeBytes})
+	}
+	projectID, quotaInfo, quotaErr := s.quotaTxCheck(ctx, tx, params.RepoID, quotaObjects, "checkin", params.ActorID, "", params.Origin, params.IPAddress, now)
+	if quotaErr != nil {
+		return quotaErr
+	}
+	if quotaInfo != nil {
+		_ = tx.Rollback()
+		s.recordQuotaRejection(ctx, *quotaInfo, params.ActorID, "", params.Origin, params.IPAddress, now)
+		return quotaInfo.err()
+	}
 	for _, object := range params.Objects {
 		if err := model.ValidateSHA256(object.SHA256); err != nil {
 			return err
@@ -491,6 +504,9 @@ func (s *Store) FinalizeCheckin(ctx context.Context, params FinalizeCheckinParam
 		return err
 	}
 
+	if err := releaseQuotaReservationsForObjectsTx(ctx, tx, projectID, quotaObjects); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE checkin_intents SET status = 'committed', commit_sha = ?, updated_at = ?
 		 WHERE idempotency_key = ? AND status = 'prepared'`,

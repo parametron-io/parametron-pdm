@@ -604,6 +604,17 @@ func (s *Store) CompleteJob(ctx context.Context, params CompleteJobParams) error
 		return model.ErrForbidden
 	}
 
+	quotaObjects := quotaObjectsForCompletion(params)
+	projectID, quotaInfo, quotaErr := s.quotaTxCheck(ctx, tx, job.RepoID, quotaObjects, "job_completion", 0, fmt.Sprintf("runner:%d", params.RunnerID), params.Origin, params.IPAddress, now)
+	if quotaErr != nil {
+		return quotaErr
+	}
+	if quotaInfo != nil {
+		_ = tx.Rollback()
+		s.recordQuotaRejection(ctx, *quotaInfo, 0, fmt.Sprintf("runner:%d", params.RunnerID), params.Origin, params.IPAddress, now)
+		return quotaInfo.err()
+	}
+
 	seenNames := make(map[string]struct{}, len(params.Artifacts))
 	for _, artifact := range params.Artifacts {
 		if strings.TrimSpace(artifact.Name) == "" || strings.TrimSpace(artifact.ContentType) == "" {
@@ -696,6 +707,9 @@ func (s *Store) CompleteJob(ctx context.Context, params CompleteJobParams) error
 		if _, err := insertRecordPackageTx(ctx, tx, job, params.RunnerID, *params.RecordPackage, now, params.Origin, params.IPAddress); err != nil {
 			return err
 		}
+	}
+	if err := releaseQuotaReservationsForObjectsTx(ctx, tx, projectID, quotaObjects); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit job completion: %w", err)

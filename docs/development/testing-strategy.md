@@ -184,6 +184,13 @@ real CAD runtime, an external database, or network access.
   `record_package_id`, artifact/raw download links, 404/400/401 handling; real
   Engine CLI Hello CAD e2e asserts durable package/record/raw/artifact-file
   ingestion and stored family coverage.
+- Storage quota coverage: upload target reservation/zero/unlimited semantics,
+  concurrent single-connection reservations, expiry/recovery cleanup, check-in
+  reservation/finalization/atomic rejection before intent, logical digest dedup
+  across project repositories, exact-boundary check-in, GC stability, quota
+  shrink behavior, runner artifact target/completion plus record-package
+  completion rejection and job-token retry, and HTTP quota
+  create/read/update/validation/RBAC/audit coverage.
 
 ## Future Layers
 

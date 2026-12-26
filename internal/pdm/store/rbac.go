@@ -66,7 +66,7 @@ func (s *Store) GetUserByID(ctx context.Context, id int64) (model.User, error) {
 // GetProjectByID loads one project by database id.
 func (s *Store) GetProjectByID(ctx context.Context, id int64) (model.Project, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, slug, name, owner_id, visibility, config_repo_id, degraded_policy, created_at
+		`SELECT id, slug, name, owner_id, visibility, config_repo_id, degraded_policy, storage_quota_bytes, created_at
 		 FROM projects WHERE id = ?`, id,
 	)
 	project, err := scanProject(row)

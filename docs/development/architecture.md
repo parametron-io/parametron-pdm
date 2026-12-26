@@ -40,6 +40,16 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   resolved by PDM from the stored repository dependency graph; Studio only
   reports paths or asks PDM for additional locks. See
   [ADR 0011](../decisions/0011-dependency-locks-and-lock-policy.md).
+- **Storage quota boundary:** project `storage_quota_bytes` (`NULL` unlimited,
+  `0` zero bytes, positive limit) bounds distinct content digests referenced by
+  non-config repositories across lfs objects, artifacts, and accepted record
+  packages; config repos are exempt. Pending uploads/check-ins hold expiring
+  `storage_quota_reservations`; quota is enforced at presigned upload target
+  creation, check-in intent/finalization, and job/record-package completion
+  with deterministic `quota_exceeded` details and `project.quota_rejected` /
+  `project.quota_updated` audit. Usage is derived from durable references plus
+  active reservations (never a mutable counter) so failures/GC do not corrupt
+  accounting. See [ADR 0018](../decisions/0018-storage-quota-enforcement.md).
 
 ## Policy, authorization, and collaboration boundaries
 

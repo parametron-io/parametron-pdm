@@ -60,9 +60,10 @@ type RequestMeta struct {
 
 // CreateProjectInput is the raw API input for project creation.
 type CreateProjectInput struct {
-	Slug       string
-	Name       string
-	Visibility string
+	Slug              string
+	Name              string
+	Visibility        string
+	StorageQuotaBytes *int64
 }
 
 // CreateRepositoryInput is the raw API input for repository creation.
@@ -91,13 +92,17 @@ func (s *Service) CreateProject(
 	if err != nil {
 		return model.Project{}, err
 	}
+	if input.StorageQuotaBytes != nil && *input.StorageQuotaBytes < 0 {
+		return model.Project{}, model.NewError("invalid_request", "storage_quota_bytes must be null or non-negative")
+	}
 	created, err := s.store.CreateProject(ctx, store.CreateProjectParams{
-		Slug:       input.Slug,
-		Name:       strings.TrimSpace(input.Name),
-		Visibility: visibility,
-		OwnerID:    actor.ID,
-		Origin:     meta.Origin,
-		IPAddress:  meta.IPAddress,
+		Slug:              input.Slug,
+		Name:              strings.TrimSpace(input.Name),
+		Visibility:        visibility,
+		OwnerID:           actor.ID,
+		StorageQuotaBytes: input.StorageQuotaBytes,
+		Origin:            meta.Origin,
+		IPAddress:         meta.IPAddress,
 	})
 	if err != nil {
 		return model.Project{}, err

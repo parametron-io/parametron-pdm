@@ -7,8 +7,10 @@ import (
 	"io"
 	"time"
 
+	"parametron/internal/pdm/audit"
 	"parametron/internal/pdm/model"
 	"parametron/internal/pdm/objstore"
+	"parametron/internal/pdm/store"
 )
 
 // UploadTarget describes a presigned object upload target.
@@ -61,6 +63,14 @@ func (s *Service) CreateUploadTarget(ctx context.Context, actor model.User, repo
 		return UploadTarget{}, model.NewError("storage_failed", "object storage stat failed")
 	}
 
+	if err := s.store.ReserveProjectQuota(ctx, store.ReserveProjectQuotaParams{
+		ProjectID: repo.ProjectID, RepoID: repo.ID,
+		Objects:   []store.QuotaObject{{SHA256: digest, SizeBytes: sizeBytes}},
+		OwnerKind: "upload", OwnerKey: "upload:" + digest,
+		ActorID: actor.ID, Origin: audit.OriginAPI, Operation: "upload_target", Now: now,
+	}); err != nil {
+		return UploadTarget{}, wrapQuotaStorageError(err)
+	}
 	expires, signature := s.presigner.Sign("PUT", digest, now)
 	return UploadTarget{
 		SHA256:         digest,

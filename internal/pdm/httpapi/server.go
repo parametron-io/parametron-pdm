@@ -66,6 +66,8 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("POST /api/v1/projects", h.authenticate(http.HandlerFunc(h.createProject)))
 	mux.Handle("GET /api/v1/projects", h.authenticate(http.HandlerFunc(h.listProjects)))
 	mux.Handle("GET /api/v1/projects/{project}", h.authenticate(http.HandlerFunc(h.getProject)))
+	mux.Handle("GET /api/v1/projects/{project}/storage-quota", h.authenticate(http.HandlerFunc(h.getProjectStorageQuota)))
+	mux.Handle("PATCH /api/v1/projects/{project}/storage-quota", h.authenticate(http.HandlerFunc(h.patchProjectStorageQuota)))
 	mux.Handle("POST /api/v1/projects/{project}/policy/validate", h.authenticate(http.HandlerFunc(h.validateProjectPolicy)))
 	mux.Handle("POST /api/v1/projects/{project}/repos", h.authenticate(http.HandlerFunc(h.createRepository)))
 	mux.Handle("GET /api/v1/projects/{project}/repos", h.authenticate(http.HandlerFunc(h.listRepositories)))
@@ -193,9 +195,10 @@ func (h *Handler) healthz(w http.ResponseWriter, r *http.Request) {
 }
 
 type createProjectRequest struct {
-	Slug       string `json:"slug"`
-	Name       string `json:"name"`
-	Visibility string `json:"visibility"`
+	Slug              string `json:"slug"`
+	Name              string `json:"name"`
+	Visibility        string `json:"visibility"`
+	StorageQuotaBytes *int64 `json:"storage_quota_bytes,omitempty"`
 }
 
 type createRepositoryRequest struct {
@@ -228,9 +231,10 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	project, err := h.service.CreateProject(r.Context(), requestActor(r), service.CreateProjectInput{
-		Slug:       req.Slug,
-		Name:       req.Name,
-		Visibility: req.Visibility,
+		Slug:              req.Slug,
+		Name:              req.Name,
+		Visibility:        req.Visibility,
+		StorageQuotaBytes: req.StorageQuotaBytes,
 	}, requestMeta(r))
 	if err != nil {
 		writeServiceError(w, err)
@@ -855,7 +859,7 @@ func statusForCode(code string) int {
 		"relation_exists", "relation_cycle", "invalid_work_item_state", "conflict",
 		"merge_conflict", "approval_required", "config_repo_pr_required",
 		"workflow_guard_failed", "workflow_transition_not_allowed", "workflow_action_failed",
-		"record_package_conflict":
+		"record_package_conflict", "quota_exceeded":
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError
