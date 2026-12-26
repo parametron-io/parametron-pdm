@@ -41,48 +41,58 @@ func Code(err error) string {
 }
 
 var (
-	ErrNotFound                 = NewError("not_found", "resource not found")
-	ErrForbidden                = NewError("forbidden", "operation is not allowed for this actor")
-	ErrProjectExists            = NewError("project_exists", "project slug already exists")
-	ErrRepositoryExists         = NewError("repository_exists", "repository slug already exists in project")
-	ErrVisibilityExceedsProject = NewError("visibility_exceeds_project", "repository visibility cannot be broader than project visibility")
-	ErrUnsupportedLockScope     = NewError("unsupported_lock_scope", "only file and dependencies lock scopes are supported")
-	ErrStaleBase                = NewError("stale_base", "working copy base is stale; fetch latest state before check-in")
-	ErrInvalidJobToken          = NewError("invalid_job_token", "invalid or expired job token")
-	ErrInvalidJobState          = NewError("invalid_job_state", "job state transition is not allowed")
-	ErrUnsupportedWorkflow      = NewError("unsupported_workflow", "only the engine workflow is supported")
-	ErrConfigRepoNotFound       = NewError("config_repo_not_found", "project config repository not found")
-	ErrTeamNotFound             = NewError("team_not_found", "team is not defined in project policy")
-	ErrUserNotFound             = NewError("user_not_found", "user not found")
-	ErrSelfLockout              = NewError("self_lockout", "operation would leave no active policy:admin actor")
-	ErrBranchNotFound           = NewError("branch_not_found", "branch not found")
-	ErrBranchExists             = NewError("branch_exists", "branch already exists")
-	ErrDefaultBranchProtected   = NewError("default_branch_protected", "default branch cannot be deleted")
-	ErrInvalidBranchStart       = NewError("invalid_branch_start", "branch start point must resolve to an existing branch or commit")
-	ErrBranchInUse              = NewError("branch_in_use", "branch has a prepared check-in intent")
-	ErrInvalidDependencyGraph   = NewError("invalid_dependency_graph", "dependency graph update is invalid")
-	ErrDependencyGraphNotFound  = NewError("dependency_graph_not_found", "repository dependency graph not found")
-	ErrInvalidTransferTarget    = NewError("invalid_transfer_target", "transfer target cannot hold repository locks")
-	ErrWorkItemNotFound         = NewError("work_item_not_found", "work item not found")
-	ErrInvalidIssueType         = NewError("invalid_issue_type", "issue type is not defined in project metadata schema")
-	ErrInvalidWorkItemFields    = NewError("invalid_work_item_fields", "work item fields are invalid")
-	ErrInvalidRelation          = NewError("invalid_relation", "work item relation is invalid")
-	ErrRelationExists           = NewError("relation_exists", "work item relation already exists")
-	ErrRelationNotFound         = NewError("relation_not_found", "work item relation not found")
-	ErrRelationCycle            = NewError("relation_cycle", "work item relation would create a cycle")
-	ErrInvalidWorkItemState     = NewError("invalid_work_item_state", "work item state transition is not allowed")
-	ErrInvalidComment           = NewError("invalid_comment", "comment is invalid")
-	ErrInvalidPullRequest       = NewError("invalid_pull_request", "pull request operation is invalid")
-	ErrInvalidReview            = NewError("invalid_review", "review is invalid")
-	ErrMergeConflict            = NewError("merge_conflict", "merge conflict requires explicit resolution")
-	ErrInvalidResolution        = NewError("invalid_resolution", "resolution must be source or target")
-	ErrApprovalRequired         = NewError("approval_required", "config repository pull request requires an approved review")
-	ErrConfigRepoPRRequired     = NewError("config_repo_pr_required", "config repository default branch changes require a pull request")
-	ErrRecordPackageInvalid     = NewError("record_package_invalid", "record package is invalid")
-	ErrQuotaExceeded            = NewError("quota_exceeded", "project storage quota exceeded")
-	ErrRecordPackageConflict    = NewError("record_package_conflict", "record package conflicts with an existing package")
-	ErrRecordPackageNotFound    = NewError("record_package_not_found", "record package not found")
-	ErrRecordNotFound           = NewError("record_not_found", "normalized record not found")
+	ErrNotFound                    = NewError("not_found", "resource not found")
+	ErrForbidden                   = NewError("forbidden", "operation is not allowed for this actor")
+	ErrProjectExists               = NewError("project_exists", "project slug already exists")
+	ErrRepositoryExists            = NewError("repository_exists", "repository slug already exists in project")
+	ErrVisibilityExceedsProject    = NewError("visibility_exceeds_project", "repository visibility cannot be broader than project visibility")
+	ErrUnsupportedLockScope        = NewError("unsupported_lock_scope", "only file and dependencies lock scopes are supported")
+	ErrStaleBase                   = NewError("stale_base", "working copy base is stale; fetch latest state before check-in")
+	ErrInvalidJobToken             = NewError("invalid_job_token", "invalid or expired job token")
+	ErrInvalidJobState             = NewError("invalid_job_state", "job state transition is not allowed")
+	ErrUnsupportedWorkflow         = NewError("unsupported_workflow", "only the engine workflow is supported")
+	ErrConfigRepoNotFound          = NewError("config_repo_not_found", "project config repository not found")
+	ErrTeamNotFound                = NewError("team_not_found", "team is not defined in project policy")
+	ErrUserNotFound                = NewError("user_not_found", "user not found")
+	ErrSelfLockout                 = NewError("self_lockout", "operation would leave no active policy:admin actor")
+	ErrBranchNotFound              = NewError("branch_not_found", "branch not found")
+	ErrBranchExists                = NewError("branch_exists", "branch already exists")
+	ErrDefaultBranchProtected      = NewError("default_branch_protected", "default branch cannot be deleted")
+	ErrInvalidBranchStart          = NewError("invalid_branch_start", "branch start point must resolve to an existing branch or commit")
+	ErrBranchInUse                 = NewError("branch_in_use", "branch has a prepared check-in intent")
+	ErrInvalidDependencyGraph      = NewError("invalid_dependency_graph", "dependency graph update is invalid")
+	ErrDependencyGraphNotFound     = NewError("dependency_graph_not_found", "repository dependency graph not found")
+	ErrInvalidTransferTarget       = NewError("invalid_transfer_target", "transfer target cannot hold repository locks")
+	ErrWorkItemNotFound            = NewError("work_item_not_found", "work item not found")
+	ErrInvalidIssueType            = NewError("invalid_issue_type", "issue type is not defined in project metadata schema")
+	ErrInvalidWorkItemFields       = NewError("invalid_work_item_fields", "work item fields are invalid")
+	ErrInvalidRelation             = NewError("invalid_relation", "work item relation is invalid")
+	ErrRelationExists              = NewError("relation_exists", "work item relation already exists")
+	ErrRelationNotFound            = NewError("relation_not_found", "work item relation not found")
+	ErrRelationCycle               = NewError("relation_cycle", "work item relation would create a cycle")
+	ErrInvalidWorkItemState        = NewError("invalid_work_item_state", "work item state transition is not allowed")
+	ErrInvalidComment              = NewError("invalid_comment", "comment is invalid")
+	ErrInvalidPullRequest          = NewError("invalid_pull_request", "pull request operation is invalid")
+	ErrInvalidReview               = NewError("invalid_review", "review is invalid")
+	ErrMergeConflict               = NewError("merge_conflict", "merge conflict requires explicit resolution")
+	ErrInvalidResolution           = NewError("invalid_resolution", "resolution must be source or target")
+	ErrApprovalRequired            = NewError("approval_required", "config repository pull request requires an approved review")
+	ErrConfigRepoPRRequired        = NewError("config_repo_pr_required", "config repository default branch changes require a pull request")
+	ErrRecordPackageInvalid        = NewError("record_package_invalid", "record package is invalid")
+	ErrQuotaExceeded               = NewError("quota_exceeded", "project storage quota exceeded")
+	ErrRecordPackageConflict       = NewError("record_package_conflict", "record package conflicts with an existing package")
+	ErrRecordPackageNotFound       = NewError("record_package_not_found", "record package not found")
+	ErrRecordNotFound              = NewError("record_not_found", "normalized record not found")
+	ErrNotAFork                    = NewError("not_a_fork", "repository is not a hard fork")
+	ErrForkSourceNotFound          = NewError("fork_source_not_found", "fork source repository was not found")
+	ErrForkVisibilityExceedsSource = NewError("fork_visibility_exceeds_source", "internal or public fork cannot be created from a private repository")
+	ErrConfigRepoForkProhibited    = NewError("config_repo_fork_prohibited", "config repository cannot be hard forked")
+	ErrSyncConflict                = NewError("sync_conflict", "repository sync conflicts require resolution")
+	ErrSyncPlanStale               = NewError("sync_plan_stale", "repository sync plan is stale; create a new preview")
+	ErrSyncUpToDate                = NewError("sync_up_to_date", "fork already contains the planned source changes")
+	ErrSyncPlanNotPending          = NewError("sync_plan_not_pending", "sync plan is not in previewed state")
+	ErrSyncConfirmationRequired    = NewError("sync_confirmation_required", "explicit confirmation is required to apply a sync plan")
+	ErrSyncPlanNotFound            = NewError("sync_plan_not_found", "sync plan not found")
 )
 
 // ConfigRepoSlug is the reserved repository slug for a project's .parametron
@@ -584,13 +594,61 @@ type CompiledPolicy struct {
 
 // Repository is a versioned project repository backed by a bare Git repository.
 type Repository struct {
-	ID            int64      `json:"id"`
-	ProjectID     int64      `json:"projectId"`
-	Slug          string     `json:"slug"`
-	DefaultBranch string     `json:"defaultBranch"`
-	Visibility    Visibility `json:"visibility"`
-	IsConfigRepo  bool       `json:"isConfigRepo"`
-	CreatedAt     string     `json:"createdAt"`
+	ID               int64      `json:"id"`
+	ProjectID        int64      `json:"projectId"`
+	Slug             string     `json:"slug"`
+	DefaultBranch    string     `json:"defaultBranch"`
+	Visibility       Visibility `json:"visibility"`
+	IsConfigRepo     bool       `json:"isConfigRepo"`
+	ForkedFromRepoID *int64     `json:"forkedFromRepoId,omitempty"`
+	ForkedFromLabel  string     `json:"forkedFromLabel,omitempty"`
+	ForkedFromSHA    string     `json:"forkedFromSha,omitempty"`
+	CreatedAt        string     `json:"createdAt"`
+}
+
+// SyncFileChange is one deterministic file change in a fork sync preview.
+type SyncFileChange struct {
+	Path      string `json:"path"`
+	Action    string `json:"action"`
+	SHA256    string `json:"sha256,omitempty"`
+	SizeBytes int64  `json:"size_bytes,omitempty"`
+}
+
+// SyncRecordPackageRef is one source record package affected by a sync plan.
+type SyncRecordPackageRef struct {
+	ID            int64  `json:"id"`
+	CommitSHA     string `json:"commit_sha"`
+	PackageKey    string `json:"package_key"`
+	RecordCount   int    `json:"record_count"`
+	RawCount      int    `json:"raw_evidence_count"`
+	ArtifactFiles int    `json:"artifact_file_count"`
+}
+
+// RepoSyncPlan is one two-stage fork sync preview/apply record.
+type RepoSyncPlan struct {
+	ID              int64                  `json:"id"`
+	RepoID          int64                  `json:"repo_id"`
+	SourceRepoID    int64                  `json:"source_repo_id"`
+	SourceBranch    string                 `json:"source_branch"`
+	TargetBranch    string                 `json:"target_branch"`
+	BaseSHA         string                 `json:"base_sha"`
+	SourceSHA       string                 `json:"source_sha"`
+	TargetSHA       string                 `json:"target_sha"`
+	PlanHash        string                 `json:"plan_hash"`
+	Status          string                 `json:"status"`
+	Commits         []string               `json:"commits"`
+	ChangedFiles    []SyncFileChange       `json:"changed_files"`
+	Conflicts       []MergeConflict        `json:"conflicts"`
+	RecordPackages  []SyncRecordPackageRef `json:"record_packages"`
+	CreatedBy       int64                  `json:"created_by"`
+	CreatedAt       string                 `json:"created_at"`
+	AppliedAt       *string                `json:"applied_at,omitempty"`
+	ResultBranch    string                 `json:"result_branch,omitempty"`
+	ResultCommitSHA string                 `json:"result_commit_sha,omitempty"`
+	SnapshotRef     string                 `json:"snapshot_ref,omitempty"`
+	ResultPRNumber  *int                   `json:"result_pr_number,omitempty"`
+	Resolution      string                 `json:"resolution,omitempty"`
+	UpToDate        bool                   `json:"up_to_date"`
 }
 
 // ProjectTeamMember is one concrete user assignment to an abstract team.

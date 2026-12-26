@@ -456,6 +456,198 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/fork:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+    post:
+      operationId: forkRepository
+      description: |
+        Creates an independent hard fork repository (new identity, copied bare
+        Git refs/objects and durable lfs/artifact/record-package data) with
+        provenance fields and an automatic `forked-from/<sourceProject>/<sourceSlug>`
+        tag. Requires source repository read and target project repo:admin.
+        Config repositories cannot be forked; an internal/public fork cannot be
+        created from a private source repository; target visibility ceiling and
+        project storage quota are enforced atomically.
+      summary: Create an independent hard fork with provenance and copied durable data
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ForkRepositoryRequest"
+      responses:
+        "201":
+          description: Independent fork repository
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Repository"
+        "400":
+          description: Invalid fork request or config repository fork prohibited (invalid_request, config_repo_fork_prohibited)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Source read/target admin permission or visibility rule failure (forbidden, fork_visibility_exceeds_source)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Target slug exists or target project quota exceeded (repository_exists, quota_exceeded)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/sync/preview:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+    post:
+      operationId: previewRepoSync
+      description: |
+        Stage 1 two-stage intentional fork sync: computes a deterministic plan
+        of source commits/changed files/hybrid merge conflicts and affected
+        source record packages since the last applied sync base (or initial
+        forked-from commit), stores it as previewed, and returns plan id/hash.
+        Requires repo:write on the fork and read visibility on its source. No
+        target branch/PR mutation occurs in preview.
+      summary: Preview deterministic source-to-fork sync changes and conflicts
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SyncPreviewRequest"
+      responses:
+        "200":
+          description: Previewed sync plan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepoSyncPlan"
+        "400":
+          description: Repository is not a fork or invalid request (not_a_fork, invalid_request)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Fork write or source read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Source repository/branch not found (fork_source_not_found, branch_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Sync base is invalid (sync_base_invalid)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/sync/apply:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+    post:
+      operationId: applyRepoSync
+      description: |
+        Stage 2 explicit confirmation of a previewed sync plan. Requires
+        confirm=true, repo:write and work-items:write on the fork. Verifies
+        source/target heads still match the plan (marks plan stale otherwise),
+        returns 409 sync_conflict with conflict details unless explicit
+        resolution source|target is supplied, preserves the current fork target
+        state as `sync-snapshot-<planHash12>`, creates a deterministic
+        `sync/<sourceSlug>-<planId>` branch with a merge commit, opens a PR
+        through the normal PR workflow (target branch is not mutated directly),
+        copies source record/artifact/lfs context with quota reservation, and
+        records repo.synced audit. Replaying an applied plan returns the same
+        persisted plan/PR idempotently. No automatic/background synchronization
+        exists.
+      summary: Confirm and apply a previewed sync plan, preserving snapshot and opening a PR
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SyncApplyRequest"
+      responses:
+        "200":
+          description: Applied sync plan and opened pull request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncApplyResult"
+        "400":
+          description: Confirmation or resolution invalid (sync_confirmation_required, invalid_resolution, not_a_fork)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Fork write/work-items write or source read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Plan or source repository not found (sync_plan_not_found, fork_source_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Sync conflict, stale plan, up-to-date, non-pending, quota, or branch conflict (sync_conflict, sync_plan_stale, sync_up_to_date, sync_plan_not_pending, quota_exceeded, branch_exists, invalid_job_state)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/sync/plans/{id}:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    get:
+      operationId: getRepoSyncPlan
+      summary: Get one fork sync plan
+      responses:
+        "200":
+          description: Sync plan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepoSyncPlan"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Sync plan not found (sync_plan_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/repos/{repo}/branches:
     parameters:
       - $ref: "#/components/parameters/repoId"
@@ -2504,6 +2696,15 @@ components:
           $ref: "#/components/schemas/Visibility"
         isConfigRepo:
           type: boolean
+        forkedFromRepoId:
+          type: integer
+          description: Source repository id when this repository is an independent hard fork
+        forkedFromLabel:
+          type: string
+          description: Human-readable provenance trace captured at fork time
+        forkedFromSha:
+          type: string
+          description: Source default-branch commit SHA captured at fork time
         createdAt:
           type: string
           format: date-time
@@ -3624,6 +3825,145 @@ components:
           oneOf:
             - $ref: "#/components/schemas/PickedJob"
             - type: "null"
+    ForkRepositoryRequest:
+      type: object
+      required: [slug]
+      additionalProperties: false
+      properties:
+        project:
+          type: string
+          description: Target project slug; defaults to source project
+        slug:
+          type: string
+        visibility:
+          $ref: "#/components/schemas/Visibility"
+        label:
+          type: string
+          description: Optional provenance label (default sourceProject/sourceSlug)
+    SyncPreviewRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        source_branch:
+          type: string
+          description: Source branch to sync; defaults to source default branch
+        target_branch:
+          type: string
+          description: Fork target branch; defaults to fork default branch
+    SyncFileChange:
+      type: object
+      required: [path, action]
+      properties:
+        path:
+          type: string
+        action:
+          type: string
+          enum: [add, modify, delete]
+        sha256:
+          type: string
+        size_bytes:
+          type: integer
+    SyncRecordPackageRef:
+      type: object
+      required: [id, commit_sha, package_key, record_count, raw_evidence_count, artifact_file_count]
+      properties:
+        id:
+          type: integer
+        commit_sha:
+          type: string
+        package_key:
+          type: string
+        record_count:
+          type: integer
+        raw_evidence_count:
+          type: integer
+        artifact_file_count:
+          type: integer
+    RepoSyncPlan:
+      type: object
+      required: [id, repo_id, source_repo_id, source_branch, target_branch, base_sha, source_sha, target_sha, plan_hash, status, commits, changed_files, conflicts, record_packages, created_by, created_at]
+      properties:
+        id:
+          type: integer
+        repo_id:
+          type: integer
+        source_repo_id:
+          type: integer
+        source_branch:
+          type: string
+        target_branch:
+          type: string
+        base_sha:
+          type: string
+        source_sha:
+          type: string
+        target_sha:
+          type: string
+        plan_hash:
+          type: string
+        status:
+          type: string
+          enum: [previewed, applied, stale, failed]
+        commits:
+          type: array
+          items:
+            type: string
+        changed_files:
+          type: array
+          items:
+            $ref: "#/components/schemas/SyncFileChange"
+        conflicts:
+          type: array
+          items:
+            $ref: "#/components/schemas/MergeConflict"
+        record_packages:
+          type: array
+          items:
+            $ref: "#/components/schemas/SyncRecordPackageRef"
+        created_by:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        applied_at:
+          type: string
+          format: date-time
+        result_branch:
+          type: string
+        result_commit_sha:
+          type: string
+        snapshot_ref:
+          type: string
+        result_pr_number:
+          type: integer
+        resolution:
+          type: string
+          enum: [source, target]
+        up_to_date:
+          type: boolean
+    SyncApplyRequest:
+      type: object
+      required: [plan_id, confirm]
+      additionalProperties: false
+      properties:
+        plan_id:
+          type: integer
+          minimum: 1
+        confirm:
+          type: boolean
+          description: Must be true to explicitly confirm stage-2 apply
+        resolution:
+          type: string
+          enum: [source, target]
+          description: Required when the plan/preview reports sync conflicts
+    SyncApplyResult:
+      type: object
+      required: [plan, pull_request]
+      properties:
+        plan:
+          $ref: "#/components/schemas/RepoSyncPlan"
+        pull_request:
+          $ref: "#/components/schemas/WorkItem"
     RecordPackageFileRef:
       type: object
       required: [contract_path, sha256, size_bytes]

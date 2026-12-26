@@ -40,6 +40,19 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   resolved by PDM from the stored repository dependency graph; Studio only
   reports paths or asks PDM for additional locks. See
   [ADR 0011](../decisions/0011-dependency-locks-and-lock-policy.md).
+- **Hard fork and sync boundary:** hard forks create an independent repository
+  identity with copied bare Git refs/objects, a provenance tag
+  `forked-from/<sourceProject>/<sourceSlug>`, persisted forked-from
+  id/label/SHA, and copied durable lfs/artifact/record-package context; config
+  repos cannot be forked and internal/public forks cannot come from private
+  repos. Sync is never automatic: stage-1 preview stores deterministic
+  commit/file/conflict/record-package plans; stage-2 requires explicit
+  `confirm=true`, detects stale source/target heads, requires explicit
+  source|target conflict resolution, preserves pre-sync state as a snapshot
+  tag, creates a sync branch and PR (never mutates the target branch directly),
+  and copies durable record/artifact context with quota reservation and
+  `repo.forked`/`repo.synced`/`repo.sync_stale`/`repo.sync_conflict` audit.
+  See [ADR 0019](../decisions/0019-hard-fork-and-sync.md).
 - **Storage quota boundary:** project `storage_quota_bytes` (`NULL` unlimited,
   `0` zero bytes, positive limit) bounds distinct content digests referenced by
   non-config repositories across lfs objects, artifacts, and accepted record
