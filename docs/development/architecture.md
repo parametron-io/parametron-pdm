@@ -140,6 +140,20 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   `source:"workflow"`, `*.reviewer_assigned`). Workflow evaluation must never
   widen RBAC or visibility ceilings; PR events re-check config repo policy admin
   permissions. See [ADR 0014](../decisions/0014-workflow-engine.md).
+- **Production server boundary:** the only supported topology is single-node
+  (`deployment_mode: single-node`) with one PDM process owning one local data
+  directory (SQLite + bare Git + objects + keys); multi-writer/HA/shared-FS
+  deployment is rejected. Configuration precedence is defaults -> strict
+  YAML/JSON config file -> `PDM_*` env -> explicit flags; long-lived tokens
+  support secret files, and key file paths are configurable. HTTP middleware
+  enforces request IDs/structured redacted access logs, panic recovery, explicit
+  CORS origin allowlist (deny unlisted Origins, 403), optional per-IP token
+  bucket rate limiting (429), request body limits (413), server
+  read/write/idle timeouts, and graceful shutdown. `/healthz` is liveness,
+  `/readyz` is dependency readiness, and `/metrics` exposes bounded Prometheus
+  HTTP/lock/job/outbox/delivery/storage/restore metrics without secrets, query
+  strings, or user identities. See
+  [ADR 0025](../decisions/0025-production-server-configuration-and-observability.md).
 - **Authentication boundary:** production user accounts use PBKDF2-HMAC-SHA256
   passwords and short-lived (12h) hashed session tokens or revocable hashed
   API tokens; raw tokens are returned once and never stored/logged/audited.

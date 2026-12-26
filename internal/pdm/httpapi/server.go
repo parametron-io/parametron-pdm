@@ -6,11 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"parametron/internal/pdm/audit"
 	"parametron/internal/pdm/model"
@@ -21,7 +21,7 @@ import (
 // Version is the PDM server version reported by the health endpoint.
 const Version = "dev"
 
-const maxRequestBodyBytes = 1 << 20
+const maxRequestBodyBytes = 64 << 20
 
 // Config configures the PDM HTTP handler.
 type Config struct {
@@ -36,17 +36,37 @@ type Config struct {
 	// acts as a legacy/config fallback only until persisted bootstrap state
 	// exists.
 	TokenAuthenticator func(token string) (model.User, bool)
+	// Logger receives structured HTTP request/access logs (defaults to slog.Default).
+	Logger *slog.Logger
+	// Readiness overrides the readiness dependency check (defaults to DB ping).
+	Readiness func(context.Context) error
+	// MaxRequestBodyBytes bounds request bodies (defaults to 1 MiB).
+	MaxRequestBodyBytes int64
+	// RateLimitPerMinute and RateLimitBurst configure per-client-IP token buckets;
+	// zero RateLimitPerMinute disables rate limiting.
+	RateLimitPerMinute int
+	RateLimitBurst     int
+	// CORSAllowedOrigins enables exact CORS origin allowlisting (or explicit "*").
+	// Requests carrying an unlisted Origin are rejected with 403.
+	CORSAllowedOrigins []string
 }
 
 // Handler exposes the PDM HTTP API: the single product-facing API entry point
 // defined by the System Overview.
 type Handler struct {
-	db                 *storage.DB
-	service            *service.Service
-	bootstrapToken     []byte
-	runnerToken        []byte
-	bootstrapUser      model.User
-	tokenAuthenticator func(token string) (model.User, bool)
+	db                  *storage.DB
+	service             *service.Service
+	bootstrapToken      []byte
+	runnerToken         []byte
+	bootstrapUser       model.User
+	tokenAuthenticator  func(token string) (model.User, bool)
+	logger              *slog.Logger
+	readiness           func(context.Context) error
+	maxRequestBodyBytes int64
+	rateLimiter         *rateLimiter
+	allowedOrigins      map[string]struct{}
+	allowAllOrigins     bool
+	metrics             *httpMetrics
 }
 
 type actorContextKey struct{}
@@ -54,17 +74,46 @@ type tokenContextKey struct{}
 
 // NewHandler builds the PDM HTTP handler.
 func NewHandler(cfg Config) http.Handler {
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	maxBody := cfg.MaxRequestBodyBytes
+	if maxBody <= 0 {
+		maxBody = maxRequestBodyBytes
+	}
+	allowedOrigins := make(map[string]struct{}, len(cfg.CORSAllowedOrigins))
+	allowAllOrigins := false
+	for _, raw := range cfg.CORSAllowedOrigins {
+		origin := strings.TrimSpace(raw)
+		if origin == "*" {
+			allowAllOrigins = true
+			continue
+		}
+		if origin != "" {
+			allowedOrigins[origin] = struct{}{}
+		}
+	}
 	h := &Handler{
-		db:                 cfg.DB,
-		service:            cfg.Service,
-		bootstrapToken:     []byte(cfg.BootstrapToken),
-		runnerToken:        []byte(cfg.RunnerToken),
-		bootstrapUser:      cfg.BootstrapUser,
-		tokenAuthenticator: cfg.TokenAuthenticator,
+		db:                  cfg.DB,
+		service:             cfg.Service,
+		bootstrapToken:      []byte(cfg.BootstrapToken),
+		runnerToken:         []byte(cfg.RunnerToken),
+		bootstrapUser:       cfg.BootstrapUser,
+		tokenAuthenticator:  cfg.TokenAuthenticator,
+		logger:              logger,
+		readiness:           cfg.Readiness,
+		maxRequestBodyBytes: maxBody,
+		rateLimiter:         newRateLimiter(cfg.RateLimitPerMinute, cfg.RateLimitBurst),
+		allowedOrigins:      allowedOrigins,
+		allowAllOrigins:     allowAllOrigins,
+		metrics:             newHTTPMetrics(),
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.healthz)
+	mux.HandleFunc("GET /readyz", h.readyz)
+	mux.HandleFunc("GET /metrics", h.metricsHandler)
 	mux.HandleFunc("POST /api/v1/auth/login", h.login)
 
 	mux.Handle("POST /api/v1/auth/logout", h.authenticate(http.HandlerFunc(h.logout)))
@@ -155,7 +204,28 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("POST /api/v1/runner/jobs/{id}/complete", http.HandlerFunc(h.completeRunnerJob))
 	mux.HandleFunc("PUT /api/v1/objects/{sha256}", h.putObject)
 	mux.HandleFunc("GET /api/v1/objects/{sha256}", h.getObject)
-	return mux
+
+	routeResolver := func(r *http.Request) string {
+		_, pattern := mux.Handler(r)
+		if pattern == "" {
+			return "unmatched"
+		}
+		if index := strings.Index(pattern, " "); index >= 0 {
+			pattern = pattern[index+1:]
+		}
+		if pattern == "" {
+			return "unmatched"
+		}
+		return pattern
+	}
+	var handler http.Handler = mux
+	handler = h.withRecovery(handler)
+	handler = h.withBodyLimit(handler)
+	handler = h.withRateLimit(handler)
+	handler = h.withCORS(handler)
+	handler = h.withObserve(handler, routeResolver)
+	handler = h.withRequestID(handler)
+	return handler
 }
 
 func (h *Handler) authenticateRunner(next http.Handler) http.Handler {
@@ -187,6 +257,9 @@ func (h *Handler) authenticate(next http.Handler) http.Handler {
 		}
 		ctx := context.WithValue(r.Context(), actorContextKey{}, actor)
 		ctx = context.WithValue(ctx, tokenContextKey{}, token)
+		if info := requestLogInfoFromContext(ctx); info != nil {
+			info.userID = actor.ID
+		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -232,15 +305,7 @@ func requestToken(r *http.Request) string {
 }
 
 func (h *Handler) healthz(w http.ResponseWriter, r *http.Request) {
-	if h.db != nil {
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
-		if err := h.db.PingContext(ctx); err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
-			return
-		}
-	}
-
+	// Liveness only: process is reachable. Dependency state belongs to /readyz.
 	writeJSON(w, http.StatusOK, map[string]string{
 		"status":  "ok",
 		"service": "parametron-pdm",
@@ -902,8 +967,12 @@ func statusForCode(code string) int {
 		"invalid_job_definition", "invalid_capabilities",
 		"invalid_username", "invalid_email", "invalid_password":
 		return http.StatusBadRequest
-	case "forbidden", "invalid_presigned_url", "fork_visibility_exceeds_source":
+	case "forbidden", "invalid_presigned_url", "fork_visibility_exceeds_source", "cors_origin_not_allowed":
 		return http.StatusForbidden
+	case "request_too_large":
+		return http.StatusRequestEntityTooLarge
+	case "rate_limited":
+		return http.StatusTooManyRequests
 	case "invalid_job_token", "invalid_credentials":
 		return http.StatusUnauthorized
 	case "not_found", "object_not_found", "config_repo_not_found", "team_not_found", "user_not_found", "branch_not_found",

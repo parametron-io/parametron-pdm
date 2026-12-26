@@ -23,8 +23,10 @@ real CAD runtime, an external database, or network access.
 
 ## Current Coverage
 
-- `internal/pdm/config`: configuration parsing and validation, including the
-  required bootstrap token.
+- `internal/pdm/config`: configuration defaults, YAML/JSON config file, `PDM_*`
+  environment and flag precedence, secret token-file loading/validation
+  (missing/empty/multiline/size/conflicts), single-node topology rejection,
+  timeout/body-limit/rate-limit/CORS validation, and key path defaults.
 - `internal/pdm/storage`: embedded SQLite migrations, idempotent re-run,
   foreign-key enforcement, and append-only `audit_events` triggers.
 - `internal/pdm/model`: visibility parsing/defaults, visibility-ceiling matrix,
@@ -50,6 +52,13 @@ real CAD runtime, an external database, or network access.
   presigning, lock release, recovery/orphan GC, runner registration and
   heartbeat, eligibility/license-slot picking, job-scoped tokens, workspace
   presigning, job creation, and validated completion with artifacts.
+- `internal/pdm/httpapi` operational hardening coverage: request IDs and
+  structured access-log field/secret redaction, configurable body limit 413,
+  CORS allowed/preflight/denied-origin 403/wildcard policies, readiness 200/503
+  with liveness separation, Prometheus metrics HTTP/queue/lock/storage content
+  and secret redaction, rate-limit burst 429 with Retry-After and health
+  exemptions; server timeout wiring, graceful in-flight shutdown drain, and
+  shutdown-timeout errors in `cmd/parametron-pdm` tests.
 - `internal/pdm/httpapi`: `/healthz`, bootstrap/runner/job-token authentication,
   project and repository endpoints, workspace checkout/check-in, presigned
   object upload and download, lock release, job trigger/inspection, runner

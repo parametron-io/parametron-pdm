@@ -42,7 +42,11 @@ optional external webhook/email notification adapters with encrypted endpoint
 configuration, repository-declared shell/container runner executors with
 confined workspaces, deterministic hybrid SQLite/object/Git backup and restore
 CLI, production local user login/sessions/API tokens with user administration
-and rotatable break-glass bootstrap credentials, and append-only audit events. The canonical design and ownership documents live in
+and rotatable break-glass bootstrap credentials, file/environment/flag server
+configuration with single-node topology validation, bounded HTTP timeouts/CORS/
+rate-limit/body middleware, request correlation/structured access logs,
+liveness/readiness endpoints, bounded Prometheus metrics, graceful shutdown,
+and append-only audit events. The canonical design and ownership documents live in
 `parametron-docs`:
 
 - [PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md)

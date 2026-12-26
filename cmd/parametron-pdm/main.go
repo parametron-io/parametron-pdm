@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -29,6 +30,7 @@ const (
 )
 
 func main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -66,12 +68,18 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("ensure bootstrap user: %w", err)
 	}
-	presignKey, err := objstore.LoadOrCreateKey(filepath.Join(cfg.DataDir, "presign.key"))
+	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "git"), 0o755); err != nil {
+		return fmt.Errorf("create git data directory: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "objects"), 0o755); err != nil {
+		return fmt.Errorf("create object data directory: %w", err)
+	}
+	presignKey, err := objstore.LoadOrCreateKey(cfg.PresignKeyFile)
 	if err != nil {
 		return fmt.Errorf("load presign key: %w", err)
 	}
 	objects := objstore.NewLocal(filepath.Join(cfg.DataDir, "objects"))
-	notificationKey, err := objstore.LoadOrCreateKey(filepath.Join(cfg.DataDir, "notification.key"))
+	notificationKey, err := objstore.LoadOrCreateKey(cfg.NotificationKeyFile)
 	if err != nil {
 		return fmt.Errorf("load notification key: %w", err)
 	}
@@ -88,32 +96,95 @@ func run(args []string) error {
 	go runRecoveryLoop(ctx, pdmService)
 	go runNotificationLoop(ctx, pdmService)
 
-	server := &http.Server{
-		Addr: cfg.Addr,
-		Handler: httpapi.NewHandler(httpapi.Config{
-			DB:             db,
-			Service:        pdmService,
-			BootstrapToken: cfg.BootstrapToken,
-			RunnerToken:    cfg.RunnerToken,
-			BootstrapUser:  bootstrapUser,
-		}),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := server.Shutdown(shutdownCtx); err != nil {
-			slog.Warn("HTTP server shutdown failed", "error", err)
+	readiness := func(checkCtx context.Context) error {
+		if err := db.PingContext(checkCtx); err != nil {
+			return errors.New("database unavailable")
 		}
-	}()
-
-	slog.Info("parametron-pdm listening", "addr", cfg.Addr, "dataDir", cfg.DataDir, "bootstrapUser", bootstrapUser.Username)
-	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
+		for _, directory := range []string{cfg.DataDir, filepath.Join(cfg.DataDir, "git"), filepath.Join(cfg.DataDir, "objects")} {
+			info, err := os.Stat(directory)
+			if err != nil || !info.IsDir() {
+				return errors.New("storage directory unavailable")
+			}
+		}
+		return nil
 	}
-	return nil
+	handler := httpapi.NewHandler(httpapi.Config{
+		DB:                  db,
+		Service:             pdmService,
+		BootstrapToken:      cfg.BootstrapToken,
+		RunnerToken:         cfg.RunnerToken,
+		BootstrapUser:       bootstrapUser,
+		Logger:              slog.Default(),
+		Readiness:           readiness,
+		MaxRequestBodyBytes: cfg.MaxRequestBodyBytes,
+		RateLimitPerMinute:  cfg.RateLimitPerMinute,
+		RateLimitBurst:      cfg.RateLimitBurst,
+		CORSAllowedOrigins:  cfg.CORSAllowedOrigins,
+	})
+	server := newHTTPServer(cfg, handler)
+	listener, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", cfg.Addr, err)
+	}
+	slog.Info("parametron-pdm listening",
+		"addr", listener.Addr().String(),
+		"dataDir", cfg.DataDir,
+		"deploymentMode", cfg.DeploymentMode,
+		"bootstrapUser", bootstrapUser.Username,
+		"readTimeout", cfg.ReadTimeout.String(),
+		"writeTimeout", cfg.WriteTimeout.String(),
+		"idleTimeout", cfg.IdleTimeout.String(),
+		"maxRequestBodyBytes", cfg.MaxRequestBodyBytes,
+		"rateLimitPerMinute", cfg.RateLimitPerMinute,
+		"corsOrigins", len(cfg.CORSAllowedOrigins),
+	)
+	return serveHTTPServer(ctx, server, listener, cfg.ShutdownTimeout, slog.Default())
+}
+
+func newHTTPServer(cfg config.Config, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              cfg.Addr,
+		Handler:           handler,
+		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
+		ReadTimeout:       cfg.ReadTimeout,
+		WriteTimeout:      cfg.WriteTimeout,
+		IdleTimeout:       cfg.IdleTimeout,
+	}
+}
+
+func serveHTTPServer(ctx context.Context, server *http.Server, listener net.Listener, shutdownTimeout time.Duration, logger *slog.Logger) error {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	errCh := make(chan error, 1)
+	go func() { errCh <- server.Serve(listener) }()
+	select {
+	case <-ctx.Done():
+		if shutdownTimeout <= 0 {
+			shutdownTimeout = config.DefaultShutdownTimeout
+		}
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		shutdownErr := server.Shutdown(shutdownCtx)
+		cancel()
+		if shutdownErr != nil {
+			logger.Warn("HTTP server graceful shutdown timed out", "error", shutdownErr)
+			_ = server.Close()
+		}
+		serveErr := <-errCh
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			return serveErr
+		}
+		if shutdownErr != nil {
+			return fmt.Errorf("HTTP server shutdown: %w", shutdownErr)
+		}
+		logger.Info("HTTP server stopped gracefully")
+		return nil
+	case err := <-errCh:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
+	}
 }
 
 func runRecoveryLoop(ctx context.Context, svc *service.Service) {

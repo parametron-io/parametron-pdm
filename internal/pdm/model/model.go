@@ -710,6 +710,30 @@ type ProjectUsers struct {
 	Users       []User `json:"users"`
 }
 
+// OperationalMetrics is the bounded service health and queue snapshot used for
+// operator metrics/readiness reporting.
+type OperationalMetrics struct {
+	DatabaseReady                   bool
+	Projects                        int
+	Repositories                    int
+	LocksActive                     int
+	LocksExpired                    int
+	JobsQueued                      int
+	JobsRunning                     int
+	JobsPassed                      int
+	JobsFailed                      int
+	JobsCanceled                    int
+	NotificationOutboxPending       int
+	NotificationOutboxDispatched    int
+	NotificationOutboxFailed        int
+	NotificationDeliveriesPending   int
+	NotificationDeliveriesDelivered int
+	NotificationDeliveriesFailed    int
+	PreparedCheckinIntents          int
+	StorageQuotaReservations        int
+	LastRestoreCompletedAt          *string
+}
+
 // Project is the top-level PDM project container.
 type Project struct {
 	ID                int64      `json:"id"`

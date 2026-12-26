@@ -17,10 +17,11 @@ paths:
     get:
       operationId: healthz
       security: []
-      summary: Report PDM liveness and storage availability
+      summary: Report PDM process liveness
+      description: Liveness only; dependency readiness is reported by /readyz.
       responses:
         "200":
-          description: PDM is reachable and storage is available
+          description: PDM process is alive and reachable
           content:
             application/json:
               schema:
@@ -35,17 +36,66 @@ paths:
                     const: parametron-pdm
                   version:
                     type: string
-        "503":
-          description: Storage is unavailable
+  /readyz:
+    get:
+      operationId: readyz
+      security: []
+      summary: Report PDM dependency readiness
+      description: Checks database reachability and configured storage directories (or an injected readiness dependency check). Returns 503 not_ready when a dependency is unavailable.
+      responses:
+        "200":
+          description: PDM is ready to serve requests
           content:
             application/json:
               schema:
                 type: object
-                required: [status]
+                required: [status, service, version, checks]
                 properties:
                   status:
                     type: string
-                    const: unavailable
+                    const: ready
+                  service:
+                    type: string
+                    const: parametron-pdm
+                  version:
+                    type: string
+                  checks:
+                    type: object
+                    additionalProperties:
+                      type: string
+        "503":
+          description: One or more readiness dependencies are unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, service, version, checks]
+                properties:
+                  status:
+                    type: string
+                    const: not_ready
+                  service:
+                    type: string
+                    const: parametron-pdm
+                  version:
+                    type: string
+                  checks:
+                    type: object
+                    additionalProperties:
+                      type: string
+  /metrics:
+    get:
+      operationId: metrics
+      security: []
+      summary: Prometheus text metrics for HTTP, queues, locks, storage, and backup health
+      description: Bounded operator metrics without secrets or request query/body content; protect at the deployment boundary if exposed publicly.
+      responses:
+        "200":
+          description: Prometheus text exposition format 0.0.4
+          content:
+            text/plain:
+              schema:
+                type: string
   /api/v1/auth/login:
     post:
       operationId: login

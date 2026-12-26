@@ -50,6 +50,7 @@ are maintained in `parametron-docs`:
 | Generic shell/container runner executors and job definitions | [ADR 0022](../decisions/0022-generic-runner-executors.md) |
 | Hybrid backup and restore for SQLite, object storage, and bare Git | [ADR 0023](../decisions/0023-hybrid-backup-restore.md) |
 | Production user authentication, sessions, API tokens, and user administration | [ADR 0024](../decisions/0024-production-user-authentication.md) |
+| Production server configuration, topology, middleware hardening, and observability | [ADR 0025](../decisions/0025-production-server-configuration-and-observability.md) |
 
 ## OpenAPI
 
