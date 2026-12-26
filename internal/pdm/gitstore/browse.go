@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -54,6 +55,8 @@ func ValidCommitID(value string) bool {
 	return gitObjectIDPattern.MatchString(value)
 }
 
+var browsePathArgsPattern = regexp.MustCompile(`^[^\x00-\x1f\x7f\\]+$`)
+
 func validateBrowsePath(path string) error {
 	if path == "" || strings.ContainsAny(path, "\x00\r\n\\") {
 		return ErrPathNotFound
@@ -62,6 +65,9 @@ func validateBrowsePath(path string) error {
 		if segment == "" || segment == "." || segment == ".." {
 			return ErrPathNotFound
 		}
+	}
+	if !browsePathArgsPattern.MatchString(path) {
+		return ErrPathNotFound
 	}
 	return nil
 }
@@ -119,7 +125,7 @@ func parseCommitRecord(record string) (CommitMetadata, error) {
 
 // GetCommit returns metadata for one commit id.
 func GetCommit(ctx context.Context, repoDir, commit string) (CommitMetadata, error) {
-	if !ValidCommitID(commit) {
+	if !gitObjectIDPattern.MatchString(commit) {
 		return CommitMetadata{}, fmt.Errorf("invalid commit id %q", commit)
 	}
 	result, err := runGit(ctx, repoDir, nil, nil, "show", "-s", "--no-show-signature", "--format="+commitFormat, commit)
@@ -145,7 +151,7 @@ func ListCommits(ctx context.Context, repoDir, start string, limit, offset int) 
 	if start == "" {
 		return []CommitMetadata{}, 0, nil
 	}
-	if !ValidCommitID(start) {
+	if !gitObjectIDPattern.MatchString(start) {
 		return nil, 0, fmt.Errorf("invalid commit id %q", start)
 	}
 	exists, err := CommitExists(ctx, repoDir, start)
@@ -190,11 +196,14 @@ func ListCommits(ctx context.Context, repoDir, start string, limit, offset int) 
 }
 
 func lsTreeEntryAtCommit(ctx context.Context, repoDir, commit, path string) (string, error) {
-	if !ValidCommitID(commit) {
+	if !gitObjectIDPattern.MatchString(commit) {
 		return "", fmt.Errorf("invalid commit id %q", commit)
 	}
 	if err := validateBrowsePath(path); err != nil {
 		return "", err
+	}
+	if !browsePathArgsPattern.MatchString(path) {
+		return "", ErrPathNotFound
 	}
 	result, err := runGit(ctx, repoDir, nil, nil, "ls-tree", "-z", commit, "--", ":(literal)"+path)
 	if err != nil {
@@ -247,10 +256,10 @@ func FileMetadataAtCommit(ctx context.Context, repoDir, commit, path string) (Co
 }
 
 func diffTreeStatuses(ctx context.Context, repoDir, base, commit string) ([][2]string, error) {
-	if !ValidCommitID(commit) {
+	if !gitObjectIDPattern.MatchString(commit) {
 		return nil, fmt.Errorf("invalid commit id %q", commit)
 	}
-	if base != "" && !ValidCommitID(base) {
+	if base != "" && !gitObjectIDPattern.MatchString(base) {
 		return nil, fmt.Errorf("invalid base commit id %q", base)
 	}
 	args := []string{"diff-tree", "--no-commit-id", "--name-status", "-r", "-z", "--no-renames"}
@@ -344,14 +353,17 @@ func ListCommitFileChanges(ctx context.Context, repoDir, base, commit string) ([
 // CommitFileDiffText returns the unified Git patch for one text file change.
 // Callers must only invoke this for non-binary changes.
 func CommitFileDiffText(ctx context.Context, repoDir, base, commit, path string) (string, error) {
-	if !ValidCommitID(commit) {
+	if !gitObjectIDPattern.MatchString(commit) {
 		return "", fmt.Errorf("invalid commit id %q", commit)
 	}
-	if base != "" && !ValidCommitID(base) {
+	if base != "" && !gitObjectIDPattern.MatchString(base) {
 		return "", fmt.Errorf("invalid base commit id %q", base)
 	}
 	if err := validateBrowsePath(path); err != nil {
 		return "", err
+	}
+	if !browsePathArgsPattern.MatchString(path) {
+		return "", ErrPathNotFound
 	}
 	args := []string{"diff-tree", "--no-commit-id", "--patch", "--no-color", "--no-ext-diff", "--no-textconv", "--unified=3", "--no-renames"}
 	if base == "" {

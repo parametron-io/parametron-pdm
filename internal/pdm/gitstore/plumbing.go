@@ -76,9 +76,14 @@ func runGit(ctx context.Context, repoDir string, extraEnv []string, stdin []byte
 }
 
 // Head returns the current commit for branch and whether the branch exists.
+var headBranchPattern = regexp.MustCompile(`^[A-Za-z0-9._/@-]+$`)
+
 func Head(ctx context.Context, repoDir, branch string) (string, bool, error) {
 	if err := validateBranch(branch); err != nil {
 		return "", false, err
+	}
+	if !headBranchPattern.MatchString(branch) {
+		return "", false, fmt.Errorf("invalid branch name")
 	}
 	result, err := runGit(ctx, repoDir, nil, nil, "for-each-ref", "--format=%(objectname)", "refs/heads/"+branch)
 	if err != nil {
