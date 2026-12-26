@@ -32,6 +32,7 @@ type RegistrationRequest struct {
 	OS            string   `json:"os"`
 	EngineVersion string   `json:"engine_version"`
 	Adapters      []string `json:"adapters"`
+	Capabilities  []string `json:"capabilities,omitempty"`
 	LicenseSlots  int      `json:"license_slots"`
 	Scope         string   `json:"scope"`
 }
@@ -60,14 +61,15 @@ type WorkspaceFile struct {
 
 // PickedJob is one assigned job returned by tasks/pick.
 type PickedJob struct {
-	ID             int64  `json:"id"`
-	RepoID         int64  `json:"repo_id"`
-	CommitSHA      string `json:"commit_sha"`
-	WorkflowName   string `json:"workflow_name"`
-	TriggerEvent   string `json:"trigger_event"`
-	Executor       string `json:"executor"`
-	JobToken       string `json:"job_token"`
-	TokenExpiresAt string `json:"token_expires_at"`
+	ID             int64               `json:"id"`
+	RepoID         int64               `json:"repo_id"`
+	CommitSHA      string              `json:"commit_sha"`
+	WorkflowName   string              `json:"workflow_name"`
+	TriggerEvent   string              `json:"trigger_event"`
+	Executor       string              `json:"executor"`
+	JobDefinition  model.JobDefinition `json:"job_definition"`
+	JobToken       string              `json:"job_token"`
+	TokenExpiresAt string              `json:"token_expires_at"`
 	Workspace      struct {
 		BaseCommitSHA string          `json:"base_commit_sha"`
 		Files         []WorkspaceFile `json:"files"`

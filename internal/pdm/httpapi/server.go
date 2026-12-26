@@ -854,7 +854,8 @@ func statusForCode(code string) int {
 		"invalid_issue_type", "invalid_work_item_fields", "invalid_relation", "invalid_comment",
 		"invalid_pull_request", "invalid_review", "invalid_resolution", "invalid_repo_metadata",
 		"record_package_invalid", "config_repo_fork_prohibited", "not_a_fork", "sync_confirmation_required",
-		"invalid_view", "invalid_view_filter", "invalid_webhook_endpoint":
+		"invalid_view", "invalid_view_filter", "invalid_webhook_endpoint",
+		"invalid_job_definition", "invalid_capabilities":
 		return http.StatusBadRequest
 	case "forbidden", "invalid_presigned_url", "fork_visibility_exceeds_source":
 		return http.StatusForbidden

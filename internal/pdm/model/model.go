@@ -96,6 +96,8 @@ var (
 	ErrInvalidWebhookEndpoint      = NewError("invalid_webhook_endpoint", "notification endpoint is invalid")
 	ErrWebhookEndpointExists       = NewError("webhook_endpoint_exists", "notification endpoint slug already exists")
 	ErrWebhookEndpointNotFound     = NewError("webhook_endpoint_not_found", "notification endpoint not found")
+	ErrInvalidJobDefinition        = NewError("invalid_job_definition", "job definition is invalid or not declared")
+	ErrInvalidCapabilities         = NewError("invalid_capabilities", "runner capabilities are invalid")
 )
 
 // ConfigRepoSlug is the reserved repository slug for a project's .parametron
@@ -321,6 +323,7 @@ type Runner struct {
 	OS              string   `json:"os"`
 	EngineVersion   string   `json:"engine_version"`
 	Adapters        []string `json:"adapters"`
+	Capabilities    []string `json:"capabilities,omitempty"`
 	LicenseSlots    int      `json:"license_slots"`
 	Status          string   `json:"status"`
 	LastHeartbeatAt string   `json:"last_heartbeat_at,omitempty"`
@@ -371,7 +374,21 @@ type JobFailure struct {
 	LogTail string `json:"log_tail,omitempty"`
 }
 
-// Job is one scheduled Engine execution job.
+// JobDefinition is the compiled repository-declared execution definition for
+// a shell/container job (engine jobs carry only the executor marker).
+type JobDefinition struct {
+	Name             string            `json:"name,omitempty"`
+	Executor         string            `json:"executor"`
+	WorkingDirectory string            `json:"working_directory,omitempty"`
+	Command          []string          `json:"command,omitempty"`
+	Script           string            `json:"script,omitempty"`
+	Image            string            `json:"image,omitempty"`
+	Environment      map[string]string `json:"environment,omitempty"`
+	Artifacts        []string          `json:"artifacts,omitempty"`
+	TimeoutSeconds   int               `json:"timeout_seconds,omitempty"`
+}
+
+// Job is one scheduled execution job.
 type Job struct {
 	ID                    int64           `json:"id"`
 	RepoID                int64           `json:"repo_id"`
@@ -381,6 +398,9 @@ type Job struct {
 	WorkflowName          string          `json:"workflow_name"`
 	RequiredEngineVersion string          `json:"required_engine_version,omitempty"`
 	RequiredAdapters      []string        `json:"required_adapters,omitempty"`
+	Executor              string          `json:"executor,omitempty"`
+	RequiredCapabilities  []string        `json:"required_capabilities,omitempty"`
+	JobDefinition         *JobDefinition  `json:"job_definition,omitempty"`
 	Status                JobStatus       `json:"status"`
 	RunnerID              *int64          `json:"runner_id,omitempty"`
 	NormalizedRecord      json.RawMessage `json:"normalized_record,omitempty"`

@@ -177,6 +177,60 @@ the oldest eligible queued job (scope, engine version, adapter capability, and
 license-slot checks) and returns a short-lived job-scoped token used for
 artifact upload targets and completion.
 
+### Generic Shell / Container Job Definitions
+
+Repositories declare jobs in compiled `templates/ci.yaml` alongside the
+default Engine job:
+
+```yaml
+apiVersion: parametron.pdm/v1
+kind: JobTemplate
+jobs:
+  - name: shell-lint
+    workflow: shell            # or executor: shell
+    working_directory: src     # confined relative workspace directory
+    script: |
+      mkdir -p ../out
+      cat input.txt > ../out/lint.txt
+    environment:
+      LINT_MODE: strict        # PATH/HOME/TMPDIR/LANG/PDM_*/PARAMETRON_* reserved
+    artifacts:
+      - out/lint.txt
+    required_capabilities: [shell-lint]
+    timeout_seconds: 120
+  - name: container-build
+    workflow: container
+    image: ghcr.io/example/build:1.0
+    command: ["/bin/sh", "-c", "echo build > out/build.txt"]
+    working_directory: "."
+    artifacts: ["out/build.txt"]
+    required_capabilities: [container-build]
+```
+
+Create a job by repository definition name (or legacy workflow name):
+
+```bash
+curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"job_definition":"shell-lint"}' \
+  http://127.0.0.1:8080/api/v1/repos/$REPO/jobs
+```
+
+Runner registration/CLI advertises explicit capabilities
+(`--capabilities`, default `engine,shell`; include `container` explicitly to
+opt in): `--shell-interpreter` defaults `/bin/sh`, `--container-runtime`
+defaults `docker`. Pick eligibility requires all required capabilities
+(including executor), engine version/adapters when declared, project scope,
+and license slots. Shell/container workers materialize the commit workspace
+with job-scoped tokens, confine working directories inside the workspace,
+never inherit PDM bootstrap/runner credentials or bare Git access, kill process
+groups on timeout/cancel, keep only bounded log tails, and upload declared
+artifact globs (sorted, SHA-256 checksummed) through quota-enforced job artifact
+targets. Container jobs run through an injectable runtime adapter; the default
+command runtime invokes `docker run --rm --network=none -v workspace:/workspace:rw
+-w /workspace/<wd> -e K=V... <image> <command...>` with only declared
+environment. Default tests use fake runtimes; real Docker/network is never
+required. Engine jobs remain unchanged.
+
 ### Project Manager Views (Board / Table / Roadmap)
 
 Read-only deterministic views at two levels:

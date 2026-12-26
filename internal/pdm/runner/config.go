@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -14,13 +15,18 @@ import (
 	"parametron/internal/pdm/model"
 )
 
+var capabilityPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+
 const (
 	DefaultPDMURL            = "http://127.0.0.1:8080"
 	DefaultEngineVersion     = "dev"
 	DefaultAdapters          = "freecad"
+	DefaultCapabilities      = "engine,shell"
 	DefaultLicenseSlots      = 1
 	DefaultScope             = "global"
 	DefaultEngineBin         = "parametron"
+	DefaultShellInterpreter  = "/bin/sh"
+	DefaultContainerRuntime  = "docker"
 	DefaultWorkDir           = "./runner-work"
 	DefaultPollInterval      = 2 * time.Second
 	DefaultHeartbeatInterval = 30 * time.Second
@@ -35,9 +41,12 @@ type Config struct {
 	OS                string
 	EngineVersion     string
 	Adapters          []string
+	Capabilities      []string
 	LicenseSlots      int
 	Scope             string
 	EngineBin         string
+	ShellInterpreter  string
+	ContainerRuntime  string
 	WorkDir           string
 	PollInterval      time.Duration
 	HeartbeatInterval time.Duration
@@ -53,6 +62,7 @@ func Parse(args []string, output io.Writer) (Config, error) {
 		defaultName = "runner"
 	}
 	adaptersDefault := DefaultAdapters
+	capabilitiesDefault := DefaultCapabilities
 	cfg := Config{
 		PDMURL:            DefaultPDMURL,
 		Name:              defaultName,
@@ -61,6 +71,8 @@ func Parse(args []string, output io.Writer) (Config, error) {
 		LicenseSlots:      DefaultLicenseSlots,
 		Scope:             DefaultScope,
 		EngineBin:         DefaultEngineBin,
+		ShellInterpreter:  DefaultShellInterpreter,
+		ContainerRuntime:  DefaultContainerRuntime,
 		WorkDir:           DefaultWorkDir,
 		PollInterval:      DefaultPollInterval,
 		HeartbeatInterval: DefaultHeartbeatInterval,
@@ -75,9 +87,12 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	flags.StringVar(&cfg.OS, "os", cfg.OS, "Runner operating system label")
 	flags.StringVar(&cfg.EngineVersion, "engine-version", cfg.EngineVersion, "Installed Engine version")
 	flags.StringVar(&adaptersDefault, "adapters", adaptersDefault, "Comma-separated installed adapter names")
+	flags.StringVar(&capabilitiesDefault, "capabilities", capabilitiesDefault, "Comma-separated executor capabilities (engine,shell,container,...)")
 	flags.IntVar(&cfg.LicenseSlots, "license-slots", cfg.LicenseSlots, "Concurrent CAD license slots")
 	flags.StringVar(&cfg.Scope, "scope", cfg.Scope, "Runner scope: global or project:<id>")
 	flags.StringVar(&cfg.EngineBin, "engine-bin", cfg.EngineBin, "Engine CLI executable")
+	flags.StringVar(&cfg.ShellInterpreter, "shell-interpreter", cfg.ShellInterpreter, "Shell script interpreter executable")
+	flags.StringVar(&cfg.ContainerRuntime, "container-runtime", cfg.ContainerRuntime, "Container runtime command (used only when container capability is enabled)")
 	flags.StringVar(&cfg.WorkDir, "work-dir", cfg.WorkDir, "Runner workspace directory")
 	flags.DurationVar(&cfg.PollInterval, "poll-interval", cfg.PollInterval, "Task polling interval")
 	flags.DurationVar(&cfg.HeartbeatInterval, "heartbeat-interval", cfg.HeartbeatInterval, "Heartbeat interval")
@@ -97,6 +112,7 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	}
 
 	cfg.Adapters = parseAdapters(adaptersDefault)
+	cfg.Capabilities = parseAdapters(capabilitiesDefault)
 	if err := validateConfig(cfg); err != nil {
 		return Config{}, err
 	}
@@ -139,6 +155,25 @@ func validateConfig(cfg Config) error {
 	}
 	if strings.TrimSpace(cfg.EngineBin) == "" {
 		return errors.New("engine-bin must not be empty")
+	}
+	if strings.TrimSpace(cfg.ShellInterpreter) == "" {
+		return errors.New("shell-interpreter must not be empty")
+	}
+	if strings.TrimSpace(cfg.ContainerRuntime) == "" {
+		return errors.New("container-runtime must not be empty")
+	}
+	if len(cfg.Capabilities) == 0 {
+		return errors.New("capabilities must not be empty")
+	}
+	seenCapabilities := map[string]struct{}{}
+	for _, capability := range cfg.Capabilities {
+		if !capabilityPattern.MatchString(capability) {
+			return errors.New("capability must match ^[a-z0-9]+(?:-[a-z0-9]+)*$")
+		}
+		if _, exists := seenCapabilities[capability]; exists {
+			return errors.New("capability must not be duplicated")
+		}
+		seenCapabilities[capability] = struct{}{}
 	}
 	if strings.TrimSpace(cfg.WorkDir) == "" {
 		return errors.New("work-dir must not be empty")

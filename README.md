@@ -39,7 +39,8 @@ query APIs, deterministic project storage quota enforcement with concurrency-saf
 reservations, independent hard-fork provenance with two-stage intentional sync,
 deterministic two-level Project Manager Board/Table/Roadmap read views,
 optional external webhook/email notification adapters with encrypted endpoint
-configuration, and append-only audit events. The canonical design and ownership documents live in
+configuration, repository-declared shell/container runner executors with
+confined workspaces, and append-only audit events. The canonical design and ownership documents live in
 `parametron-docs`:
 
 - [PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md)

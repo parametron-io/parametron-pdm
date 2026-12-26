@@ -4283,14 +4283,22 @@ components:
           default: manual
         workflow_name:
           type: string
-          enum: [engine]
-          default: engine
+          description: Legacy executor name or repository job definition name; defaults to engine for backward compatibility
+        job_definition:
+          type: string
+          description: Repository-declared job name from compiled templates/ci.yaml (e.g. shell-lint, container-build)
         required_engine_version:
           type: string
         required_adapters:
           type: array
           items:
             type: string
+        required_capabilities:
+          type: array
+          items:
+            type: string
+            pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+          description: Extra explicit runner capability requirements unioned with template/executor requirements
     JobFailure:
       type: object
       required: [code, message]
@@ -4326,6 +4334,38 @@ components:
         created_at:
           type: string
           format: date-time
+    JobDefinition:
+      type: object
+      required: [executor]
+      properties:
+        name:
+          type: string
+        executor:
+          type: string
+          enum: [engine, shell, container]
+        working_directory:
+          type: string
+          description: Confined relative workspace working directory
+        command:
+          type: array
+          items:
+            type: string
+        script:
+          type: string
+        image:
+          type: string
+        environment:
+          type: object
+          additionalProperties:
+            type: string
+        artifacts:
+          type: array
+          items:
+            type: string
+        timeout_seconds:
+          type: integer
+          minimum: 0
+          maximum: 3600
     Job:
       type: object
       required: [id, repo_id, commit_sha, trigger_event, workflow_name, status, created_at]
@@ -4342,12 +4382,22 @@ components:
           type: string
         workflow_name:
           type: string
+          description: Effective executor name (engine, shell, container)
+        executor:
+          type: string
+          enum: [engine, shell, container]
         required_engine_version:
           type: string
         required_adapters:
           type: array
           items:
             type: string
+        required_capabilities:
+          type: array
+          items:
+            type: string
+        job_definition:
+          $ref: "#/components/schemas/JobDefinition"
         status:
           type: string
           enum: [queued, running, passed, failed, canceled]
@@ -4394,6 +4444,11 @@ components:
           type: array
           items:
             type: string
+        capabilities:
+          type: array
+          items:
+            type: string
+          description: Explicit executor capabilities (engine, shell, container, additional job capabilities)
         license_slots:
           type: integer
           minimum: 1
@@ -4422,6 +4477,12 @@ components:
           type: array
           items:
             type: string
+        capabilities:
+          type: array
+          items:
+            type: string
+            pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+          description: Explicit executor capabilities; omitted defaults to [engine]
         license_slots:
           type: integer
           minimum: 1
@@ -4482,7 +4543,9 @@ components:
           type: string
         executor:
           type: string
-          const: engine
+          enum: [engine, shell, container]
+        job_definition:
+          $ref: "#/components/schemas/JobDefinition"
         job_token:
           type: string
         token_expires_at:

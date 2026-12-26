@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"parametron/internal/pdm/gitstore"
 	"parametron/internal/pdm/model"
 	"parametron/internal/pdm/objstore"
+	policypkg "parametron/internal/pdm/policy"
 	"parametron/internal/pdm/recordpkg"
 	"parametron/internal/pdm/store"
 )
@@ -24,7 +26,7 @@ import (
 const (
 	// JobTokenTTL is the lifetime of a job-scoped runner token issued by pick.
 	JobTokenTTL = 30 * time.Minute
-	// engineExecutorName is the only Phase 1 built-in runner executor.
+	// engineExecutorName is the built-in Engine CLI executor identifier.
 	engineExecutorName = "engine"
 )
 
@@ -47,6 +49,7 @@ type RunnerRegistrationInput struct {
 	OS            string   `json:"os"`
 	EngineVersion string   `json:"engine_version"`
 	Adapters      []string `json:"adapters"`
+	Capabilities  []string `json:"capabilities,omitempty"`
 	LicenseSlots  int      `json:"license_slots"`
 	Scope         string   `json:"scope"`
 }
@@ -76,6 +79,13 @@ func (s *Service) RegisterRunner(ctx context.Context, runnerToken string, input 
 	if err != nil {
 		return model.Runner{}, err
 	}
+	capabilities, err := normalizeCapabilities(input.Capabilities)
+	if err != nil {
+		return model.Runner{}, err
+	}
+	if len(capabilities) == 0 {
+		capabilities = []string{"engine"}
+	}
 	return s.store.RegisterRunner(ctx, store.RegisterRunnerParams{
 		Name:          input.Name,
 		TokenHash:     hashSecret(runnerToken),
@@ -83,6 +93,7 @@ func (s *Service) RegisterRunner(ctx context.Context, runnerToken string, input 
 		OS:            input.OS,
 		EngineVersion: input.EngineVersion,
 		Adapters:      input.Adapters,
+		Capabilities:  capabilities,
 		LicenseSlots:  input.LicenseSlots,
 		Now:           time.Now().UTC(),
 	})
@@ -112,15 +123,16 @@ type PickedWorkspace struct {
 
 // PickedJob is the work assignment returned by tasks/pick.
 type PickedJob struct {
-	ID             int64           `json:"id"`
-	RepoID         int64           `json:"repo_id"`
-	CommitSHA      string          `json:"commit_sha"`
-	WorkflowName   string          `json:"workflow_name"`
-	TriggerEvent   string          `json:"trigger_event"`
-	Executor       string          `json:"executor"`
-	JobToken       string          `json:"job_token"`
-	TokenExpiresAt string          `json:"token_expires_at"`
-	Workspace      PickedWorkspace `json:"workspace"`
+	ID             int64               `json:"id"`
+	RepoID         int64               `json:"repo_id"`
+	CommitSHA      string              `json:"commit_sha"`
+	WorkflowName   string              `json:"workflow_name"`
+	TriggerEvent   string              `json:"trigger_event"`
+	Executor       string              `json:"executor"`
+	JobDefinition  model.JobDefinition `json:"job_definition"`
+	JobToken       string              `json:"job_token"`
+	TokenExpiresAt string              `json:"token_expires_at"`
+	Workspace      PickedWorkspace     `json:"workspace"`
 }
 
 // PickResult wraps the picked job or null when no job is assignable.
@@ -163,9 +175,21 @@ func (s *Service) PickJob(ctx context.Context, runnerID int64, runnerToken strin
 	for _, adapter := range runner.Adapters {
 		runnerAdapters[adapter] = struct{}{}
 	}
+	runnerCapabilities := make(map[string]struct{}, len(runner.Capabilities))
+	for _, capability := range runner.Capabilities {
+		runnerCapabilities[capability] = struct{}{}
+	}
 
 	for _, job := range jobs {
-		if job.WorkflowName != "engine" {
+		executorName := strings.TrimSpace(job.Executor)
+		if executorName == "" {
+			executorName = "engine"
+		}
+		if executorName != "engine" && executorName != "shell" && executorName != "container" {
+			continue
+		}
+		requiredCapabilities := append([]string{executorName}, job.RequiredCapabilities...)
+		if !hasAllAdapters(runnerCapabilities, requiredCapabilities) {
 			continue
 		}
 		repo, err := s.store.GetRepositoryByID(ctx, job.RepoID)
@@ -229,13 +253,21 @@ func (s *Service) PickJob(ctx context.Context, runnerID int64, runnerToken strin
 			}
 			return PickResult{}, err
 		}
+		definition := model.JobDefinition{Executor: executorName}
+		if assigned.JobDefinition != nil {
+			definition = *assigned.JobDefinition
+		}
+		if definition.Executor == "" {
+			definition.Executor = executorName
+		}
 		return PickResult{Job: &PickedJob{
 			ID:             assigned.ID,
 			RepoID:         assigned.RepoID,
 			CommitSHA:      assigned.CommitSHA,
 			WorkflowName:   assigned.WorkflowName,
 			TriggerEvent:   assigned.TriggerEvent,
-			Executor:       engineExecutorName,
+			Executor:       executorName,
+			JobDefinition:  definition,
 			JobToken:       jobToken,
 			TokenExpiresAt: tokenExpires.UTC().Format(time.RFC3339Nano),
 			Workspace: PickedWorkspace{
@@ -516,12 +548,14 @@ type CreateJobInput struct {
 	CommitSHA             string   `json:"commit_sha"`
 	TriggerEvent          string   `json:"trigger_event"`
 	WorkflowName          string   `json:"workflow_name"`
+	JobDefinition         string   `json:"job_definition,omitempty"`
 	RequiredEngineVersion string   `json:"required_engine_version"`
 	RequiredAdapters      []string `json:"required_adapters"`
+	RequiredCapabilities  []string `json:"required_capabilities,omitempty"`
 }
 
-// CreateJob enqueues a job for a repository commit. Only the Phase 1 engine
-// workflow is supported.
+// CreateJob enqueues a job for a repository commit from the compiled job
+// template (engine legacy ad-hoc or repository-declared shell/container jobs).
 func (s *Service) CreateJob(
 	ctx context.Context,
 	actor model.User,
@@ -543,12 +577,13 @@ func (s *Service) CreateJob(
 	} else if err := model.ValidateBranchName(branch); err != nil {
 		return model.Job{}, err
 	}
-	workflowName := strings.TrimSpace(input.WorkflowName)
-	if workflowName == "" {
-		workflowName = "engine"
+	compiled, err := s.loadCompiledPolicy(ctx, repo.ProjectID)
+	if err != nil {
+		return model.Job{}, wrapPolicyStorageError(err)
 	}
-	if workflowName != "engine" {
-		return model.Job{}, model.ErrUnsupportedWorkflow
+	definition, executor, requiredCapabilities, requiredEngineVersion, requiredAdapters, err := resolveCreateJobDefinition(&compiled, input)
+	if err != nil {
+		return model.Job{}, err
 	}
 
 	commitSHA := strings.TrimSpace(input.CommitSHA)
@@ -591,19 +626,156 @@ func (s *Service) CreateJob(
 	if triggerEvent == "" {
 		triggerEvent = "manual"
 	}
-	requiredAdapters := normalizeAdapters(input.RequiredAdapters)
 	return s.store.CreateJob(ctx, store.CreateJobParams{
 		RepoID:                repo.ID,
 		CommitSHA:             commitSHA,
 		Branch:                branch,
 		TriggerEvent:          triggerEvent,
-		WorkflowName:          workflowName,
-		RequiredEngineVersion: strings.TrimSpace(input.RequiredEngineVersion),
+		WorkflowName:          executor,
+		Executor:              executor,
+		RequiredEngineVersion: requiredEngineVersion,
 		RequiredAdapters:      requiredAdapters,
+		RequiredCapabilities:  requiredCapabilities,
+		JobDefinition:         &definition,
 		ActorID:               actor.ID,
 		Origin:                meta.Origin,
 		IPAddress:             meta.IPAddress,
 	})
+}
+
+var jobCapabilityPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+
+func normalizeCapabilities(capabilities []string) ([]string, error) {
+	seen := map[string]struct{}{}
+	normalized := make([]string, 0, len(capabilities))
+	for _, capability := range capabilities {
+		trimmed := strings.TrimSpace(capability)
+		if trimmed == "" {
+			continue
+		}
+		if len(trimmed) > 64 || !jobCapabilityPattern.MatchString(trimmed) {
+			return nil, model.NewErrorWithDetails("invalid_capabilities", "capability must match ^[a-z0-9]+(?:-[a-z0-9]+)*$", map[string]any{"capability": trimmed})
+		}
+		if _, ok := seen[trimmed]; ok {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		normalized = append(normalized, trimmed)
+	}
+	sort.Strings(normalized)
+	return normalized, nil
+}
+
+func withExecutorCapability(capabilities []string, executor string) []string {
+	found := false
+	for _, capability := range capabilities {
+		if capability == executor {
+			found = true
+			break
+		}
+	}
+	if !found {
+		capabilities = append(capabilities, executor)
+	}
+	sort.Strings(capabilities)
+	return capabilities
+}
+
+func templateEntryExecutor(entry policypkg.JobTemplateEntry) string {
+	if executor := strings.TrimSpace(entry.Executor); executor != "" {
+		return executor
+	}
+	return strings.TrimSpace(entry.Workflow)
+}
+
+func definitionFromTemplate(entry policypkg.JobTemplateEntry) model.JobDefinition {
+	definition := model.JobDefinition{
+		Name: entry.Name, Executor: templateEntryExecutor(entry),
+		WorkingDirectory: entry.WorkingDirectory, Script: entry.Script, Image: entry.Image,
+		TimeoutSeconds: entry.TimeoutSeconds,
+	}
+	if len(entry.Command) > 0 {
+		definition.Command = append([]string{}, entry.Command...)
+	}
+	if len(entry.Environment) > 0 {
+		definition.Environment = make(map[string]string, len(entry.Environment))
+		for key, value := range entry.Environment {
+			definition.Environment[key] = value
+		}
+	}
+	if len(entry.Artifacts) > 0 {
+		definition.Artifacts = append([]string{}, entry.Artifacts...)
+	}
+	return definition
+}
+
+func resolveCreateJobDefinition(compiled *policypkg.CompiledPolicy, input CreateJobInput) (model.JobDefinition, string, []string, string, []string, error) {
+	requestedWorkflow := strings.TrimSpace(input.WorkflowName)
+	definitionName := strings.TrimSpace(input.JobDefinition)
+	var selected *policypkg.JobTemplateEntry
+	if definitionName != "" {
+		for i := range compiled.Templates.CI.Jobs {
+			if compiled.Templates.CI.Jobs[i].Name == definitionName {
+				selected = &compiled.Templates.CI.Jobs[i]
+				break
+			}
+		}
+		if selected == nil {
+			return model.JobDefinition{}, "", nil, "", nil, model.ErrInvalidJobDefinition
+		}
+	} else if requestedWorkflow == "" || requestedWorkflow == "engine" {
+		// Backward-compatible ad-hoc engine job when no repository definition is named.
+		capabilities, err := normalizeCapabilities(input.RequiredCapabilities)
+		if err != nil {
+			return model.JobDefinition{}, "", nil, "", nil, err
+		}
+		capabilities = withExecutorCapability(capabilities, "engine")
+		definition := model.JobDefinition{Name: "engine", Executor: "engine"}
+		return definition, "engine", capabilities, strings.TrimSpace(input.RequiredEngineVersion), normalizeAdapters(input.RequiredAdapters), nil
+	} else {
+		for i := range compiled.Templates.CI.Jobs {
+			if compiled.Templates.CI.Jobs[i].Name == requestedWorkflow {
+				selected = &compiled.Templates.CI.Jobs[i]
+				break
+			}
+		}
+		if selected == nil {
+			matches := make([]*policypkg.JobTemplateEntry, 0)
+			for i := range compiled.Templates.CI.Jobs {
+				if templateEntryExecutor(compiled.Templates.CI.Jobs[i]) == requestedWorkflow {
+					matches = append(matches, &compiled.Templates.CI.Jobs[i])
+				}
+			}
+			switch len(matches) {
+			case 0:
+				return model.JobDefinition{}, "", nil, "", nil, model.ErrUnsupportedWorkflow
+			case 1:
+				selected = matches[0]
+			default:
+				return model.JobDefinition{}, "", nil, "", nil, model.NewErrorWithDetails("invalid_job_definition", "multiple job definitions match workflow; specify job_definition explicitly", map[string]any{"workflow_name": requestedWorkflow})
+			}
+		}
+	}
+	executor := templateEntryExecutor(*selected)
+	if executor != "engine" && executor != "shell" && executor != "container" {
+		return model.JobDefinition{}, "", nil, "", nil, model.ErrInvalidJobDefinition
+	}
+	capabilityInput := append([]string{}, selected.RequiredCapabilities...)
+	capabilityInput = append(capabilityInput, input.RequiredCapabilities...)
+	capabilities, err := normalizeCapabilities(capabilityInput)
+	if err != nil {
+		return model.JobDefinition{}, "", nil, "", nil, err
+	}
+	capabilities = withExecutorCapability(capabilities, executor)
+	requiredEngineVersion := strings.TrimSpace(input.RequiredEngineVersion)
+	if requiredEngineVersion == "" {
+		requiredEngineVersion = selected.RequiredEngineVersion
+	}
+	requiredAdapters := normalizeAdapters(input.RequiredAdapters)
+	if len(requiredAdapters) == 0 {
+		requiredAdapters = normalizeAdapters(selected.RequiredAdapters)
+	}
+	return definitionFromTemplate(*selected), executor, capabilities, requiredEngineVersion, requiredAdapters, nil
 }
 
 func normalizeAdapters(adapters []string) []string {
