@@ -22,6 +22,14 @@ The operator surface is the `parametron-pdm` CLI (and the equivalent
   or config values.
 - `backup create` writes only to the destination (and sibling
   `<backup-dir>.audit.jsonl`); it does not mutate the source data directory.
+- Supported PDM topology is single-node with one local data directory
+  ([ADR 0025](../decisions/0025-production-server-configuration-and-observability.md));
+  do not run backup/restore against a shared/multi-writer data directory.
+  Default key files (`<data-dir>/presign.key`,
+  `<data-dir>/notification.key`) are included in backups; if custom
+  `presign_key_file`/`notification_key_file` paths are configured outside the
+  data directory, back those files up separately (or keep the defaults) and
+  restore them with matching permissions before restart.
 
 ## Create a backup
 

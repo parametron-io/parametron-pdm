@@ -24,23 +24,99 @@ nix develop --command go vet ./...
 go run ./cmd/parametron-pdm --addr :8080 --data-dir ./data --bootstrap-token dev-token --runner-token dev-runner-token
 ```
 
-`--bootstrap-token` and `--runner-token` are required and have no built-in
-defaults. The bootstrap token guards the product API; the runner token guards
-the runner protocol endpoints. On startup, PDM creates the data directory, opens `<data-dir>/pdm.db` (SQLite, WAL mode),
-applies embedded migrations, ensures the fixed bootstrap identity (`admin`),
-and listens on `--addr`.
+`--bootstrap-token`/`--bootstrap-token-file` and
+`--runner-token`/`--runner-token-file` (or the corresponding `PDM_*`
+environment/config-file values) are required and have no built-in defaults.
+The bootstrap token guards the product API; the runner token guards the runner
+protocol endpoints. On startup, PDM creates the data directory, opens
+`<data-dir>/pdm.db` (SQLite, WAL mode), applies embedded migrations, ensures
+the fixed bootstrap identity (`admin`), and listens on `--addr`.
 
-Check liveness (public):
+### Production Configuration, Secret Files, and Topology
+
+Prefer a config file plus secret files instead of putting long-lived tokens on
+the command line. Precedence is: defaults -> config file (`--config` or
+`PDM_CONFIG`, strict YAML/JSON with snake_case keys) -> `PDM_*` environment
+variables -> explicit CLI flags (highest). Relative key paths default to
+`<data-dir>/presign.key` and `<data-dir>/notification.key`.
+
+```yaml
+# pdm.yaml (example)
+addr: "127.0.0.1:8080"
+data_dir: "/var/lib/parametron-pdm"
+deployment_mode: "single-node"
+bootstrap_token_file: "/run/secrets/pdm-bootstrap-token"
+runner_token_file: "/run/secrets/pdm-runner-token"
+presign_key_file: "/var/lib/parametron-pdm/presign.key"
+notification_key_file: "/var/lib/parametron-pdm/notification.key"
+read_header_timeout: "10s"
+read_timeout: "30s"
+write_timeout: "0s"        # 0 keeps SSE streams alive
+idle_timeout: "120s"
+shutdown_timeout: "15s"
+max_request_body_bytes: 1048576
+rate_limit_per_minute: 0   # 0 disables; e.g. 600 enables per-IP token bucket
+rate_limit_burst: 60
+cors_allowed_origins: ["https://studio.example"]  # exact origins or "*"
+```
+
+```bash
+PDM_CONFIG=pdm.yaml go run ./cmd/parametron-pdm
+# Equivalent env overrides (flags override env/file):
+# PDM_ADDR, PDM_DATA_DIR, PDM_DEPLOYMENT_MODE,
+# PDM_BOOTSTRAP_TOKEN_FILE / PDM_BOOTSTRAP_TOKEN,
+# PDM_RUNNER_TOKEN_FILE / PDM_RUNNER_TOKEN,
+# PDM_PRESIGN_KEY_FILE, PDM_NOTIFICATION_KEY_FILE,
+# PDM_READ_HEADER_TIMEOUT, PDM_READ_TIMEOUT, PDM_WRITE_TIMEOUT,
+# PDM_IDLE_TIMEOUT, PDM_SHUTDOWN_TIMEOUT,
+# PDM_MAX_REQUEST_BODY_BYTES, PDM_RATE_LIMIT_PER_MINUTE,
+# PDM_RATE_LIMIT_BURST, PDM_CORS_ALLOWED_ORIGINS
+```
+
+Secret files must be regular files containing a single non-empty token (max 8
+KiB; surrounding whitespace trimmed). Do not set both a token and its token
+file in the same source. The supported topology is **single-node** only:
+one PDM process owns one local data directory (SQLite, bare Git, objects,
+keys); multi-instance/shared-data-directory/HA deployments are rejected.
+See [ADR 0025](../decisions/0025-production-server-configuration-and-observability.md).
+
+The server applies configured HTTP read-header/read/write/idle timeouts and
+drains in-flight requests on shutdown up to `shutdown_timeout`. Middleware adds
+safe `X-Request-ID` correlation, structured `slog` access logs without query
+strings/headers/bodies/secrets, panic recovery, explicit CORS origin
+allowlisting (403 `cors_origin_not_allowed` for unlisted Origins), optional
+per-IP rate limiting (429 `rate_limited`, health/readiness/metrics GETs exempt),
+and bounded request bodies (413 `request_too_large`).
+
+Check liveness (public, process only):
 
 ```bash
 curl -i http://127.0.0.1:8080/healthz
 ```
 
-The response is JSON:
+Readiness (public, database + storage directories):
+
+```bash
+curl -i http://127.0.0.1:8080/readyz
+```
+
+```json
+{"checks":{"dependencies":"ok"},"service":"parametron-pdm","status":"ready","version":"dev"}
+```
+
+Liveness response is JSON:
 
 ```json
 {"service":"parametron-pdm","status":"ok","version":"dev"}
 ```
+
+Operator metrics are exposed publicly at `GET /metrics` in Prometheus text
+format 0.0.4 (protect at the reverse proxy if required). They include bounded
+HTTP method/route/status counters and durations, in-flight gauge,
+database-ready/project/repository/check-in-intent/quota gauges, lock
+active/expired gauges, job and notification outbox/delivery status gauges, and
+`parametron_pdm_backup_last_restore_timestamp_seconds` from the last
+`restore.completed` audit event (0 when none).
 
 All `/api/v1/...` endpoints require the bearer token:
 

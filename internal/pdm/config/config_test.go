@@ -2,49 +2,236 @@ package config
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
-func TestParseDefaults(t *testing.T) {
+func writeConfigTestFile(t *testing.T, dir, name, content string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write %s: %v", name, err)
+	}
+	return path
+}
+
+func unsetEnvForTest(t *testing.T, key string) {
+	t.Helper()
+	old, ok := os.LookupEnv(key)
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatalf("unset %s: %v", key, err)
+	}
+	t.Cleanup(func() {
+		if ok {
+			_ = os.Setenv(key, old)
+		} else {
+			_ = os.Unsetenv(key)
+		}
+	})
+}
+
+func TestParseDefaultsAndExistingOverrides(t *testing.T) {
 	cfg, err := Parse([]string{"--bootstrap-token", "test-token", "--runner-token", "runner-token"}, &bytes.Buffer{})
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
 	if cfg.Addr != DefaultAddr || cfg.DataDir != DefaultDataDir ||
-		cfg.BootstrapToken != "test-token" || cfg.RunnerToken != "runner-token" {
+		cfg.BootstrapToken != "test-token" || cfg.RunnerToken != "runner-token" ||
+		cfg.DeploymentMode != DefaultDeploymentMode ||
+		cfg.ReadHeaderTimeout != DefaultReadHeaderTimeout || cfg.ReadTimeout != DefaultReadTimeout ||
+		cfg.WriteTimeout != DefaultWriteTimeout || cfg.IdleTimeout != DefaultIdleTimeout ||
+		cfg.ShutdownTimeout != DefaultShutdownTimeout || cfg.MaxRequestBodyBytes != DefaultMaxRequestBodyBytes ||
+		cfg.RateLimitPerMinute != DefaultRateLimitPerMinute || cfg.RateLimitBurst != DefaultRateLimitBurst ||
+		cfg.PresignKeyFile != filepath.Join(DefaultDataDir, "presign.key") ||
+		cfg.NotificationKeyFile != filepath.Join(DefaultDataDir, "notification.key") {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
-}
-
-func TestParseOverrides(t *testing.T) {
-	cfg, err := Parse([]string{
-		"--addr", "127.0.0.1:9090",
-		"--data-dir", "/tmp/pdm-data",
-		"--bootstrap-token", "secret",
-		"--runner-token", "runner-secret",
+	cfg, err = Parse([]string{
+		"--addr", "127.0.0.1:9090", "--data-dir", "/tmp/pdm-data",
+		"--bootstrap-token", "secret", "--runner-token", "runner-secret",
+		"--deployment-mode", "single-node",
+		"--read-header-timeout", "5s", "--read-timeout", "20s", "--write-timeout", "30s", "--idle-timeout", "90s",
+		"--shutdown-timeout", "7s", "--max-request-body-bytes", "4096",
+		"--rate-limit-per-minute", "120", "--rate-limit-burst", "30",
+		"--cors-allowed-origins", "https://studio.example,https://studio.example/,http://localhost:3000",
+		"--presign-key-file", "/tmp/presign.key", "--notification-key-file", "/tmp/notification.key",
 	}, &bytes.Buffer{})
 	if err != nil {
-		t.Fatalf("Parse: %v", err)
+		t.Fatalf("Parse overrides: %v", err)
 	}
 	if cfg.Addr != "127.0.0.1:9090" || cfg.DataDir != "/tmp/pdm-data" ||
-		cfg.BootstrapToken != "secret" || cfg.RunnerToken != "runner-secret" {
-		t.Fatalf("overrides not applied: %+v", cfg)
+		cfg.ReadHeaderTimeout != 5*time.Second || cfg.ReadTimeout != 20*time.Second ||
+		cfg.WriteTimeout != 30*time.Second || cfg.IdleTimeout != 90*time.Second ||
+		cfg.ShutdownTimeout != 7*time.Second || cfg.MaxRequestBodyBytes != 4096 ||
+		cfg.RateLimitPerMinute != 120 || cfg.RateLimitBurst != 30 ||
+		cfg.PresignKeyFile != "/tmp/presign.key" || cfg.NotificationKeyFile != "/tmp/notification.key" {
+		t.Fatalf("unexpected overrides: %+v", cfg)
+	}
+	if len(cfg.CORSAllowedOrigins) != 2 || cfg.CORSAllowedOrigins[0] != "https://studio.example" ||
+		cfg.CORSAllowedOrigins[1] != "http://localhost:3000" {
+		t.Fatalf("unexpected normalized CORS origins: %+v", cfg.CORSAllowedOrigins)
 	}
 }
 
-func TestParseRejectsUnexpectedArgumentsAndEmptyValues(t *testing.T) {
-	cases := [][]string{
-		{},
-		{"--bootstrap-token", "token"},
-		{"--bootstrap-token", "token", "--runner-token", "  "},
-		{"--bootstrap-token", "  ", "--runner-token", "runner"},
-		{"--bootstrap-token", "token", "--runner-token", "runner", "extra"},
-		{"--bootstrap-token", "token", "--runner-token", "runner", "--addr", "  "},
-		{"--bootstrap-token", "token", "--runner-token", "runner", "--data-dir", ""},
+func TestParseConfigFileEnvAndFlagPrecedenceAndSecretFiles(t *testing.T) {
+	dir := t.TempDir()
+	bootstrapFile := writeConfigTestFile(t, dir, "bootstrap.secret", "  file-bootstrap-token\n")
+	runnerFile := writeConfigTestFile(t, dir, "runner.secret", "file-runner-token\n")
+	flagBootstrapFile := writeConfigTestFile(t, dir, "flag-bootstrap.secret", "flag-bootstrap-token\n")
+	configPath := writeConfigTestFile(t, dir, "pdm.yaml", `addr: "127.0.0.1:8100"
+data_dir: "`+filepath.Join(dir, "data-file")+`"
+deployment_mode: "single-node"
+bootstrap_token_file: "`+bootstrapFile+`"
+runner_token_file: "`+runnerFile+`"
+presign_key_file: "`+filepath.Join(dir, "file-presign.key")+`"
+notification_key_file: "`+filepath.Join(dir, "file-notification.key")+`"
+read_header_timeout: "4s"
+read_timeout: "11s"
+write_timeout: "12s"
+idle_timeout: "44s"
+shutdown_timeout: "6s"
+max_request_body_bytes: 2048
+rate_limit_per_minute: 30
+rate_limit_burst: 10
+cors_allowed_origins:
+  - "https://file.example"
+`)
+	t.Setenv("PDM_ADDR", "127.0.0.1:8200")
+	t.Setenv("PDM_DATA_DIR", filepath.Join(dir, "data-env"))
+	t.Setenv("PDM_RUNNER_TOKEN_FILE", runnerFile)
+	t.Setenv("PDM_READ_TIMEOUT", "22s")
+	t.Setenv("PDM_MAX_REQUEST_BODY_BYTES", "4096")
+	t.Setenv("PDM_RATE_LIMIT_PER_MINUTE", "60")
+	t.Setenv("PDM_CORS_ALLOWED_ORIGINS", "https://env.example,http://localhost:5173")
+	cfg, err := Parse([]string{
+		"--config", configPath,
+		"--addr", "127.0.0.1:8300",
+		"--bootstrap-token-file", flagBootstrapFile,
+	}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("Parse precedence: %v", err)
 	}
-	for _, args := range cases {
-		if _, err := Parse(args, &bytes.Buffer{}); err == nil {
-			t.Fatalf("expected error for args %v", args)
-		}
+	if cfg.Addr != "127.0.0.1:8300" || cfg.DataDir != filepath.Join(dir, "data-env") ||
+		cfg.BootstrapToken != "flag-bootstrap-token" || cfg.RunnerToken != "file-runner-token" ||
+		cfg.ReadHeaderTimeout != 4*time.Second || cfg.ReadTimeout != 22*time.Second ||
+		cfg.WriteTimeout != 12*time.Second || cfg.IdleTimeout != 44*time.Second || cfg.ShutdownTimeout != 6*time.Second ||
+		cfg.MaxRequestBodyBytes != 4096 || cfg.RateLimitPerMinute != 60 || cfg.RateLimitBurst != 10 ||
+		cfg.PresignKeyFile != filepath.Join(dir, "file-presign.key") ||
+		cfg.NotificationKeyFile != filepath.Join(dir, "file-notification.key") {
+		t.Fatalf("unexpected precedence config: %+v", cfg)
+	}
+	if len(cfg.CORSAllowedOrigins) != 2 || cfg.CORSAllowedOrigins[0] != "https://env.example" ||
+		cfg.CORSAllowedOrigins[1] != "http://localhost:5173" {
+		t.Fatalf("env CORS override = %+v", cfg.CORSAllowedOrigins)
+	}
+}
+
+func TestParseConfigFileOnlyJSONAndWildcard(t *testing.T) {
+	dir := t.TempDir()
+	bootstrapFile := writeConfigTestFile(t, dir, "bootstrap.secret", "file-bootstrap-token\n")
+	runnerFile := writeConfigTestFile(t, dir, "runner.secret", "file-runner-token\n")
+	configPath := writeConfigTestFile(t, dir, "pdm.yaml", `addr: "127.0.0.1:8100"
+data_dir: "`+filepath.Join(dir, "data-file")+`"
+bootstrap_token_file: "`+bootstrapFile+`"
+runner_token_file: "`+runnerFile+`"
+presign_key_file: "`+filepath.Join(dir, "file-presign.key")+`"
+notification_key_file: "`+filepath.Join(dir, "file-notification.key")+`"
+read_header_timeout: "4s"
+read_timeout: "11s"
+write_timeout: "12s"
+idle_timeout: "44s"
+shutdown_timeout: "6s"
+max_request_body_bytes: 2048
+rate_limit_per_minute: 30
+rate_limit_burst: 10
+cors_allowed_origins:
+  - "https://file.example"
+`)
+	cfg, err := Parse([]string{"--config", configPath}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("Parse file-only: %v", err)
+	}
+	if cfg.Addr != "127.0.0.1:8100" || cfg.BootstrapToken != "file-bootstrap-token" || cfg.RunnerToken != "file-runner-token" ||
+		cfg.DataDir != filepath.Join(dir, "data-file") || cfg.MaxRequestBodyBytes != 2048 ||
+		cfg.PresignKeyFile != filepath.Join(dir, "file-presign.key") ||
+		cfg.NotificationKeyFile != filepath.Join(dir, "file-notification.key") {
+		t.Fatalf("unexpected file config: %+v", cfg)
+	}
+	jsonPath := writeConfigTestFile(t, dir, "pdm.json", `{
+  "addr": "127.0.0.1:8400",
+  "data_dir": "`+filepath.Join(dir, "data-json")+`",
+  "bootstrap_token": "json-bootstrap-token",
+  "runner_token": "json-runner-token",
+  "cors_allowed_origins": ["*"]
+}`)
+	cfg, err = Parse([]string{"--config", jsonPath}, &bytes.Buffer{})
+	if err != nil || cfg.Addr != "127.0.0.1:8400" || cfg.BootstrapToken != "json-bootstrap-token" ||
+		cfg.RunnerToken != "json-runner-token" || len(cfg.CORSAllowedOrigins) != 1 || cfg.CORSAllowedOrigins[0] != "*" {
+		t.Fatalf("Parse JSON config = %+v err=%v", cfg, err)
+	}
+}
+
+func TestParseRejectsUnexpectedArgumentsAndInvalidConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing.secret")
+	empty := writeConfigTestFile(t, dir, "empty.secret", " \n")
+	newline := writeConfigTestFile(t, dir, "newline.secret", "line1\nline2\n")
+	base := []string{"--bootstrap-token", "boot", "--runner-token", "runner"}
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"missing tokens", nil},
+		{"missing bootstrap", []string{"--runner-token", "runner"}},
+		{"missing runner", []string{"--bootstrap-token", "boot"}},
+		{"empty runner", []string{"--bootstrap-token", "boot", "--runner-token", "  "}},
+		{"extra args", append(append([]string{}, base...), "extra")},
+		{"empty addr", append(append([]string{}, base...), "--addr", "  ")},
+		{"empty data dir", append(append([]string{}, base...), "--data-dir", "")},
+		{"bad topology", append(append([]string{}, base...), "--deployment-mode", "multi-node")},
+		{"both bootstrap flags", []string{"--bootstrap-token", "boot", "--bootstrap-token-file", writeConfigTestFile(t, dir, "b.s", "token\n"), "--runner-token", "runner"}},
+		{"both runner flags", []string{"--bootstrap-token", "boot", "--runner-token", "runner", "--runner-token-file", writeConfigTestFile(t, dir, "r.s", "token\n")}},
+		{"missing bootstrap file", []string{"--bootstrap-token-file", missing, "--runner-token", "runner"}},
+		{"empty bootstrap file", []string{"--bootstrap-token-file", empty, "--runner-token", "runner"}},
+		{"multiline bootstrap file", []string{"--bootstrap-token-file", newline, "--runner-token", "runner"}},
+		{"zero read header timeout", append(append([]string{}, base...), "--read-header-timeout", "0s")},
+		{"negative read timeout", append(append([]string{}, base...), "--read-timeout", "-1s")},
+		{"negative write timeout", append(append([]string{}, base...), "--write-timeout", "-1s")},
+		{"zero idle timeout", append(append([]string{}, base...), "--idle-timeout", "0s")},
+		{"zero shutdown timeout", append(append([]string{}, base...), "--shutdown-timeout", "0s")},
+		{"non-positive body limit", append(append([]string{}, base...), "--max-request-body-bytes", "0")},
+		{"negative rate limit", append(append([]string{}, base...), "--rate-limit-per-minute", "-1")},
+		{"missing rate burst", append(append([]string{}, base...), "--rate-limit-per-minute", "10", "--rate-limit-burst", "0")},
+		{"invalid cors origin", append(append([]string{}, base...), "--cors-allowed-origins", "not-an-origin")},
+		{"cors origin with path", append(append([]string{}, base...), "--cors-allowed-origins", "https://studio.example/path")},
+		{"unknown config field", []string{"--config", writeConfigTestFile(t, dir, "unknown.yaml", "addr: ':8080'\nunknown_field: true\n")}},
+		{"empty config file", []string{"--config", writeConfigTestFile(t, dir, "empty.yaml", " \n")}},
+		{"missing config file", []string{"--config", filepath.Join(dir, "no.yaml")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Parse(tc.args, &bytes.Buffer{}); err == nil {
+				t.Fatalf("expected error for %s args=%v", tc.name, tc.args)
+			} else if strings.Contains(err.Error(), "runner-secret") || strings.Contains(err.Error(), "boot\n") {
+				t.Fatalf("error leaked secret value: %v", err)
+			}
+		})
+	}
+}
+
+func TestParseEnvSecretConflictAndEnvOnlyTokens(t *testing.T) {
+	t.Setenv("PDM_BOOTSTRAP_TOKEN", "env-boot")
+	t.Setenv("PDM_BOOTSTRAP_TOKEN_FILE", "/tmp/ignored")
+	if _, err := Parse([]string{"--runner-token", "runner"}, &bytes.Buffer{}); err == nil {
+		t.Fatal("expected conflict error for both bootstrap env token and token file")
+	}
+	unsetEnvForTest(t, "PDM_BOOTSTRAP_TOKEN_FILE")
+	t.Setenv("PDM_RUNNER_TOKEN", "env-runner")
+	cfg, err := Parse(nil, &bytes.Buffer{})
+	if err != nil || cfg.BootstrapToken != "env-boot" || cfg.RunnerToken != "env-runner" {
+		t.Fatalf("env-only config = %+v err=%v", cfg, err)
 	}
 }
