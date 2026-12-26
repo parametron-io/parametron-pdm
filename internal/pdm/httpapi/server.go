@@ -160,6 +160,14 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("GET /api/v1/repos/{repo}/sync/plans/{id}", h.authenticate(http.HandlerFunc(h.getRepoSyncPlan)))
 	mux.Handle("GET /api/v1/repos/{repo}/branches/{name...}", h.authenticate(http.HandlerFunc(h.getBranch)))
 	mux.Handle("DELETE /api/v1/repos/{repo}/branches/{name...}", h.authenticate(http.HandlerFunc(h.deleteBranch)))
+	mux.Handle("GET /api/v1/repos/{repo}/tree", h.authenticate(http.HandlerFunc(h.listRepositoryTree)))
+	mux.Handle("GET /api/v1/repos/{repo}/files/{path...}", h.authenticate(http.HandlerFunc(h.getRepositoryFile)))
+	mux.Handle("GET /api/v1/repos/{repo}/file-download", h.authenticate(http.HandlerFunc(h.getRepositoryFileDownloadTarget)))
+	mux.Handle("GET /api/v1/repos/{repo}/commits", h.authenticate(http.HandlerFunc(h.listRepositoryCommits)))
+	mux.Handle("GET /api/v1/repos/{repo}/commits/{sha}", h.authenticate(http.HandlerFunc(h.getRepositoryCommit)))
+	mux.Handle("GET /api/v1/repos/{repo}/commits/{sha}/changes", h.authenticate(http.HandlerFunc(h.listRepositoryCommitChanges)))
+	mux.Handle("GET /api/v1/repos/{repo}/commits/{sha}/diff", h.authenticate(http.HandlerFunc(h.getRepositoryCommitDiff)))
+	mux.Handle("GET /api/v1/repos/{repo}/diff", h.authenticate(http.HandlerFunc(h.compareRepositoryCommits)))
 	mux.Handle("GET /api/v1/repos/{repo}/work-items", h.authenticate(http.HandlerFunc(h.listWorkItems)))
 	mux.Handle("POST /api/v1/repos/{repo}/work-items", h.authenticate(http.HandlerFunc(h.createWorkItem)))
 	mux.Handle("GET /api/v1/repos/{repo}/work-items/{number}", h.authenticate(http.HandlerFunc(h.getWorkItem)))
@@ -1005,7 +1013,7 @@ func statusForCode(code string) int {
 		"dependency_graph_not_found", "work_item_not_found", "relation_not_found",
 		"record_not_found", "record_package_not_found", "fork_source_not_found", "sync_plan_not_found",
 		"webhook_endpoint_not_found", "api_token_not_found", "runner_credential_not_found",
-		"attachment_not_found":
+		"attachment_not_found", "commit_not_found", "file_not_found":
 		return http.StatusNotFound
 	case "project_exists", "repository_exists", "stale_base", "lock_conflict", "lock_not_held",
 		"idempotency_conflict", "request_hash_mismatch", "path_exists", "path_not_found",

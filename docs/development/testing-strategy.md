@@ -46,6 +46,17 @@ real CAD runtime, an external database, or network access.
   immutability, digest/corruption rejection, paginated List, retries/timeouts/
   cancellation/error mapping, path-style/virtual-host URL construction, TLS,
   and deterministic presigned PUT/GET flows.
+- Read-only repository browsing coverage: gitstore tests cover commit
+  metadata/parents/order/pagination, literal file lookup/LFS binary detection,
+  root/commit changed paths and text diffs, commit-id/path confinement;
+  service tests cover directory/recursive/path tree listing, deterministic
+  pagination/order, historical commit trees, presigned file download content,
+  binary flags, newest-first history/pagination, commit get, changed-path
+  pagination/filter, commit/root/compare text-binary diff representation,
+  invalid path/commit/branch/unborn cases, outsider and hidden in-revision
+  visibility, and zero lock/audit/Git mutation; HTTP tests cover all routes,
+  query/status mappings (400/401/403/404), presigned download fetch, RBAC and
+  hidden-repo enforcement, and no-lock/audit/head mutation.
 - WorkItem attachment coverage: service tests cover upload-target quota
   reservation (`owner_kind=attachment`) and release on add, presigned PUT/GET
   object transfer content, immutable metadata creation/duplicate conflict/

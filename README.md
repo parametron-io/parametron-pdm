@@ -55,7 +55,10 @@ with verified SMTP TLS, versioned rotating notification/presign keyrings,
 deterministic audit JSONL export, redacted outbox/delivery operator
 observability APIs with audit links, WorkItem attachments with bounded
 path/type/size validation, presigned object upload/download, quota/GC/backup
-integration and immutable metadata, and append-only audit events. The canonical design and ownership documents live in
+integration and immutable metadata, lock-free read-only repository browsing
+with tree/file metadata and presigned downloads, deterministic commit history
+with parents/metadata, changed-path listings and text/binary-aware diffs, and
+append-only audit events. The canonical design and ownership documents live in
 `parametron-docs`:
 
 - [PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md)

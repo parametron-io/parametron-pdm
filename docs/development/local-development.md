@@ -204,6 +204,35 @@ Webhook config allows `url` and `timeout_seconds` (1..300); email config allows
 `smtp_insecure_transport_denied`, etc. Failing destinations never block in-app
 notification delivery.
 
+### Read-Only Repository Browsing and History
+
+Studio-facing read APIs browse trees, files, commit history, and diffs without
+locks or Git mutation (visible repo + `repo:read`; hidden in-revision teams and
+outsiders are forbidden):
+
+```bash
+# Direct children at a path or recursive flat files (path ASC, limit 1..500 default 200)
+curl -H "Authorization: Bearer $AUTH" "http://127.0.0.1:8080/api/v1/repos/1/tree?branch=main&path=docs"
+curl -H "Authorization: Bearer $AUTH" "http://127.0.0.1:8080/api/v1/repos/1/tree?commit=<sha>&recursive=true&limit=100&offset=0"
+# File metadata + presigned GET URL (binary flag resolves LFS pointer identity)
+curl -H "Authorization: Bearer $AUTH" "http://127.0.0.1:8080/api/v1/repos/1/files/docs/readme.md?branch=main"
+curl -H "Authorization: Bearer $AUTH" "http://127.0.0.1:8080/api/v1/repos/1/file-download?commit=<sha>&path=docs/readme.md"
+# Commit history newest-first (limit 1..200 default 50), get, changed paths, diffs
+curl -H "Authorization: Bearer $AUTH" "http://127.0.0.1:8080/api/v1/repos/1/commits?branch=main&limit=20&offset=0"
+curl -H "Authorization: Bearer $AUTH" "http://127.0.0.1:8080/api/v1/repos/1/commits/<sha>"
+curl -H "Authorization: Bearer $AUTH" "http://127.0.0.1:8080/api/v1/repos/1/commits/<sha>/changes?path=docs/readme.md"
+curl -H "Authorization: Bearer $AUTH" "http://127.0.0.1:8080/api/v1/repos/1/commits/<sha>/diff?limit=50&offset=0"
+curl -H "Authorization: Bearer $AUTH" "http://127.0.0.1:8080/api/v1/repos/1/diff?base=<baseSha>&head=<headSha>"
+```
+
+`branch` and `commit` are mutually exclusive; invalid/unknown paths, branches,
+or commits return deterministic `invalid_path`/`branch_not_found`/
+`invalid_commit`/`commit_not_found`/`file_not_found`/`invalid_request` errors.
+Text diffs are unified Git patches truncated at 64 KiB (`truncated=true`);
+binary files report `binary=true` plus `binary_summary` and never return binary
+bytes. Browsing never acquires locks, appends audit events, or changes refs.
+See [ADR 0031](../decisions/0031-read-only-repository-browsing.md).
+
 ### WorkItem Attachments
 
 Attachments are immutable content-addressed objects linked to an Issue/PR via

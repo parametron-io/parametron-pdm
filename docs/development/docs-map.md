@@ -57,6 +57,7 @@ are maintained in `parametron-docs`:
 | Webhook/SMTP delivery security and local key rotation | [ADR 0028](../decisions/0028-delivery-security-and-key-rotation.md) |
 | Deterministic audit JSONL export and external delivery observability | [ADR 0029](../decisions/0029-audit-export-and-delivery-observability.md) |
 | WorkItem attachments with immutable object storage, quota, and RBAC | [ADR 0030](../decisions/0030-workitem-attachments.md) |
+| Read-only repository browsing, commit history, and diffs | [ADR 0031](../decisions/0031-read-only-repository-browsing.md) |
 
 ## OpenAPI
 

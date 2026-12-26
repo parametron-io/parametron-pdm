@@ -1153,6 +1153,131 @@ type WorkItem struct {
 	ClosedAt      *string                    `json:"closed_at,omitempty"`
 }
 
+// RepoTreeEntry is one read-only repository tree file or directory entry.
+type RepoTreeEntry struct {
+	Path      string `json:"path"`
+	Name      string `json:"name"`
+	Type      string `json:"type"`
+	SHA256    string `json:"sha256,omitempty"`
+	SizeBytes *int64 `json:"size_bytes,omitempty"`
+}
+
+// RepoTreeResult is a deterministic paginated repository tree listing.
+type RepoTreeResult struct {
+	RepoID    int64           `json:"repo_id"`
+	Branch    string          `json:"branch,omitempty"`
+	CommitSHA string          `json:"commit_sha"`
+	Path      string          `json:"path"`
+	Recursive bool            `json:"recursive"`
+	Entries   []RepoTreeEntry `json:"entries"`
+	Total     int             `json:"total"`
+	Limit     int             `json:"limit"`
+	Offset    int             `json:"offset"`
+}
+
+// RepoFileMetadata is read-only metadata and a presigned download URL for one
+// repository file at a commit.
+type RepoFileMetadata struct {
+	RepoID            int64  `json:"repo_id"`
+	Branch            string `json:"branch,omitempty"`
+	CommitSHA         string `json:"commit_sha"`
+	Path              string `json:"path"`
+	SHA256            string `json:"sha256"`
+	SizeBytes         int64  `json:"size_bytes"`
+	Binary            bool   `json:"binary"`
+	DownloadURL       string `json:"download_url,omitempty"`
+	DownloadExpiresAt string `json:"download_expires_at,omitempty"`
+}
+
+// RepoFileDownloadTarget is a fresh presigned GET target for a repository file.
+type RepoFileDownloadTarget struct {
+	RepoID      int64  `json:"repo_id"`
+	Branch      string `json:"branch,omitempty"`
+	CommitSHA   string `json:"commit_sha"`
+	Path        string `json:"path"`
+	SHA256      string `json:"sha256"`
+	SizeBytes   int64  `json:"size_bytes"`
+	Binary      bool   `json:"binary"`
+	DownloadURL string `json:"download_url"`
+	ExpiresAt   string `json:"expires_at"`
+}
+
+// RepoCommit is read-only commit metadata with parents and author/committer
+// timestamps.
+type RepoCommit struct {
+	SHA            string   `json:"sha"`
+	TreeSHA        string   `json:"tree_sha"`
+	Parents        []string `json:"parents"`
+	AuthorName     string   `json:"author_name"`
+	AuthorEmail    string   `json:"author_email"`
+	AuthoredAt     string   `json:"authored_at"`
+	CommitterName  string   `json:"committer_name"`
+	CommitterEmail string   `json:"committer_email"`
+	CommittedAt    string   `json:"committed_at"`
+	Subject        string   `json:"subject"`
+	Message        string   `json:"message"`
+}
+
+// RepoCommitList is a deterministic newest-first commit history page.
+type RepoCommitList struct {
+	RepoID         int64        `json:"repo_id"`
+	Branch         string       `json:"branch,omitempty"`
+	StartCommitSHA string       `json:"start_commit_sha"`
+	Commits        []RepoCommit `json:"commits"`
+	Total          int          `json:"total"`
+	Limit          int          `json:"limit"`
+	Offset         int          `json:"offset"`
+}
+
+// RepoChangedPath is one changed path between a base and commit with
+// text/binary-aware old/new metadata.
+type RepoChangedPath struct {
+	Path         string `json:"path"`
+	ChangeType   string `json:"change_type"`
+	Binary       bool   `json:"binary"`
+	OldSHA256    string `json:"old_sha256,omitempty"`
+	NewSHA256    string `json:"new_sha256,omitempty"`
+	OldSizeBytes int64  `json:"old_size_bytes"`
+	NewSizeBytes int64  `json:"new_size_bytes"`
+}
+
+// RepoCommitChanges is a paginated changed-path listing for one commit.
+type RepoCommitChanges struct {
+	RepoID    int64             `json:"repo_id"`
+	CommitSHA string            `json:"commit_sha"`
+	BaseSHA   string            `json:"base_sha,omitempty"`
+	Changes   []RepoChangedPath `json:"changes"`
+	Total     int               `json:"total"`
+	Limit     int               `json:"limit"`
+	Offset    int               `json:"offset"`
+}
+
+// RepoFileDiff is one changed path with either a bounded unified text diff or
+// a binary summary (never binary bytes).
+type RepoFileDiff struct {
+	Path          string `json:"path"`
+	ChangeType    string `json:"change_type"`
+	Binary        bool   `json:"binary"`
+	OldSHA256     string `json:"old_sha256,omitempty"`
+	NewSHA256     string `json:"new_sha256,omitempty"`
+	OldSizeBytes  int64  `json:"old_size_bytes"`
+	NewSizeBytes  int64  `json:"new_size_bytes"`
+	Diff          string `json:"diff,omitempty"`
+	Truncated     bool   `json:"truncated,omitempty"`
+	BinarySummary string `json:"binary_summary,omitempty"`
+}
+
+// RepoDiffResult is a paginated text/binary-aware diff between two revisions.
+type RepoDiffResult struct {
+	RepoID    int64          `json:"repo_id"`
+	CommitSHA string         `json:"commit_sha"`
+	BaseSHA   string         `json:"base_sha,omitempty"`
+	Files     []RepoFileDiff `json:"files"`
+	Total     int            `json:"total"`
+	Limit     int            `json:"limit"`
+	Offset    int            `json:"offset"`
+}
+
 // WorkItemAttachment is immutable attachment metadata linked to a WorkItem,
 // repository, project, and content-addressed object checksum.
 type WorkItemAttachment struct {

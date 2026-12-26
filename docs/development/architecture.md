@@ -126,6 +126,22 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   mutation emits durable `issue.*` audit/domain events in the same transaction
   for downstream workflow/notification integration. See
   [ADR 0012](../decisions/0012-workitem-core-issues.md).
+- **Read-only repository browsing boundary:** `/api/v1/repos/{repo}/tree`,
+  `/files/{path...}`, `/file-download`, `/commits`, `/commits/{sha}`,
+  `/commits/{sha}/changes`, `/commits/{sha}/diff`, and `/diff?base=&head=`
+  provide UTF-8/JSON read models from bare Git and object storage under
+  visible-repo `repo:read` (hidden in-revision teams/outsiders/config-repo
+  policy-admin rules unchanged). Revision selection accepts a validated branch
+  or full commit id (mutually exclusive); paths use validated repository-
+  relative confinement and literal Git pathspecs (`:(literal)`); tree listings
+  are path-ascending with reconstructed directories or recursive flat files;
+  history is newest-first `--topo-order`; commit metadata includes parents and
+  author/committer UTC timestamps; changed paths report added/modified/deleted
+  with old/new checksums/sizes and binary flags; diffs return bounded unified
+  text patches (64 KiB truncation) or binary summaries without binary bytes.
+  File downloads use fresh presigned object GET URLs; browsing never creates
+  locks, mutates refs/Git, or emits audit events. See
+  [ADR 0031](../decisions/0031-read-only-repository-browsing.md).
 - **WorkItem attachment boundary:** `work_item_attachments` metadata links
   WorkItems to repository/project and immutable content-addressed object
   digests with unique `(work_item_id, path)` and no update path; upload targets
