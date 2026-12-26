@@ -3657,26 +3657,283 @@ paths:
       - $ref: "#/components/parameters/project"
     get:
       operationId: listProjectAuditEvents
-      summary: List project-scoped and repository-scoped audit events
+      summary: Query project audit events as JSON or streaming JSONL
       description: |
-        Requires `policy:admin`. Returns append-only audit events for the
-        project and its repositories in ascending event-id order. Optional
-        `action` filters by exact action name.
+        Requires `policy:admin` on a visible project. Returns append-only
+        project/repository audit events in deterministic ascending event-id
+        order. Filters: exact `action`, scope (`scope`/`scope_type` =
+        all|project|repo; system-scoped events are never exposed), optional
+        positive `scope_id`, optional `limit` 1..1000 (omitted = unbounded
+        compatibility), `offset`, and `format=json|jsonl` (or Accept
+        application/x-ndjson/application/jsonl). JSON returns `events` plus
+        `total`/`limit`/`offset`; JSONL streams one compact event object per
+        line with Content-Type application/x-ndjson; charset=utf-8,
+        deterministic attachment filename `parametron-pdm-audit-<project>.jsonl`,
+        Cache-Control no-store, and X-Content-Type-Options nosniff.
       parameters:
         - name: action
           in: query
           required: false
           schema:
             type: string
+        - name: scope
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [all, project, repo]
+        - name: scope_type
+          in: query
+          required: false
+          description: Alias for scope
+          schema:
+            type: string
+            enum: [all, project, repo]
+        - name: scope_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: format
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [json, jsonl]
       responses:
         "200":
-          description: Audit events
+          description: Audit events JSON or streaming JSONL download
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+              description: attachment; filename="parametron-pdm-audit-<project>.jsonl" for JSONL responses
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/AuditEventsResponse"
+            application/x-ndjson:
+              schema:
+                type: string
+                description: One compact audit event JSON object per line, ascending id, newline-terminated
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: policy:admin permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/projects/{project}/audit-events/export:
+    parameters:
+      - $ref: "#/components/parameters/project"
+    get:
+      operationId: exportProjectAuditEvents
+      summary: Download filtered project audit events as deterministic JSONL
+      description: Same authorization and filters/pagination as listProjectAuditEvents; always returns streaming JSONL attachment (format=jsonl only).
+      parameters:
+        - name: action
+          in: query
+          schema:
+            type: string
+        - name: scope
+          in: query
+          schema:
+            type: string
+            enum: [all, project, repo]
+        - name: scope_id
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: format
+          in: query
+          schema:
+            type: string
+            enum: [jsonl]
+      responses:
+        "200":
+          description: Streaming JSONL audit export
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            application/x-ndjson:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: policy:admin permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/projects/{project}/notification-outbox:
+    parameters:
+      - $ref: "#/components/parameters/project"
+    get:
+      operationId: listProjectNotificationOutbox
+      summary: Inspect redacted outbox status with filters and bounded pagination
+      description: Requires visible project plus notifications:manage or policy:admin. Stable ascending id order; limit 1..200 default 50. Payloads recursively redacted, errors mapped to safe failure_code/last_error, linked latest audit event id/action. Aliases /notifications/outbox.
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [pending, dispatched, failed]
+        - name: event_type
+          in: query
+          schema:
+            type: string
+        - name: endpoint_id
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Bounded redacted outbox observations
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationOutboxObservationList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: notifications:manage or policy:admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/projects/{project}/notification-deliveries:
+    parameters:
+      - $ref: "#/components/parameters/project"
+    get:
+      operationId: listProjectNotificationDeliveries
+      summary: Inspect redacted external delivery status, retries, and audit links
+      description: Requires visible project plus notifications:manage or policy:admin. Stable ascending id order; limit 1..200 default 50. Exposes terminal/attempt/retry metadata, endpoint slug/type only (never config/secret), recursively redacted payloads, safe failure_code/last_error, and linked latest audit event id/action. Aliases /notifications/deliveries.
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [pending, delivered, failed]
+        - name: event_type
+          in: query
+          schema:
+            type: string
+        - name: endpoint
+          in: query
+          schema:
+            type: string
+        - name: endpoint_slug
+          in: query
+          description: Alias for endpoint
+          schema:
+            type: string
+        - name: endpoint_id
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+        - name: outbox_id
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+        - name: recipient_user_id
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Bounded redacted delivery observations
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationDeliveryObservationList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: notifications:manage or policy:admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "404":
           $ref: "#/components/responses/NotFound"
 components:
@@ -6050,12 +6307,149 @@ components:
           format: date-time
     AuditEventsResponse:
       type: object
-      required: [events]
+      required: [events, total, limit, offset]
       properties:
         events:
           type: array
           items:
             $ref: "#/components/schemas/AuditEvent"
+        total:
+          type: integer
+          description: Total matching audit events before limit/offset
+        limit:
+          type: integer
+          description: Requested limit (0 means unbounded legacy behavior)
+        offset:
+          type: integer
+    NotificationOutboxObservation:
+      type: object
+      required: [id, project_id, event_type, status, retry_count, delivery_count, debounce_until, created_at, updated_at, payload]
+      properties:
+        id:
+          type: integer
+        project_id:
+          type: integer
+        event_type:
+          type: string
+        dedup_key:
+          type: string
+        status:
+          type: string
+          enum: [pending, dispatched, failed]
+        retry_count:
+          type: integer
+        delivery_count:
+          type: integer
+        failure_code:
+          type: string
+        last_error:
+          type: string
+          description: Safe redacted failure summary (never raw secrets/URLs)
+        debounce_until:
+          type: string
+          format: date-time
+        dispatched_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        payload:
+          type: object
+          additionalProperties: true
+          description: Recursively redacted payload ([REDACTED]/[REDACTED_URL], bounded)
+        audit_event_id:
+          type: integer
+        audit_action:
+          type: string
+    NotificationOutboxObservationList:
+      type: object
+      required: [outbox, total, limit, offset]
+      properties:
+        outbox:
+          type: array
+          items:
+            $ref: "#/components/schemas/NotificationOutboxObservation"
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+    NotificationDeliveryObservation:
+      type: object
+      required: [id, project_id, outbox_id, endpoint_id, endpoint_slug, endpoint_target_type, event_type, status, terminal, attempt_count, max_attempts, next_attempt_at, created_at, updated_at, payload]
+      properties:
+        id:
+          type: integer
+        project_id:
+          type: integer
+        outbox_id:
+          type: integer
+        endpoint_id:
+          type: integer
+        endpoint_slug:
+          type: string
+        endpoint_target_type:
+          type: string
+          enum: [webhook, email]
+        recipient_user_id:
+          type: integer
+        event_type:
+          type: string
+        rule_name:
+          type: string
+        status:
+          type: string
+          enum: [pending, delivered, failed]
+        terminal:
+          type: boolean
+        attempt_count:
+          type: integer
+        max_attempts:
+          type: integer
+        next_attempt_at:
+          type: string
+          format: date-time
+        failure_code:
+          type: string
+        last_error:
+          type: string
+          description: Safe redacted failure summary
+        delivered_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        payload:
+          type: object
+          additionalProperties: true
+          description: Recursively redacted payload; endpoint config/secret values are never included
+        audit_event_id:
+          type: integer
+        audit_action:
+          type: string
+    NotificationDeliveryObservationList:
+      type: object
+      required: [deliveries, total, limit, offset]
+      properties:
+        deliveries:
+          type: array
+          items:
+            $ref: "#/components/schemas/NotificationDeliveryObservation"
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
     ErrorResponse:
       type: object
       required: [error]

@@ -189,6 +189,24 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   atomic `key rotate` CLI rotation retaining previous keys, and backup/restore
   compatibility. See
   [ADR 0028](../decisions/0028-delivery-security-and-key-rotation.md).
+- **Audit export and delivery observability boundary:** project audit queries
+  support exact action and scope filters (`all|project|repo`, optional
+  `scope_id`), optional 1..1000 limit/offset pagination (omitted preserves
+  unbounded compatibility), and deterministic streaming JSONL export
+  (`format=jsonl` or `/audit-events/export`) in ascending id order with
+  `application/x-ndjson`, deterministic attachment filename, `no-store`/
+  `nosniff` headers; JSON responses add `total`/`limit`/`offset`; authorization
+  remains project-visible `policy:admin` and append-only audit triggers/update-
+  delete prohibition are unchanged. Project outbox/delivery observability
+  endpoints (`/notification-outbox`, `/notification-deliveries` plus
+  `/notifications/...` aliases) provide bounded id-ascending pages with
+  status/event/endpoint/outbox/recipient filters under visible project +
+  `notifications:manage|policy:admin`; payloads are recursively redacted
+  (`[REDACTED]`/`[REDACTED_URL]`, bounded depth/size) and errors collapse to
+  safe `failure_code`/`last_error`; delivery views expose attempt/terminal/
+  retry metadata, endpoint slug/type only (no config/secret columns), and
+  linked latest audit event ids/actions. See
+  [ADR 0029](../decisions/0029-audit-export-and-delivery-observability.md).
 - **Backup/restore boundary:** operator `backup`/`restore` CLI (and
   `internal/pdm/backup` service with injectable `objstore.Store`) snapshots the
   whole SQLite database via deterministic `VACUUM INTO`, copies objects through

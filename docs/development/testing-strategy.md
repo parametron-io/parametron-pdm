@@ -46,6 +46,16 @@ real CAD runtime, an external database, or network access.
   immutability, digest/corruption rejection, paginated List, retries/timeouts/
   cancellation/error mapping, path-style/virtual-host URL construction, TLS,
   and deterministic presigned PUT/GET flows.
+- Audit export and delivery observability coverage: store/service tests cover
+  exact action/scope/scope_id filters, limit/offset pagination/totals,
+  ascending-id streaming, policy-admin/visibility authorization and callback
+  errors; HTTP tests cover JSONL `application/x-ndjson` headers/download
+  disposition/no-store/nosniff, one-JSON-object-per-line ascending export,
+  export alias and `Accept` negotiation, invalid query/filter 400s, 401/403
+  without JSONL headers, plus outbox/delivery filters (status/event/endpoint/
+  outbox/recipient), bounded pagination/order, RBAC/visibility, audit link
+  ids/actions, recursive payload/URL redaction, safe failure classification,
+  endpoint config/secret absence, and alias routes.
 - External delivery security/key rotation coverage: local fake HTTP/TLS/SMTP
   servers and generated certs test webhook URL policy (scheme/userinfo/fragment/
   loopback/private/link-local/metadata/CGNAT/unspecified deny + explicit

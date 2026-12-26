@@ -55,6 +55,7 @@ are maintained in `parametron-docs`:
 | S3/MinIO-compatible object storage adapter and presigned URLs | [ADR 0026](../decisions/0026-s3-object-storage-adapter.md) |
 | Runner credentials, state transitions, and job cancel/retry/stale recovery | [ADR 0027](../decisions/0027-runner-credentials-and-job-lifecycle.md) |
 | Webhook/SMTP delivery security and local key rotation | [ADR 0028](../decisions/0028-delivery-security-and-key-rotation.md) |
+| Deterministic audit JSONL export and external delivery observability | [ADR 0029](../decisions/0029-audit-export-and-delivery-observability.md) |
 
 ## OpenAPI
 
