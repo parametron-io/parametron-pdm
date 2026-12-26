@@ -173,6 +173,22 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   state when present with legacy static fallback only before initialization.
   Bootstrapped admin users migrate to normal password/session/API-token
   accounts. See [ADR 0024](../decisions/0024-production-user-authentication.md).
+- **External delivery and keyring boundary:** webhook endpoints are validated
+  against an explicit egress policy (https-only and loopback/private/link-local/
+  metadata denied by default; explicit config overrides for HTTP/private local
+  targets while metadata stays denied; redirects denied by default and
+  revalidated per hop when bounded; dial-time DNS/IP validation; deterministic
+  `webhook_*` failure codes) and SMTP defaults to verified TLS (`STARTTLS`
+  required or implicit 465, TLS>=1.2, no `InsecureSkipVerify`, configurable CA
+  file/timeouts; `use_tls=false` rejected unless `smtp_allow_insecure=true` and
+  stored insecure endpoints fail closed at delivery). Delivery failures are
+  isolated from in-app notifications and audit/log/error metadata remains
+  secret/URL-redacted with `failureCode` classification. `notification.key` and
+  `presign.key` support JSON versioned keyrings with legacy hex compatibility,
+  `v1:`/`v2:<key-id>:` AES-256-GCM envelopes, multi-key presign verification,
+  atomic `key rotate` CLI rotation retaining previous keys, and backup/restore
+  compatibility. See
+  [ADR 0028](../decisions/0028-delivery-security-and-key-rotation.md).
 - **Backup/restore boundary:** operator `backup`/`restore` CLI (and
   `internal/pdm/backup` service with injectable `objstore.Store`) snapshots the
   whole SQLite database via deterministic `VACUUM INTO`, copies objects through

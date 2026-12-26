@@ -34,6 +34,11 @@ for local/S3 migration procedures.
   `presign_key_file`/`notification_key_file` paths are configured outside the
   data directory, back those files up separately (or keep the defaults) and
   restore them with matching permissions before restart.
+- Rotated JSON keyrings for `notification.key`/`presign.key` are copied and
+  restored byte-for-byte like legacy hex keys; restore preserves retained
+  previous keys so pre-rotation encrypted endpoint values remain decryptable.
+  See [ADR 0028](../decisions/0028-delivery-security-and-key-rotation.md) and
+  the key rotation section in [Local Development](local-development.md).
 
 ## Create a backup
 

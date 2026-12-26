@@ -16,6 +16,7 @@ import (
 	"parametron/internal/pdm/backup"
 	"parametron/internal/pdm/config"
 	"parametron/internal/pdm/httpapi"
+	"parametron/internal/pdm/keyring"
 	"parametron/internal/pdm/objstore"
 	"parametron/internal/pdm/service"
 	"parametron/internal/pdm/storage"
@@ -40,6 +41,9 @@ func main() {
 func run(args []string) error {
 	if len(args) > 0 && (args[0] == "backup" || args[0] == "restore") {
 		return backup.RunCLI(context.Background(), args, os.Stdout, os.Stderr)
+	}
+	if len(args) > 0 && args[0] == "key" {
+		return keyring.RunCLI(context.Background(), args[1:], os.Stdout, os.Stderr)
 	}
 	cfg, err := config.Parse(args, os.Stdout)
 	if err != nil {
@@ -76,7 +80,7 @@ func run(args []string) error {
 			return fmt.Errorf("create object data directory: %w", err)
 		}
 	}
-	presignKey, err := objstore.LoadOrCreateKey(cfg.PresignKeyFile)
+	presignKeyring, err := keyring.LoadOrCreate(cfg.PresignKeyFile)
 	if err != nil {
 		return fmt.Errorf("load presign key: %w", err)
 	}
@@ -84,23 +88,33 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("configure object storage: %w", err)
 	}
-	notificationKey, err := objstore.LoadOrCreateKey(cfg.NotificationKeyFile)
+	notificationKeyring, err := keyring.LoadOrCreate(cfg.NotificationKeyFile)
 	if err != nil {
 		return fmt.Errorf("load notification key: %w", err)
 	}
-	pdmService := service.NewWithObjectURLSigner(
+	pdmService := service.NewWithObjectURLSignerAndNotificationKeyring(
 		pdmStore,
 		filepath.Join(cfg.DataDir, "git"),
 		objects,
-		objstore.NewPresigner(presignKey, objstore.DefaultPresignTTL),
+		objstore.NewPresignerFromKeyring(presignKeyring, objstore.DefaultPresignTTL),
 		objectURLSigner,
-		notificationKey,
+		notificationKeyring,
 	)
 	if err := pdmService.EnsureBootstrapCredential(ctx, cfg.BootstrapToken, bootstrapUser); err != nil {
 		return fmt.Errorf("initialize bootstrap credential: %w", err)
 	}
 	if err := pdmService.ConfigureRunnerLifecycle(cfg.RunnerLegacyTokenEnabled, cfg.RunnerStaleAfter, cfg.RunnerOfflineAfter, cfg.JobLeaseDuration, cfg.StaleJobPolicy); err != nil {
 		return fmt.Errorf("configure runner lifecycle: %w", err)
+	}
+	if err := pdmService.ConfigureNotificationDelivery(service.NotificationDeliveryPolicy{
+		WebhookAllowHTTP:           cfg.WebhookAllowHTTP,
+		WebhookAllowPrivateTargets: cfg.WebhookAllowPrivateTargets,
+		WebhookMaxRedirects:        cfg.WebhookMaxRedirects,
+		SMTPAllowInsecure:          cfg.SMTPAllowInsecure,
+		SMTPCAFile:                 cfg.SMTPCAFile,
+		SMTPTimeout:                cfg.SMTPTimeout,
+	}); err != nil {
+		return fmt.Errorf("configure notification delivery: %w", err)
 	}
 	go runRecoveryLoop(ctx, pdmService)
 	go runNotificationLoop(ctx, pdmService)

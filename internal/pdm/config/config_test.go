@@ -49,7 +49,9 @@ func TestParseDefaultsAndExistingOverrides(t *testing.T) {
 		cfg.NotificationKeyFile != filepath.Join(DefaultDataDir, "notification.key") ||
 		!cfg.RunnerLegacyTokenEnabled || cfg.RunnerStaleAfter != DefaultRunnerStaleAfter ||
 		cfg.RunnerOfflineAfter != DefaultRunnerOfflineAfter || cfg.JobLeaseDuration != DefaultJobLeaseDuration ||
-		cfg.StaleJobPolicy != DefaultStaleJobPolicy {
+		cfg.StaleJobPolicy != DefaultStaleJobPolicy || cfg.WebhookAllowHTTP ||
+		cfg.WebhookAllowPrivateTargets || cfg.WebhookMaxRedirects != DefaultWebhookMaxRedirects ||
+		cfg.SMTPAllowInsecure || cfg.SMTPTimeout != DefaultSMTPTimeout || cfg.SMTPCAFile != "" {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 	cfg, err = Parse([]string{
@@ -459,5 +461,60 @@ func TestParseRejectsInvalidRunnerLifecycleConfiguration(t *testing.T) {
 				t.Fatalf("expected runner lifecycle config error for %s", tc.name)
 			}
 		})
+	}
+}
+
+func TestParseNotificationDeliveryPolicyConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	configPath := writeConfigTestFile(t, dir, "notify.yaml", `bootstrap_token: "boot"
+runner_token: "runner"
+webhook_allow_http: true
+webhook_allow_private_targets: true
+webhook_max_redirects: 2
+smtp_allow_insecure: true
+smtp_ca_file: "`+filepath.Join(dir, "ca.pem")+`"
+smtp_timeout: "15s"
+`)
+	cfg, err := Parse([]string{"--config", configPath}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("Parse notification policy file: %v", err)
+	}
+	if !cfg.WebhookAllowHTTP || !cfg.WebhookAllowPrivateTargets || cfg.WebhookMaxRedirects != 2 ||
+		!cfg.SMTPAllowInsecure || cfg.SMTPCAFile != filepath.Join(dir, "ca.pem") || cfg.SMTPTimeout != 15*time.Second {
+		t.Fatalf("unexpected notification policy file config: %+v", cfg)
+	}
+	t.Setenv("PDM_WEBHOOK_ALLOW_HTTP", "false")
+	t.Setenv("PDM_WEBHOOK_ALLOW_PRIVATE_TARGETS", "false")
+	t.Setenv("PDM_WEBHOOK_MAX_REDIRECTS", "3")
+	t.Setenv("PDM_SMTP_ALLOW_INSECURE", "false")
+	t.Setenv("PDM_SMTP_CA_FILE", "/tmp/env-ca.pem")
+	t.Setenv("PDM_SMTP_TIMEOUT", "9s")
+	cfg, err = Parse([]string{
+		"--config", configPath,
+		"--webhook-allow-private-targets",
+		"--webhook-max-redirects", "1",
+		"--smtp-timeout", "7s",
+	}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("Parse notification policy precedence: %v", err)
+	}
+	if cfg.WebhookAllowHTTP || !cfg.WebhookAllowPrivateTargets || cfg.WebhookMaxRedirects != 1 ||
+		cfg.SMTPAllowInsecure || cfg.SMTPCAFile != "/tmp/env-ca.pem" || cfg.SMTPTimeout != 7*time.Second {
+		t.Fatalf("unexpected notification policy precedence: %+v", cfg)
+	}
+}
+
+func TestParseRejectsInvalidNotificationDeliveryPolicy(t *testing.T) {
+	base := []string{"--bootstrap-token", "boot", "--runner-token", "runner"}
+	with := func(extra ...string) []string { return append(append([]string{}, base...), extra...) }
+	for _, args := range [][]string{
+		with("--webhook-max-redirects", "-1"),
+		with("--webhook-max-redirects", "6"),
+		with("--smtp-timeout", "0s"),
+		with("--smtp-timeout", "-1s"),
+	} {
+		if _, err := Parse(args, &bytes.Buffer{}); err == nil {
+			t.Fatalf("expected notification policy error for args %v", args)
+		}
 	}
 }

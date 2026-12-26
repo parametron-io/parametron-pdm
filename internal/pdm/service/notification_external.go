@@ -3,13 +3,10 @@ package service
 import (
 	"bytes"
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
-	"encoding/base64"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,7 +15,6 @@ import (
 	"net"
 	"net/http"
 	"net/smtp"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -58,12 +54,15 @@ type WebhookEndpointListResult struct {
 
 // WebhookDeliveryRequest is one outbound webhook HTTP request.
 type WebhookDeliveryRequest struct {
-	EndpointID int64
-	Slug       string
-	URL        string
-	Headers    map[string]string
-	Body       []byte
-	Timeout    time.Duration
+	EndpointID          int64
+	Slug                string
+	URL                 string
+	Headers             map[string]string
+	Body                []byte
+	Timeout             time.Duration
+	AllowHTTP           bool
+	AllowPrivateTargets bool
+	MaxRedirects        int
 }
 
 // WebhookTransport delivers one webhook request and returns the HTTP status.
@@ -82,6 +81,8 @@ type EmailMessage struct {
 	UseTLS   bool
 	Subject  string
 	Body     string
+	Timeout  time.Duration
+	RootCAs  *x509.CertPool
 }
 
 // EmailTransport sends one email message.
@@ -96,19 +97,55 @@ func newDefaultWebhookTransport() WebhookTransport { return httpWebhookTransport
 func (httpWebhookTransport) Deliver(ctx context.Context, request WebhookDeliveryRequest) (int, error) {
 	timeout := request.Timeout
 	if timeout <= 0 {
-		timeout = 10 * time.Second
+		timeout = defaultWebhookTimeout
 	}
-	client := &http.Client{Timeout: timeout}
-	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, request.URL, bytes.NewReader(request.Body))
+	policy := NotificationDeliveryPolicy{
+		WebhookAllowHTTP: request.AllowHTTP, WebhookAllowPrivateTargets: request.AllowPrivateTargets,
+		WebhookMaxRedirects: request.MaxRedirects,
+	}
+	parsed, err := validateWebhookURLPolicy(request.URL, policy)
 	if err != nil {
-		return 0, errors.New("webhook transport request failed")
+		return 0, err
+	}
+	transport := &http.Transport{
+		Proxy:                 nil,
+		DialContext:           validatedDialContext(policy, timeout),
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+		TLSHandshakeTimeout:   timeout,
+		ResponseHeaderTimeout: timeout,
+		DisableKeepAlives:     true,
+	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(next *http.Request, via []*http.Request) error {
+			if request.MaxRedirects <= 0 {
+				return deliveryError("webhook_redirect_denied", "webhook redirects are not allowed")
+			}
+			if len(via) > request.MaxRedirects {
+				return deliveryError("webhook_redirect_limit", "webhook redirect limit exceeded")
+			}
+			if _, err := validateWebhookURLPolicy(next.URL.String(), policy); err != nil {
+				return err
+			}
+			return nil
+		},
+	}
+	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, parsed.String(), bytes.NewReader(request.Body))
+	if err != nil {
+		return 0, deliveryError("webhook_url_invalid", "webhook request could not be built")
 	}
 	for key, value := range request.Headers {
 		httpRequest.Header.Set(key, value)
 	}
 	response, err := client.Do(httpRequest)
 	if err != nil {
-		return 0, errors.New("webhook transport failed")
+		if response != nil && response.Body != nil {
+			response.Body.Close()
+		}
+		classified := classifyWebhookNetError(err)
+		return 0, classified
 	}
 	defer response.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
@@ -121,57 +158,74 @@ func newDefaultEmailTransport() EmailTransport { return smtpEmailTransport{} }
 
 func (smtpEmailTransport) Send(ctx context.Context, message EmailMessage) error {
 	if strings.TrimSpace(message.Host) == "" || strings.TrimSpace(message.From) == "" || strings.TrimSpace(message.To) == "" {
-		return errors.New("email transport configuration is incomplete")
+		return deliveryError("smtp_config_invalid", "email transport configuration is incomplete")
 	}
 	port := message.Port
 	if port <= 0 {
 		port = 587
 	}
+	timeout := message.Timeout
+	if timeout <= 0 {
+		timeout = defaultSMTPTimeout
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	address := net.JoinHostPort(message.Host, strconv.Itoa(port))
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", address)
+	dialer := &net.Dialer{Timeout: timeout}
+	conn, err := dialer.DialContext(dialCtx, "tcp", address)
 	if err != nil {
-		return errors.New("email transport connection failed")
+		return classifySMTPError(err, "smtp_connection_failed", "email transport connection failed")
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+	if deadline, ok := dialCtx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	tlsConfig := &tls.Config{ServerName: message.Host, MinVersion: tls.VersionTLS12, RootCAs: message.RootCAs}
+	if message.UseTLS && port == 465 {
+		tlsConn := tls.Client(conn, tlsConfig)
+		if err := tlsConn.HandshakeContext(dialCtx); err != nil {
+			return classifySMTPError(err, "smtp_tls_failed", "email transport TLS verification failed")
+		}
+		conn = tlsConn
+	}
 	client, err := smtp.NewClient(conn, message.Host)
 	if err != nil {
-		return errors.New("email transport handshake failed")
+		return classifySMTPError(err, "smtp_handshake_failed", "email transport handshake failed")
 	}
 	defer client.Close()
-	if message.UseTLS {
-		if ok, _ := client.Extension("STARTTLS"); ok {
-			if err := client.StartTLS(&tls.Config{ServerName: message.Host}); err != nil {
-				return errors.New("email transport TLS failed")
-			}
+	if message.UseTLS && port != 465 {
+		if ok, _ := client.Extension("STARTTLS"); !ok {
+			return deliveryError("smtp_tls_required", "smtp server does not support STARTTLS")
+		}
+		if err := client.StartTLS(tlsConfig); err != nil {
+			return classifySMTPError(err, "smtp_tls_failed", "email transport TLS verification failed")
 		}
 	}
 	if strings.TrimSpace(message.Username) != "" {
 		auth := smtp.PlainAuth("", message.Username, message.Password, message.Host)
 		if err := client.Auth(auth); err != nil {
-			return errors.New("email transport authentication failed")
+			return classifySMTPError(err, "smtp_auth_failed", "email transport authentication failed")
 		}
 	}
 	if err := client.Mail(message.From); err != nil {
-		return errors.New("email transport sender rejected")
+		return classifySMTPError(err, "smtp_sender_rejected", "email transport sender rejected")
 	}
 	if err := client.Rcpt(message.To); err != nil {
-		return errors.New("email transport recipient rejected")
+		return classifySMTPError(err, "smtp_recipient_rejected", "email transport recipient rejected")
 	}
 	writer, err := client.Data()
 	if err != nil {
-		return errors.New("email transport data failed")
+		return classifySMTPError(err, "smtp_data_failed", "email transport data failed")
 	}
 	var content bytes.Buffer
 	fmt.Fprintf(&content, "From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n%s\r\n",
 		message.From, message.To, message.Subject, message.Body)
 	if _, err := writer.Write(content.Bytes()); err != nil {
 		_ = writer.Close()
-		return errors.New("email transport write failed")
+		return classifySMTPError(err, "smtp_data_failed", "email transport write failed")
 	}
 	if err := writer.Close(); err != nil {
-		return errors.New("email transport write failed")
+		return classifySMTPError(err, "smtp_data_failed", "email transport write failed")
 	}
 	_ = client.Quit()
 	return nil
@@ -196,52 +250,17 @@ func (s *Service) SetNotificationEmailTransport(transport EmailTransport) {
 }
 
 func (s *Service) encryptNotificationValue(plaintext string) (string, error) {
-	if plaintext == "" {
-		return "", nil
+	if s.notificationKeyring == nil {
+		return "", errors.New("notification keyring is not configured")
 	}
-	block, err := aes.NewCipher(s.notificationKey)
-	if err != nil {
-		return "", err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return "", err
-	}
-	sealed := gcm.Seal(nonce, nonce, []byte(plaintext), nil)
-	return "v1:" + base64.StdEncoding.EncodeToString(sealed), nil
+	return s.notificationKeyring.Encrypt(plaintext)
 }
 
 func (s *Service) decryptNotificationValue(encoded string) (string, error) {
-	if encoded == "" {
-		return "", nil
+	if s.notificationKeyring == nil {
+		return "", errors.New("notification keyring is not configured")
 	}
-	if !strings.HasPrefix(encoded, "v1:") {
-		return "", errors.New("unsupported encrypted value format")
-	}
-	payload, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(encoded, "v1:"))
-	if err != nil {
-		return "", err
-	}
-	block, err := aes.NewCipher(s.notificationKey)
-	if err != nil {
-		return "", err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-	if len(payload) < gcm.NonceSize() {
-		return "", errors.New("encrypted value too short")
-	}
-	plaintext, err := gcm.Open(nil, payload[:gcm.NonceSize()], payload[gcm.NonceSize():], nil)
-	if err != nil {
-		return "", err
-	}
-	return string(plaintext), nil
+	return s.notificationKeyring.Decrypt(encoded)
 }
 
 func (s *Service) loadProjectWebhookAccess(ctx context.Context, actor model.User, projectSlug string) (model.Project, projectAccess, error) {
@@ -255,7 +274,7 @@ func (s *Service) loadProjectWebhookAccess(ctx context.Context, actor model.User
 	return project, access, nil
 }
 
-func validateWebhookEndpointConfig(targetType string, config map[string]any) (map[string]any, error) {
+func (s *Service) validateWebhookEndpointConfig(targetType string, config map[string]any) (map[string]any, error) {
 	if config == nil {
 		return nil, model.NewError("invalid_webhook_endpoint", "endpoint config is required")
 	}
@@ -272,11 +291,12 @@ func validateWebhookEndpointConfig(targetType string, config map[string]any) (ma
 		if !ok || strings.TrimSpace(rawURL) == "" {
 			return nil, model.NewError("invalid_webhook_endpoint", "webhook config requires a non-empty url")
 		}
-		parsed, err := url.Parse(strings.TrimSpace(rawURL))
-		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-			return nil, model.NewError("invalid_webhook_endpoint", "webhook url must be a valid http or https URL")
+		parsed, err := validateWebhookURLPolicy(rawURL, s.notificationPolicy)
+		if err != nil {
+			code := deliveryFailureCode(err)
+			return nil, model.NewErrorWithDetails("invalid_webhook_endpoint", "webhook url is not allowed by egress policy", map[string]any{"failure_code": code})
 		}
-		normalized["url"] = strings.TrimSpace(rawURL)
+		normalized["url"] = parsed.String()
 		if timeout, exists := normalized["timeout_seconds"]; exists {
 			seconds, ok := intFromJSON(timeout)
 			if !ok || seconds < 1 || seconds > 300 {
@@ -287,7 +307,7 @@ func validateWebhookEndpointConfig(targetType string, config map[string]any) (ma
 	case "email":
 		for key, value := range config {
 			switch key {
-			case "host", "port", "from", "username", "use_tls":
+			case "host", "port", "from", "username", "use_tls", "timeout_seconds":
 			default:
 				return nil, model.NewErrorWithDetails("invalid_webhook_endpoint", "unknown email config field", map[string]any{"field": key})
 			}
@@ -317,12 +337,24 @@ func validateWebhookEndpointConfig(targetType string, config map[string]any) (ma
 			}
 			normalized["username"] = text
 		}
+		useTLSValue := true
 		if useTLS, exists := normalized["use_tls"]; exists {
 			flag, ok := useTLS.(bool)
 			if !ok {
 				return nil, model.NewError("invalid_webhook_endpoint", "email use_tls must be a boolean")
 			}
-			normalized["use_tls"] = flag
+			useTLSValue = flag
+		}
+		if !useTLSValue && !s.notificationPolicy.SMTPAllowInsecure {
+			return nil, model.NewError("invalid_webhook_endpoint", "email use_tls must be true unless smtp_allow_insecure is enabled")
+		}
+		normalized["use_tls"] = useTLSValue
+		if timeout, exists := normalized["timeout_seconds"]; exists {
+			seconds, ok := intFromJSON(timeout)
+			if !ok || seconds < 1 || seconds > 300 {
+				return nil, model.NewError("invalid_webhook_endpoint", "email timeout_seconds must be an integer between 1 and 300")
+			}
+			normalized["timeout_seconds"] = seconds
 		}
 	default:
 		return nil, model.NewError("invalid_webhook_endpoint", "target_type must be webhook or email")
@@ -395,7 +427,7 @@ func (s *Service) CreateWebhookEndpoint(ctx context.Context, actor model.User, p
 		return model.WebhookEndpoint{}, model.NewErrorWithDetails("invalid_webhook_endpoint", "endpoint slug must match ^[a-z0-9]+(?:-[a-z0-9]+)*$", map[string]any{"slug": slug})
 	}
 	targetType := strings.TrimSpace(input.TargetType)
-	config, err := validateWebhookEndpointConfig(targetType, input.Config)
+	config, err := s.validateWebhookEndpointConfig(targetType, input.Config)
 	if err != nil {
 		return model.WebhookEndpoint{}, err
 	}
@@ -503,7 +535,7 @@ func (s *Service) UpdateWebhookEndpoint(ctx context.Context, actor model.User, p
 				merged[key] = value
 			}
 		}
-		config, err := validateWebhookEndpointConfig(existing.TargetType, merged)
+		config, err := s.validateWebhookEndpointConfig(existing.TargetType, merged)
 		if err != nil {
 			return model.WebhookEndpoint{}, err
 		}
@@ -698,7 +730,7 @@ func (s *Service) processNotificationDelivery(ctx context.Context, delivery mode
 	switch endpoint.TargetType {
 	case "webhook":
 		webhookURL, _ := config["url"].(string)
-		timeout := 10 * time.Second
+		timeout := defaultWebhookTimeout
 		if configured, ok := intFromJSON(config["timeout_seconds"]); ok && configured > 0 {
 			timeout = time.Duration(configured) * time.Second
 		}
@@ -715,10 +747,19 @@ func (s *Service) processNotificationDelivery(ctx context.Context, delivery mode
 			_, _ = fmt.Fprintf(mac, "%d.%s", timestamp, delivery.PayloadJSON)
 			headers["X-Parametron-Signature"] = "sha256=" + hex.EncodeToString(mac.Sum(nil))
 		}
-		statusCode, deliverErr := s.webhookTransport.Deliver(ctx, WebhookDeliveryRequest{
-			EndpointID: endpoint.ID, Slug: endpoint.Slug, URL: webhookURL,
-			Headers: headers, Body: []byte(delivery.PayloadJSON), Timeout: timeout,
-		})
+		var statusCode int
+		var deliverErr error
+		if _, policyErr := validateWebhookURLPolicy(webhookURL, s.notificationPolicy); policyErr != nil {
+			deliverErr = policyErr
+		} else {
+			statusCode, deliverErr = s.webhookTransport.Deliver(ctx, WebhookDeliveryRequest{
+				EndpointID: endpoint.ID, Slug: endpoint.Slug, URL: webhookURL,
+				Headers: headers, Body: []byte(delivery.PayloadJSON), Timeout: timeout,
+				AllowHTTP:           s.notificationPolicy.WebhookAllowHTTP,
+				AllowPrivateTargets: s.notificationPolicy.WebhookAllowPrivateTargets,
+				MaxRedirects:        s.notificationPolicy.WebhookMaxRedirects,
+			})
+		}
 		if deliverErr == nil && statusCode >= 200 && statusCode < 300 {
 			deliveredAt := now.UTC().Format(time.RFC3339Nano)
 			if err := s.store.CompleteNotificationDelivery(ctx, store.CompleteNotificationDeliveryParams{
@@ -737,6 +778,7 @@ func (s *Service) processNotificationDelivery(ctx context.Context, delivery mode
 			return true, nil
 		}
 		message := "webhook returned non-success status"
+		failureCode := deliveryFailureCode(deliverErr)
 		if deliverErr != nil {
 			message = deliverErr.Error()
 		} else {
@@ -744,18 +786,22 @@ func (s *Service) processNotificationDelivery(ctx context.Context, delivery mode
 		}
 		message = sanitizeNotificationError(message, secret, webhookURL)
 		return s.failDeliveryAttempt(ctx, delivery, &endpoint, func(terminal bool, attempt int, next time.Time, lastError string) store.CompleteNotificationDeliveryParams {
+			metadata := map[string]any{
+				"deliveryId": delivery.ID, "endpointId": endpoint.ID, "endpointSlug": endpoint.Slug,
+				"eventType": delivery.EventType, "rule": delivery.RuleName,
+				"attemptCount": attempt, "terminal": terminal, "error": lastError,
+			}
+			if failureCode != "" {
+				metadata["failureCode"] = failureCode
+			}
 			return store.CompleteNotificationDeliveryParams{
 				DeliveryID: delivery.ID, ProjectID: delivery.ProjectID, Status: statusForDeliveryAttempt(terminal),
 				AttemptCount: attempt, NextAttemptAt: next, LastError: lastError,
-				AuditAction: "notification.webhook_failed",
-				AuditMetadata: map[string]any{
-					"deliveryId": delivery.ID, "endpointId": endpoint.ID, "endpointSlug": endpoint.Slug,
-					"eventType": delivery.EventType, "rule": delivery.RuleName,
-					"attemptCount": attempt, "terminal": terminal, "error": lastError,
-				},
-				Now: now,
+				AuditAction:   "notification.webhook_failed",
+				AuditMetadata: metadata,
+				Now:           now,
 			}
-		}, now, message, false)
+		}, now, message, terminalDeliveryFailure(failureCode))
 	case "email":
 		var recipient *model.User
 		if delivery.RecipientUserID != nil {
@@ -786,6 +832,30 @@ func (s *Service) processNotificationDelivery(ctx context.Context, delivery mode
 		if configured, ok := config["use_tls"].(bool); ok {
 			useTLS = configured
 		}
+		if !useTLS && !s.notificationPolicy.SMTPAllowInsecure {
+			insecureErr := deliveryError("smtp_insecure_transport_denied", "insecure SMTP transport is not allowed")
+			return s.failDeliveryAttempt(ctx, delivery, &endpoint, func(terminal bool, attempt int, next time.Time, lastError string) store.CompleteNotificationDeliveryParams {
+				return store.CompleteNotificationDeliveryParams{
+					DeliveryID: delivery.ID, ProjectID: delivery.ProjectID, Status: "failed",
+					AttemptCount: attempt, NextAttemptAt: next, LastError: lastError,
+					AuditAction: "notification.email_failed",
+					AuditMetadata: map[string]any{
+						"deliveryId": delivery.ID, "endpointId": endpoint.ID, "endpointSlug": endpoint.Slug,
+						"eventType": delivery.EventType, "rule": delivery.RuleName,
+						"recipientUserId": recipient.ID, "attemptCount": attempt,
+						"terminal": true, "error": lastError, "failureCode": "smtp_insecure_transport_denied",
+					},
+					Now: now,
+				}
+			}, now, sanitizeNotificationError(insecureErr.Error(), secret, host, from, username, recipient.Email), true)
+		}
+		timeout := s.notificationPolicy.SMTPTimeout
+		if timeout <= 0 {
+			timeout = defaultSMTPTimeout
+		}
+		if configured, ok := intFromJSON(config["timeout_seconds"]); ok && configured > 0 {
+			timeout = time.Duration(configured) * time.Second
+		}
 		subject := "[Parametron] " + delivery.EventType
 		body := delivery.PayloadJSON
 		var payloadMap map[string]any
@@ -801,6 +871,7 @@ func (s *Service) processNotificationDelivery(ctx context.Context, delivery mode
 		sendErr := s.emailTransport.Send(ctx, EmailMessage{
 			Host: host, Port: port, From: from, To: recipient.Email,
 			Username: username, Password: secret, UseTLS: useTLS, Subject: subject, Body: body,
+			Timeout: timeout, RootCAs: s.smtpRootCAs,
 		})
 		if sendErr == nil {
 			deliveredAt := now.UTC().Format(time.RFC3339Nano)
@@ -819,21 +890,26 @@ func (s *Service) processNotificationDelivery(ctx context.Context, delivery mode
 			}
 			return true, nil
 		}
+		failureCode := deliveryFailureCode(sendErr)
 		message := sanitizeNotificationError(sendErr.Error(), secret, host, from, username, recipient.Email)
 		return s.failDeliveryAttempt(ctx, delivery, &endpoint, func(terminal bool, attempt int, next time.Time, lastError string) store.CompleteNotificationDeliveryParams {
+			metadata := map[string]any{
+				"deliveryId": delivery.ID, "endpointId": endpoint.ID, "endpointSlug": endpoint.Slug,
+				"eventType": delivery.EventType, "rule": delivery.RuleName,
+				"recipientUserId": recipient.ID, "attemptCount": attempt,
+				"terminal": terminal, "error": lastError,
+			}
+			if failureCode != "" {
+				metadata["failureCode"] = failureCode
+			}
 			return store.CompleteNotificationDeliveryParams{
 				DeliveryID: delivery.ID, ProjectID: delivery.ProjectID, Status: statusForDeliveryAttempt(terminal),
 				AttemptCount: attempt, NextAttemptAt: next, LastError: lastError,
-				AuditAction: "notification.email_failed",
-				AuditMetadata: map[string]any{
-					"deliveryId": delivery.ID, "endpointId": endpoint.ID, "endpointSlug": endpoint.Slug,
-					"eventType": delivery.EventType, "rule": delivery.RuleName,
-					"recipientUserId": recipient.ID, "attemptCount": attempt,
-					"terminal": terminal, "error": lastError,
-				},
-				Now: now,
+				AuditAction:   "notification.email_failed",
+				AuditMetadata: metadata,
+				Now:           now,
 			}
-		}, now, message, false)
+		}, now, message, terminalDeliveryFailure(failureCode))
 	default:
 		return s.failDeliveryAttempt(ctx, delivery, &endpoint, nil, now, "unsupported endpoint target type", true)
 	}

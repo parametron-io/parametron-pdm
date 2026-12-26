@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -15,6 +16,7 @@ import (
 
 	"parametron/internal/pdm/audit"
 	"parametron/internal/pdm/gitstore"
+	"parametron/internal/pdm/keyring"
 	"parametron/internal/pdm/model"
 	"parametron/internal/pdm/objstore"
 	"parametron/internal/pdm/store"
@@ -23,17 +25,19 @@ import (
 // Service coordinates domain validation, persistence, object storage, and bare
 // Git repository operations.
 type Service struct {
-	store            *store.Store
-	gitRoot          string
-	objects          objstore.Store
-	presigner        *objstore.Presigner
-	urlSigner        objstore.URLSigner
-	locks            *branchLocker
-	pickSemaphore    chan struct{}
-	notifications    *notificationHub
-	notificationKey  []byte
-	webhookTransport WebhookTransport
-	emailTransport   EmailTransport
+	store               *store.Store
+	gitRoot             string
+	objects             objstore.Store
+	presigner           *objstore.Presigner
+	urlSigner           objstore.URLSigner
+	locks               *branchLocker
+	pickSemaphore       chan struct{}
+	notifications       *notificationHub
+	notificationKeyring *keyring.Keyring
+	notificationPolicy  NotificationDeliveryPolicy
+	smtpRootCAs         *x509.CertPool
+	webhookTransport    WebhookTransport
+	emailTransport      EmailTransport
 
 	runnerLegacyTokenEnabled bool
 	runnerStaleAfter         time.Duration
@@ -60,12 +64,28 @@ func NewWithNotificationKey(st *store.Store, gitRoot string, objects objstore.St
 // object URLs use urlSigner (nil defaults to the local presigner). S3 mode
 // passes a direct S3 SigV4 presigner here.
 func NewWithObjectURLSigner(st *store.Store, gitRoot string, objects objstore.Store, presigner *objstore.Presigner, urlSigner objstore.URLSigner, notificationKey []byte) *Service {
-	key := make([]byte, 32)
-	if len(notificationKey) > 0 {
-		sum := sha256.Sum256(notificationKey)
-		copy(key, sum[:])
+	raw := notificationKey
+	if len(raw) == 0 {
+		raw = make([]byte, 32)
+		_, _ = rand.Read(raw)
+	}
+	return NewWithObjectURLSignerAndNotificationKeyring(st, gitRoot, objects, presigner, urlSigner, keyring.NewSingle(keyring.LegacyID, raw))
+}
+
+// NewWithObjectURLSignerAndNotificationKeyring builds a Service using a raw
+// local notification keyring. Each raw key is derived with SHA-256 exactly like
+// legacy notification keys so v1 values remain decryptable across rotation.
+func NewWithObjectURLSignerAndNotificationKeyring(st *store.Store, gitRoot string, objects objstore.Store, presigner *objstore.Presigner, urlSigner objstore.URLSigner, rawNotificationKeyring *keyring.Keyring) *Service {
+	derived := (*keyring.Keyring)(nil)
+	if rawNotificationKeyring != nil {
+		derived = rawNotificationKeyring.Derive(func(raw []byte) []byte {
+			sum := sha256.Sum256(raw)
+			return sum[:]
+		})
 	} else {
+		key := make([]byte, 32)
 		_, _ = rand.Read(key)
+		derived = keyring.NewSingle(keyring.LegacyID, key)
 	}
 	if urlSigner == nil {
 		urlSigner = presigner
@@ -79,7 +99,8 @@ func NewWithObjectURLSigner(st *store.Store, gitRoot string, objects objstore.St
 		locks:                    newBranchLocker(),
 		pickSemaphore:            make(chan struct{}, 4),
 		notifications:            newNotificationHub(),
-		notificationKey:          key,
+		notificationKeyring:      derived,
+		notificationPolicy:       defaultNotificationDeliveryPolicy(),
 		webhookTransport:         newDefaultWebhookTransport(),
 		emailTransport:           newDefaultEmailTransport(),
 		runnerLegacyTokenEnabled: true,
