@@ -46,6 +46,19 @@ real CAD runtime, an external database, or network access.
   immutability, digest/corruption rejection, paginated List, retries/timeouts/
   cancellation/error mapping, path-style/virtual-host URL construction, TLS,
   and deterministic presigned PUT/GET flows.
+- Real Engine+FreeCAD release gate coverage:
+  `internal/pdm/e2e/release_gate_test.go` skips by default and fails explicitly
+  when `PARAMETRON_RELEASE_GATE=1` prerequisites are missing; when enabled it
+  runs real Engine CLI + real FreeCAD jobs through Runner/PDM HTTP API and
+  asserts checkout/check-in, artifact checksums, runtime manifest parameter
+  assignments/target mutations, raw runtime schema-1 success, record-package
+  ingestion/query normalized-vs-raw boundaries, notifications/audit JSONL,
+  deterministic DSL/relocation-stable checksums and record summaries without
+  `.FCStd` byte comparison, and CLI backup/verify/restore persistence.
+  `scripts/run_real_release_gate.py` wrapper unit behavior is exercised by
+  prerequisite failure checks (missing repo/nix/LFS pointer/FreeCAD smoke) and
+  full local gate execution; `.github/workflows/release-gate.yml` wires it into
+  release validation while default `test-suite.yml` stays hermetic.
 - Project/repository lifecycle coverage: service tests cover project/repository
   name/description/slug/visibility updates, RBAC/validation/uniqueness,
   project visibility ceiling and config-repo visibility sync, config-repo

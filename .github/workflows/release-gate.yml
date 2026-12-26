@@ -1,0 +1,65 @@
+name: Real Engine+FreeCAD release gate
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    types:
+      - labeled
+
+permissions:
+  contents: read
+
+jobs:
+  release-gate:
+    name: Real Engine+FreeCAD PDM release gate
+    if: github.event_name != 'pull_request' || github.event.label.name == 'release-gate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out PDM repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+
+      - name: Check out Engine CLI source
+        uses: actions/checkout@v6
+        with:
+          repository: parametron-io/parametron-engine
+          path: engine-src
+          fetch-depth: 1
+          lfs: false
+
+      - name: Check out real FreeCAD runtime source
+        uses: actions/checkout@v6
+        with:
+          repository: parametron-io/parametron-freecad
+          path: freecad-src
+          fetch-depth: 1
+          lfs: true
+
+      - name: Run real Engine+FreeCAD PDM release gate
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/release-gate-workspace"
+          nix develop --command python3 scripts/run_real_release_gate.py \
+            --engine-repo "$GITHUB_WORKSPACE/engine-src" \
+            --freecad-repo "$GITHUB_WORKSPACE/freecad-src" \
+            --workspace "$GITHUB_WORKSPACE/release-gate-workspace" \
+            --report "$GITHUB_WORKSPACE/release-gate-workspace/release-gate-report.json" \
+            --timeout 1500
+
+      - name: Upload release gate reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdm-real-release-gate-report
+          path: |
+            release-gate-workspace/release-gate-report.json
+            release-gate-workspace/release-gate-report.harness.json
+          if-no-files-found: warn

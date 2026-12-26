@@ -126,6 +126,23 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   mutation emits durable `issue.*` audit/domain events in the same transaction
   for downstream workflow/notification integration. See
   [ADR 0012](../decisions/0012-workitem-core-issues.md).
+- **Real Engine+FreeCAD release gate boundary:**
+  `internal/pdm/e2e/release_gate_test.go` is an opt-in (`PARAMETRON_RELEASE_GATE=1`)
+  hermetic-by-default gate exercising the real product path through PDM HTTP
+  API + Runner + real Engine CLI + real `parametron-freecad`/FreeCAD 1.1.4.
+  `scripts/run_real_release_gate.py` resolves/builds sibling Engine/FreeCAD
+  runtimes and PDM CLI via Nix conventions, validates real FreeCAD 1.1.4 smoke
+  and canonical fixture integrity (rejects LFS pointers/fingerprint mismatch),
+  runs the Go gate, validates its harness report, and writes a provenance
+  report; missing prerequisites fail explicitly. The gate covers checkout/
+  check-in, two real jobs with uploaded artifact checksums, runtime manifest
+  parameters/target mutations, normalized/raw record-package boundaries and
+  query APIs, notifications/audit JSONL, deterministic DSL/relocation-stable
+  evidence (not `.FCStd` bytes), and CLI backup/verify/restore validation.
+  `.github/workflows/release-gate.yml` wires it to manual dispatch, `v*` tags,
+  and `release-gate`-labeled PRs while default CI remains hermetic. See
+  [ADR 0033](../decisions/0033-real-engine-freecad-release-gate.md) and the
+  [Release Gate Guide](release-gate.md).
 - **Project/repository lifecycle boundary:** migration 0019 adds project/
   repository `description`/`name` metadata, `archived_at`, `deleted_at` and
   fork `forked_from_source_deleted_at`. PATCH updates require visible entity +

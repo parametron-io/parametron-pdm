@@ -68,3 +68,6 @@ Thumbs.db
 .claude/
 .codex/
 .direnv/
+
+# Local release gate evidence workspace
+/release-gate-workspace/
