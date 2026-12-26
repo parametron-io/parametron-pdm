@@ -160,8 +160,12 @@ func buildIngestPackage(t *testing.T, fx fixture, artifactContent []byte) ingest
 
 func pickRecordJob(t *testing.T, fx fixture, repoID int64, commit string) (model.Job, string) {
 	t.Helper()
+	runnerName := "runner-records"
+	if len(commit) >= 8 {
+		runnerName += "-" + commit[:8]
+	}
 	runner := registerTestRunner(t, fx, "runner-token", service.RunnerRegistrationInput{
-		Name: "runner-records", OS: "linux", EngineVersion: "dev", Adapters: []string{"freecad"},
+		Name: runnerName, OS: "linux", EngineVersion: "dev", Adapters: []string{"freecad"},
 		LicenseSlots: 1, Scope: "global",
 	})
 	job := createTestJob(t, fx, repoID, service.CreateJobInput{

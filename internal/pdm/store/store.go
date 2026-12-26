@@ -370,7 +370,8 @@ func (s *Store) CreateRepository(
 // GetRepositoryBySlug loads one repository by project slug and repository slug.
 func (s *Store) GetRepositoryBySlug(ctx context.Context, projectSlug, repoSlug string) (model.Repository, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT r.id, r.project_id, r.slug, r.default_branch, r.visibility, r.is_config_repo, r.created_at
+		`SELECT r.id, r.project_id, r.slug, r.default_branch, r.visibility, r.is_config_repo,
+		        r.forked_from_repo_id, r.forked_from_label, r.forked_from_sha, r.created_at
 		 FROM repositories r
 		 JOIN projects p ON p.id = r.project_id
 		 WHERE p.slug = ? AND r.slug = ?`, projectSlug, repoSlug,
@@ -392,7 +393,8 @@ func (s *Store) ListRepositories(ctx context.Context, projectSlug string) ([]mod
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT r.id, r.project_id, r.slug, r.default_branch, r.visibility, r.is_config_repo, r.created_at
+		`SELECT r.id, r.project_id, r.slug, r.default_branch, r.visibility, r.is_config_repo,
+		        r.forked_from_repo_id, r.forked_from_label, r.forked_from_sha, r.created_at
 		 FROM repositories r
 		 JOIN projects p ON p.id = r.project_id
 		 WHERE p.slug = ?
@@ -449,6 +451,8 @@ func scanRepository(row scanner) (model.Repository, error) {
 	var repository model.Repository
 	var visibility string
 	var isConfigRepo int
+	var forkedFromRepoID sql.NullInt64
+	var forkedFromLabel, forkedFromSHA sql.NullString
 	if err := row.Scan(
 		&repository.ID,
 		&repository.ProjectID,
@@ -456,12 +460,25 @@ func scanRepository(row scanner) (model.Repository, error) {
 		&repository.DefaultBranch,
 		&visibility,
 		&isConfigRepo,
+		&forkedFromRepoID,
+		&forkedFromLabel,
+		&forkedFromSHA,
 		&repository.CreatedAt,
 	); err != nil {
 		return model.Repository{}, err
 	}
 	repository.Visibility = model.Visibility(visibility)
 	repository.IsConfigRepo = isConfigRepo != 0
+	if forkedFromRepoID.Valid {
+		value := forkedFromRepoID.Int64
+		repository.ForkedFromRepoID = &value
+	}
+	if forkedFromLabel.Valid {
+		repository.ForkedFromLabel = forkedFromLabel.String
+	}
+	if forkedFromSHA.Valid {
+		repository.ForkedFromSHA = forkedFromSHA.String
+	}
 	return repository, nil
 }
 

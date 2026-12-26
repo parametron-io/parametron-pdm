@@ -177,6 +177,44 @@ the oldest eligible queued job (scope, engine version, adapter capability, and
 license-slot checks) and returns a short-lived job-scoped token used for
 artifact upload targets and completion.
 
+### Hard Fork and Intentional Two-Stage Sync
+
+Hard fork creates an independent repository with provenance
+(`forkedFromRepoId`/`forkedFromLabel`/`forkedFromSha`), copied bare Git
+branches/objects, a provenance tag `forked-from/<sourceProject>/<sourceSlug>`,
+and copied lfs/artifact/record-package data. Config repos cannot be forked;
+internal/public forks cannot come from private source repos; target visibility
+ceiling, source read/target admin permissions, and target project storage quota
+are enforced atomically.
+
+```bash
+# Independent hard fork into target project
+curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"project":"customer-a","slug":"part-x-fork"}' \
+  http://127.0.0.1:8080/api/v1/repos/$REPO/fork
+
+# Stage 1: deterministic preview plan (commits, changed files, conflicts, records)
+curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' -d '{}' \
+  http://127.0.0.1:8080/api/v1/repos/$FORK_REPO/sync/preview
+
+# Stage 2: explicit confirmation opens snapshot tag + sync branch + PR
+curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"plan_id":1,"confirm":true}' \
+  http://127.0.0.1:8080/api/v1/repos/$FORK_REPO/sync/apply
+# Conflicts require explicit resolution: "resolution":"source" or "target"
+```
+
+Preview stores a plan with deterministic `plan_hash` and never changes fork
+refs/PRs. Apply requires `confirm=true`, verifies source/target heads (stale
+plans return `409 sync_plan_stale` and are marked stale), rejects unresolved
+conflicts with `409 sync_conflict` + audit, preserves the pre-sync target head
+as `sync-snapshot-<planHash12>`, creates a two-parent merge commit on
+`sync/<sourceSlug>-<planID>`, and opens a PR through the existing PR workflow.
+The fork target branch is not mutated directly; copied source record/artifact
+context is quota-checked and audited (`repo.forked`, `repo.synced`). Replaying
+an applied plan returns the same plan/PR idempotently. No background/automatic
+synchronization exists.
+
 ### Project Storage Quota
 
 Project `storage_quota_bytes` limits distinct content digests referenced by

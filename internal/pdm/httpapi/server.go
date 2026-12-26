@@ -81,6 +81,10 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("PATCH /api/v1/repos/{repo}/metadata", h.authenticate(http.HandlerFunc(h.patchRepositoryMetadata)))
 	mux.Handle("GET /api/v1/repos/{repo}/branches", h.authenticate(http.HandlerFunc(h.listBranches)))
 	mux.Handle("POST /api/v1/repos/{repo}/branches", h.authenticate(http.HandlerFunc(h.createBranch)))
+	mux.Handle("POST /api/v1/repos/{repo}/fork", h.authenticate(http.HandlerFunc(h.forkRepository)))
+	mux.Handle("POST /api/v1/repos/{repo}/sync/preview", h.authenticate(http.HandlerFunc(h.previewRepoSync)))
+	mux.Handle("POST /api/v1/repos/{repo}/sync/apply", h.authenticate(http.HandlerFunc(h.applyRepoSync)))
+	mux.Handle("GET /api/v1/repos/{repo}/sync/plans/{id}", h.authenticate(http.HandlerFunc(h.getRepoSyncPlan)))
 	mux.Handle("GET /api/v1/repos/{repo}/branches/{name...}", h.authenticate(http.HandlerFunc(h.getBranch)))
 	mux.Handle("DELETE /api/v1/repos/{repo}/branches/{name...}", h.authenticate(http.HandlerFunc(h.deleteBranch)))
 	mux.Handle("GET /api/v1/repos/{repo}/work-items", h.authenticate(http.HandlerFunc(h.listWorkItems)))
@@ -842,15 +846,15 @@ func statusForCode(code string) int {
 		"invalid_dependency_graph", "invalid_transfer_target",
 		"invalid_issue_type", "invalid_work_item_fields", "invalid_relation", "invalid_comment",
 		"invalid_pull_request", "invalid_review", "invalid_resolution", "invalid_repo_metadata",
-		"record_package_invalid":
+		"record_package_invalid", "config_repo_fork_prohibited", "not_a_fork", "sync_confirmation_required":
 		return http.StatusBadRequest
-	case "forbidden", "invalid_presigned_url":
+	case "forbidden", "invalid_presigned_url", "fork_visibility_exceeds_source":
 		return http.StatusForbidden
 	case "invalid_job_token":
 		return http.StatusUnauthorized
 	case "not_found", "object_not_found", "config_repo_not_found", "team_not_found", "user_not_found", "branch_not_found",
 		"dependency_graph_not_found", "work_item_not_found", "relation_not_found",
-		"record_not_found", "record_package_not_found":
+		"record_not_found", "record_package_not_found", "fork_source_not_found", "sync_plan_not_found":
 		return http.StatusNotFound
 	case "project_exists", "repository_exists", "stale_base", "lock_conflict", "lock_not_held",
 		"idempotency_conflict", "request_hash_mismatch", "path_exists", "path_not_found",
@@ -859,7 +863,8 @@ func statusForCode(code string) int {
 		"relation_exists", "relation_cycle", "invalid_work_item_state", "conflict",
 		"merge_conflict", "approval_required", "config_repo_pr_required",
 		"workflow_guard_failed", "workflow_transition_not_allowed", "workflow_action_failed",
-		"record_package_conflict", "quota_exceeded":
+		"record_package_conflict", "quota_exceeded", "sync_conflict", "sync_plan_stale",
+		"sync_up_to_date", "sync_plan_not_pending", "sync_base_invalid":
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError

@@ -43,6 +43,7 @@ are maintained in `parametron-docs`:
 | Engine record-package ingestion boundary (canonical policy pointer) | [ADR 0016](../decisions/0016-record-package-ingestion-boundary.md) |
 | Durable Engine record-package ingestion and query APIs | [ADR 0017](../decisions/0017-record-package-ingestion-and-query.md) |
 | Deterministic project storage quota enforcement | [ADR 0018](../decisions/0018-storage-quota-enforcement.md) |
+| Hard fork provenance and two-stage intentional sync | [ADR 0019](../decisions/0019-hard-fork-and-sync.md) |
 
 ## OpenAPI
 
