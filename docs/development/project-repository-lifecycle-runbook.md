@@ -1,5 +1,9 @@
 # Project / Repository Lifecycle Operator Runbook
 
+> See the [Production Operations Runbook](production-operations-runbook.md) for
+> the complete deployment, backup schedule, upgrade, monitoring, and incident
+> recovery context.
+
 Safe rename, archive, and deletion/retention procedures for production PDM
 administration. Contract details live in
 [ADR 0032](../decisions/0032-project-repository-lifecycle.md). All lifecycle

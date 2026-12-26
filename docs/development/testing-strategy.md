@@ -370,6 +370,13 @@ real CAD runtime, an external database, or network access.
   completion rejection and job-token retry, and HTTP quota
   create/read/update/validation/RBAC/audit coverage.
 
+## Production Operations Documentation
+
+Operational deployment, monitoring, backup schedule, upgrade/rollback, and
+incident-recovery procedures are owned by the
+[Production Operations Runbook](production-operations-runbook.md); verification
+commands and test layers remain canonical in this document.
+
 ## Future Layers
 
 Phase 1 tasks are complete. Later phases cover WorkItems/PR workflow, RBAC and

@@ -63,9 +63,9 @@ read-only states, soft-delete retention with active-work/force safety checks,
 config-repository protection and fork/sync provenance preservation, an
 explicit opt-in real Engine+FreeCAD cross-repository release gate with
 CLI backup/restore validation, opt-in bounded load/soak, failure-injection,
-and migration/backup/key-rotation validation stages, and append-only audit
-events. The canonical design and ownership documents live in
-`parametron-docs`:
+and migration/backup/key-rotation validation stages, a complete production
+deployment/operations runbook, and append-only audit events. The canonical
+design and ownership documents live in `parametron-docs`:
 
 - [PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md)
 - [System Overview](https://github.com/parametron-io/parametron-docs/blob/main/docs/architecture/system-overview.md)
@@ -103,7 +103,8 @@ repository.
 
 ## Development
 
-See [Local Development](docs/development/local-development.md),
+See the [Production Operations Runbook](docs/development/production-operations-runbook.md),
+[Local Development](docs/development/local-development.md),
 [Testing Strategy](docs/development/testing-strategy.md), and the
 [Documentation Map](docs/development/docs-map.md).
 

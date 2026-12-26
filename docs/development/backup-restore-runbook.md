@@ -1,5 +1,10 @@
 # Hybrid Backup and Restore Runbook
 
+> This document is the canonical owner for backup format, verification checks,
+> restore target safety, error codes, and S3 backup/restore. Deployment,
+> backup scheduling, offsite copy, upgrade/rollback, and incident playbooks are
+> coordinated by the [Production Operations Runbook](production-operations-runbook.md).
+
 PDM hybrid backups cover the complete durable state: SQLite (`pdm.db` with all
 Phase 1/2/3 tables), content-addressed object storage, bare Git repositories and
 refs, and optional local key files (`notification.key`, `presign.key`).

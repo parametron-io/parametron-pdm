@@ -1,5 +1,8 @@
 # Production Validation Targets
 
+> Part of [Release validation](production-operations-runbook.md#release-validation)
+> in the Production Operations Runbook.
+
 This document defines the opt-in, bounded production validation targets for
 load/soak, failure injection, and upgrade/backup compatibility. The default
 `go test ./...` suite stays fast and hermetic: every validation test skips
