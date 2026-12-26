@@ -46,6 +46,21 @@ real CAD runtime, an external database, or network access.
   immutability, digest/corruption rejection, paginated List, retries/timeouts/
   cancellation/error mapping, path-style/virtual-host URL construction, TLS,
   and deterministic presigned PUT/GET flows.
+- Project/repository lifecycle coverage: service tests cover project/repository
+  name/description/slug/visibility updates, RBAC/validation/uniqueness,
+  project visibility ceiling and config-repo visibility sync, config-repo
+  slug/name protection, idempotent archive/unarchive read-only refusal matrix,
+  default vs `include_archived` listings, confirmed delete
+  (`confirmation_required`), active lock/job/open-PR refusals, `force_required`
+  for fork/sync provenance and populated projects, config-repo delete
+  protection, config-only project delete without force, soft-delete retention
+  rows/objects/quota release/slug reuse, fork provenance label/SHA/source-
+  deleted marker and sync `fork_source_not_found`, and lifecycle audit actions;
+  HTTP tests cover PATCH/archive/unarchive/DELETE routes, query/body delete
+  forms, 400/401/403/404/409 mappings, list visibility, active-lock refusal,
+  config protection, slug reuse and audit evidence; backup tests verify
+  soft-deleted tombstones, fork marker and retained objects survive
+  backup/verify/restore; storage tests assert 19 migrations.
 - Read-only repository browsing coverage: gitstore tests cover commit
   metadata/parents/order/pagination, literal file lookup/LFS binary detection,
   root/commit changed paths and text diffs, commit-id/path confinement;

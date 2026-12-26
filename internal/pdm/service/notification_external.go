@@ -268,6 +268,9 @@ func (s *Service) loadProjectWebhookAccess(ctx context.Context, actor model.User
 	if err != nil {
 		return model.Project{}, projectAccess{}, err
 	}
+	if access.Archived {
+		return model.Project{}, projectAccess{}, model.ErrProjectArchived
+	}
 	if !access.Visible || !access.allows(PermissionNotificationsManage) {
 		return model.Project{}, projectAccess{}, model.ErrForbidden
 	}

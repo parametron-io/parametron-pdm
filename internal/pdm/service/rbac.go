@@ -44,18 +44,35 @@ type projectAccess struct {
 	BootstrapOwner bool
 	Member         bool
 	Visible        bool
+	Archived       bool
 	Teams          map[string]struct{}
 	Permissions    map[string]struct{}
 	Compiled       policypkg.CompiledPolicy
 	HasPolicy      bool
 }
 
-func (a projectAccess) allows(permission string) bool {
+func archiveReadOnlyPermission(permission string) bool {
+	switch permission {
+	case PermissionRepoRead, PermissionWorkItemsRead, PermissionNotificationsRead:
+		return true
+	default:
+		return false
+	}
+}
+
+func (a projectAccess) allowsIgnoringArchive(permission string) bool {
 	if a.Admin || a.BootstrapOwner {
 		return true
 	}
 	_, ok := a.Permissions[permission]
 	return ok
+}
+
+func (a projectAccess) allows(permission string) bool {
+	if a.Archived && !archiveReadOnlyPermission(permission) {
+		return false
+	}
+	return a.allowsIgnoringArchive(permission)
 }
 
 type repoAccessDecision struct {
@@ -64,12 +81,21 @@ type repoAccessDecision struct {
 	ReadAllowed     bool
 	Hidden          bool
 	ReadOnly        bool
+	Archived        bool
+	ArchivedSource  string
 	Status          string
 	Permissions     map[string]struct{}
 	FullPermissions map[string]struct{}
 }
 
-func (d repoAccessDecision) allows(permission string) bool {
+func (d repoAccessDecision) archivedError() error {
+	if d.ArchivedSource == "project" {
+		return model.ErrProjectArchived
+	}
+	return model.ErrRepositoryArchived
+}
+
+func (d repoAccessDecision) allowsIgnoringArchive(permission string) bool {
 	if d.Project.Admin || d.Project.BootstrapOwner {
 		return true
 	}
@@ -83,7 +109,17 @@ func (d repoAccessDecision) allows(permission string) bool {
 	return ok
 }
 
+func (d repoAccessDecision) allows(permission string) bool {
+	if d.Archived && !archiveReadOnlyPermission(permission) {
+		return false
+	}
+	return d.allowsIgnoringArchive(permission)
+}
+
 func (d repoAccessDecision) allowsIgnoringReadOnly(permission string) bool {
+	if d.Archived && !archiveReadOnlyPermission(permission) {
+		return false
+	}
 	if d.Project.Admin || d.Project.BootstrapOwner {
 		return true
 	}
@@ -112,6 +148,7 @@ func (s *Service) loadCompiledPolicy(ctx context.Context, projectID int64) (poli
 func (s *Service) evaluateProjectAccess(ctx context.Context, actor model.User, project model.Project) (projectAccess, error) {
 	access := projectAccess{
 		Owner:       actor.ID > 0 && actor.ID == project.OwnerID,
+		Archived:    project.ArchivedAt != nil,
 		Teams:       map[string]struct{}{},
 		Permissions: map[string]struct{}{},
 	}
@@ -183,6 +220,12 @@ func (s *Service) evaluateRepoAccessWithAccess(
 		Project:         access,
 		Permissions:     map[string]struct{}{},
 		FullPermissions: map[string]struct{}{},
+		Archived:        access.Archived || repo.ArchivedAt != nil,
+	}
+	if access.Archived {
+		decision.ArchivedSource = "project"
+	} else if repo.ArchivedAt != nil {
+		decision.ArchivedSource = "repository"
 	}
 	if access.Admin {
 		decision.Visible = true
@@ -341,10 +384,13 @@ func (s *Service) requireLoadedRepoPermission(ctx context.Context, actor model.U
 	if err != nil {
 		return repoAccessDecision{}, err
 	}
+	if decision.Archived && !archiveReadOnlyPermission(permission) {
+		return repoAccessDecision{}, decision.archivedError()
+	}
 	if !decision.allows(permission) {
 		return repoAccessDecision{}, model.ErrForbidden
 	}
-	if repo.IsConfigRepo && !decision.allows(PermissionPolicyAdmin) {
+	if repo.IsConfigRepo && !(decision.allows(PermissionPolicyAdmin) || (decision.Archived && archiveReadOnlyPermission(permission) && decision.allowsIgnoringArchive(PermissionPolicyAdmin))) {
 		return repoAccessDecision{}, model.ErrForbidden
 	}
 	return decision, nil

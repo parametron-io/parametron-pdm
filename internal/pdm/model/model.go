@@ -72,6 +72,10 @@ var (
 	ErrRelationExists              = NewError("relation_exists", "work item relation already exists")
 	ErrRelationNotFound            = NewError("relation_not_found", "work item relation not found")
 	ErrAttachmentNotFound          = NewError("attachment_not_found", "work item attachment not found")
+	ErrConfirmationRequired        = NewError("confirmation_required", "explicit confirmation is required")
+	ErrConfigRepoProtected         = NewError("config_repo_protected", "config repository is protected from this lifecycle operation")
+	ErrProjectArchived             = NewError("project_archived", "project is archived and read-only")
+	ErrRepositoryArchived          = NewError("repository_archived", "repository is archived and read-only")
 	ErrRelationCycle               = NewError("relation_cycle", "work item relation would create a cycle")
 	ErrInvalidWorkItemState        = NewError("invalid_work_item_state", "work item state transition is not allowed")
 	ErrInvalidComment              = NewError("invalid_comment", "comment is invalid")
@@ -937,11 +941,14 @@ type Project struct {
 	ID                int64      `json:"id"`
 	Slug              string     `json:"slug"`
 	Name              string     `json:"name"`
+	Description       string     `json:"description,omitempty"`
 	OwnerID           int64      `json:"ownerId"`
 	Visibility        Visibility `json:"visibility"`
 	ConfigRepoID      int64      `json:"configRepoId,omitempty"`
 	DegradedPolicy    bool       `json:"degradedPolicy"`
 	StorageQuotaBytes *int64     `json:"storageQuotaBytes,omitempty"`
+	ArchivedAt        *string    `json:"archivedAt,omitempty"`
+	DeletedAt         *string    `json:"deletedAt,omitempty"`
 	CreatedAt         string     `json:"createdAt"`
 }
 
@@ -964,16 +971,54 @@ type CompiledPolicy struct {
 
 // Repository is a versioned project repository backed by a bare Git repository.
 type Repository struct {
-	ID               int64      `json:"id"`
-	ProjectID        int64      `json:"projectId"`
-	Slug             string     `json:"slug"`
-	DefaultBranch    string     `json:"defaultBranch"`
-	Visibility       Visibility `json:"visibility"`
-	IsConfigRepo     bool       `json:"isConfigRepo"`
-	ForkedFromRepoID *int64     `json:"forkedFromRepoId,omitempty"`
-	ForkedFromLabel  string     `json:"forkedFromLabel,omitempty"`
-	ForkedFromSHA    string     `json:"forkedFromSha,omitempty"`
-	CreatedAt        string     `json:"createdAt"`
+	ID                        int64      `json:"id"`
+	ProjectID                 int64      `json:"projectId"`
+	Slug                      string     `json:"slug"`
+	Name                      string     `json:"name,omitempty"`
+	Description               string     `json:"description,omitempty"`
+	DefaultBranch             string     `json:"defaultBranch"`
+	Visibility                Visibility `json:"visibility"`
+	IsConfigRepo              bool       `json:"isConfigRepo"`
+	ForkedFromRepoID          *int64     `json:"forkedFromRepoId,omitempty"`
+	ForkedFromLabel           string     `json:"forkedFromLabel,omitempty"`
+	ForkedFromSHA             string     `json:"forkedFromSha,omitempty"`
+	ForkedFromSourceDeletedAt *string    `json:"forkedFromSourceDeletedAt,omitempty"`
+	ArchivedAt                *string    `json:"archivedAt,omitempty"`
+	DeletedAt                 *string    `json:"deletedAt,omitempty"`
+	CreatedAt                 string     `json:"createdAt"`
+}
+
+// RepositoryDeleteResult reports a retained (soft-deleted) repository.
+type RepositoryDeleteResult struct {
+	RepoID         int64  `json:"repo_id"`
+	ProjectID      int64  `json:"project_id"`
+	Slug           string `json:"slug"`
+	Name           string `json:"name"`
+	DeletedAt      string `json:"deleted_at"`
+	ForkReferences int    `json:"fork_references"`
+	SyncPlans      int    `json:"sync_plans"`
+	Forced         bool   `json:"forced"`
+}
+
+// ProjectDeletedRepository summarizes one repository retained by project
+// deletion.
+type ProjectDeletedRepository struct {
+	RepoID       int64  `json:"repo_id"`
+	Slug         string `json:"slug"`
+	Name         string `json:"name"`
+	IsConfigRepo bool   `json:"is_config_repo"`
+}
+
+// ProjectDeleteResult reports a retained (soft-deleted) project.
+type ProjectDeleteResult struct {
+	ProjectID      int64                      `json:"project_id"`
+	Slug           string                     `json:"slug"`
+	Name           string                     `json:"name"`
+	DeletedAt      string                     `json:"deleted_at"`
+	Repositories   []ProjectDeletedRepository `json:"repositories"`
+	ForkReferences int                        `json:"fork_references"`
+	SyncPlans      int                        `json:"sync_plans"`
+	Forced         bool                       `json:"forced"`
 }
 
 // SyncFileChange is one deterministic file change in a fork sync preview.

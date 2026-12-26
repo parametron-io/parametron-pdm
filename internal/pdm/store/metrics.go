@@ -29,10 +29,10 @@ func (s *Store) GetOperationalMetrics(ctx context.Context, now time.Time) (model
 		return value, nil
 	}
 	var err error
-	if metrics.Projects, err = count(`SELECT COUNT(*) FROM projects`); err != nil {
+	if metrics.Projects, err = count(`SELECT COUNT(*) FROM projects WHERE deleted_at IS NULL`); err != nil {
 		return metrics, fmt.Errorf("count projects: %w", err)
 	}
-	if metrics.Repositories, err = count(`SELECT COUNT(*) FROM repositories`); err != nil {
+	if metrics.Repositories, err = count(`SELECT COUNT(*) FROM repositories WHERE deleted_at IS NULL`); err != nil {
 		return metrics, fmt.Errorf("count repositories: %w", err)
 	}
 	lockRows, err := s.db.QueryContext(ctx, `SELECT expires_at FROM file_locks ORDER BY id ASC`)

@@ -204,6 +204,46 @@ Webhook config allows `url` and `timeout_seconds` (1..300); email config allows
 `smtp_insecure_transport_denied`, etc. Failing destinations never block in-app
 notification delivery.
 
+### Project/Repository Lifecycle Administration
+
+```bash
+# Rename/display/visibility updates (owner/policy admin; active entities only)
+curl -X PATCH -H "Authorization: Bearer $AUTH" -H 'Content-Type: application/json' \
+  -d '{"name":"Customer A Prod","description":"Production line"}' \
+  http://127.0.0.1:8080/api/v1/projects/customer-a
+curl -X PATCH -H "Authorization: Bearer $AUTH" -H 'Content-Type: application/json' \
+  -d '{"slug":"part-x-prod","name":"Part X","visibility":"private"}' \
+  http://127.0.0.1:8080/api/v1/projects/customer-a/repos/part-x
+# Archive/unarchive (idempotent read-only freeze; default lists exclude archived)
+curl -X POST -H "Authorization: Bearer $AUTH" http://127.0.0.1:8080/api/v1/projects/customer-a/repos/part-x/archive
+curl -X POST -H "Authorization: Bearer $AUTH" http://127.0.0.1:8080/api/v1/projects/customer-a/repos/part-x/unarchive
+curl -X POST -H "Authorization: Bearer $AUTH" http://127.0.0.1:8080/api/v1/projects/customer-a/archive
+curl -H "Authorization: Bearer $AUTH" "http://127.0.0.1:8080/api/v1/projects?include_archived=true"
+# Confirmed soft-delete retention (query or JSON body; force required for repos/forks/project repos)
+curl -X DELETE -H "Authorization: Bearer $AUTH" \
+  "http://127.0.0.1:8080/api/v1/projects/customer-a/repos/part-x?confirm=true&force=true"
+curl -X DELETE -H "Authorization: Bearer $AUTH" -H 'Content-Type: application/json' \
+  -d '{"confirm":true,"force":true}' http://127.0.0.1:8080/api/v1/projects/customer-a
+```
+
+Updates record `project.updated`/`repo.updated`; archive/unarchive records
+`project.archived|unarchived`/`repo.archived|unarchived`; delete records
+`repo.deleted`/`project.deleted`. Default list endpoints exclude archived
+entities; pass `include_archived=true` to include them. Archived projects/
+repositories are read-only (`409 project_archived`/`repository_archived` for
+mutations) while reads/browse/audit remain available. Deletion requires
+`confirm=true` (`400 confirmation_required`); active locks/jobs/open PRs always
+refuse (`409 *_has_active_locks|jobs|open_pull_requests`); fork/sync provenance
+or non-config project repos require `force=true` (`409 force_required`);
+`.parametron` config repos are protected (`409 config_repo_protected`) from
+direct rename/archive/delete. Soft delete retains rows/Git/objects/records/
+audit, frees original slugs for reuse (`deleted-<id>` tombstone slug), drops
+deleted repos from project quota accounting, keeps fork provenance and marks
+forks source-deleted (sync returns `404 fork_source_not_found`), and is
+preserved by backup/restore. See
+[ADR 0032](../decisions/0032-project-repository-lifecycle.md) and the
+[Lifecycle Runbook](project-repository-lifecycle-runbook.md).
+
 ### Read-Only Repository Browsing and History
 
 Studio-facing read APIs browse trees, files, commit history, and diffs without

@@ -139,12 +139,20 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("POST /api/v1/projects", h.authenticate(http.HandlerFunc(h.createProject)))
 	mux.Handle("GET /api/v1/projects", h.authenticate(http.HandlerFunc(h.listProjects)))
 	mux.Handle("GET /api/v1/projects/{project}", h.authenticate(http.HandlerFunc(h.getProject)))
+	mux.Handle("PATCH /api/v1/projects/{project}", h.authenticate(http.HandlerFunc(h.updateProject)))
+	mux.Handle("DELETE /api/v1/projects/{project}", h.authenticate(http.HandlerFunc(h.deleteProject)))
+	mux.Handle("POST /api/v1/projects/{project}/archive", h.authenticate(http.HandlerFunc(h.archiveProject)))
+	mux.Handle("POST /api/v1/projects/{project}/unarchive", h.authenticate(http.HandlerFunc(h.unarchiveProject)))
 	mux.Handle("GET /api/v1/projects/{project}/storage-quota", h.authenticate(http.HandlerFunc(h.getProjectStorageQuota)))
 	mux.Handle("PATCH /api/v1/projects/{project}/storage-quota", h.authenticate(http.HandlerFunc(h.patchProjectStorageQuota)))
 	mux.Handle("POST /api/v1/projects/{project}/policy/validate", h.authenticate(http.HandlerFunc(h.validateProjectPolicy)))
 	mux.Handle("POST /api/v1/projects/{project}/repos", h.authenticate(http.HandlerFunc(h.createRepository)))
 	mux.Handle("GET /api/v1/projects/{project}/repos", h.authenticate(http.HandlerFunc(h.listRepositories)))
 	mux.Handle("GET /api/v1/projects/{project}/repos/{repo}", h.authenticate(http.HandlerFunc(h.getRepository)))
+	mux.Handle("PATCH /api/v1/projects/{project}/repos/{repo}", h.authenticate(http.HandlerFunc(h.updateRepository)))
+	mux.Handle("DELETE /api/v1/projects/{project}/repos/{repo}", h.authenticate(http.HandlerFunc(h.deleteRepository)))
+	mux.Handle("POST /api/v1/projects/{project}/repos/{repo}/archive", h.authenticate(http.HandlerFunc(h.archiveRepository)))
+	mux.Handle("POST /api/v1/projects/{project}/repos/{repo}/unarchive", h.authenticate(http.HandlerFunc(h.unarchiveRepository)))
 	mux.Handle("GET /api/v1/projects/{project}/teams/{team}/members", h.authenticate(http.HandlerFunc(h.listTeamMembers)))
 	mux.Handle("PUT /api/v1/projects/{project}/teams/{team}/members", h.authenticate(http.HandlerFunc(h.replaceTeamMembers)))
 	mux.Handle("GET /api/v1/notifications", h.authenticate(http.HandlerFunc(h.listNotifications)))
@@ -412,7 +420,12 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) {
-	projects, err := h.service.ListProjects(r.Context(), requestActor(r))
+	includeArchived, _, err := parseOptionalBoolQuery(r, "include_archived")
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	projects, err := h.service.ListProjectsWithOptions(r.Context(), requestActor(r), includeArchived)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -558,7 +571,12 @@ func (h *Handler) createRepository(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) listRepositories(w http.ResponseWriter, r *http.Request) {
-	repositories, err := h.service.ListRepositories(r.Context(), requestActor(r), r.PathValue("project"))
+	includeArchived, _, err := parseOptionalBoolQuery(r, "include_archived")
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	repositories, err := h.service.ListRepositoriesWithOptions(r.Context(), requestActor(r), r.PathValue("project"), includeArchived)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -999,7 +1017,8 @@ func statusForCode(code string) int {
 		"invalid_job_definition", "invalid_capabilities",
 		"runner_identity_mismatch", "runner_scope_mismatch",
 		"invalid_username", "invalid_email", "invalid_password",
-		"invalid_attachment_path", "invalid_attachment_type", "invalid_attachment_size":
+		"invalid_attachment_path", "invalid_attachment_type", "invalid_attachment_size",
+		"confirmation_required":
 		return http.StatusBadRequest
 	case "forbidden", "invalid_presigned_url", "fork_visibility_exceeds_source", "cors_origin_not_allowed", "runner_revoked":
 		return http.StatusForbidden
@@ -1025,7 +1044,10 @@ func statusForCode(code string) int {
 		"record_package_conflict", "quota_exceeded", "sync_conflict", "sync_plan_stale",
 		"sync_up_to_date", "sync_plan_not_pending", "sync_base_invalid", "webhook_endpoint_exists",
 		"user_exists", "runner_exists", "runner_not_online",
-		"attachment_exists", "attachment_object_missing":
+		"attachment_exists", "attachment_object_missing",
+		"force_required", "config_repo_protected", "project_archived", "repository_archived",
+		"repository_has_active_locks", "repository_has_active_jobs", "repository_has_open_pull_requests",
+		"project_has_active_locks", "project_has_active_jobs", "project_has_open_pull_requests":
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError

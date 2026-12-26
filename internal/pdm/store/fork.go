@@ -89,7 +89,7 @@ func (s *Store) CreateForkRepository(ctx context.Context, params CreateForkRepos
 	var projectID int64
 	var projectVisibility string
 	var storageQuota sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT id, visibility, storage_quota_bytes FROM projects WHERE slug = ?`, params.ProjectSlug).
+	if err := tx.QueryRowContext(ctx, `SELECT id, visibility, storage_quota_bytes FROM projects WHERE slug = ? AND deleted_at IS NULL`, params.ProjectSlug).
 		Scan(&projectID, &projectVisibility, &storageQuota); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return model.Repository{}, model.ErrNotFound
@@ -114,9 +114,9 @@ func (s *Store) CreateForkRepository(ctx context.Context, params CreateForkRepos
 	}
 	createdAt := formatTimestamp(now)
 	result, err := tx.ExecContext(ctx,
-		`INSERT INTO repositories (project_id, slug, default_branch, visibility, forked_from_repo_id, forked_from_label, forked_from_sha, is_config_repo, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-		projectID, params.Slug, params.DefaultBranch, string(params.Visibility),
+		`INSERT INTO repositories (project_id, slug, name, description, default_branch, visibility, forked_from_repo_id, forked_from_label, forked_from_sha, is_config_repo, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+		projectID, params.Slug, params.Slug, "", params.DefaultBranch, string(params.Visibility),
 		params.SourceRepoID, params.SourceLabel, params.SourceSHA, createdAt,
 	)
 	if err != nil {
@@ -189,6 +189,7 @@ func (s *Store) CreateForkRepository(ctx context.Context, params CreateForkRepos
 		ID:               repoID,
 		ProjectID:        projectID,
 		Slug:             params.Slug,
+		Name:             params.Slug,
 		DefaultBranch:    params.DefaultBranch,
 		Visibility:       params.Visibility,
 		IsConfigRepo:     false,

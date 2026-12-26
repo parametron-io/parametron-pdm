@@ -453,7 +453,14 @@ paths:
   /api/v1/projects:
     get:
       operationId: listProjects
-      summary: List projects in deterministic slug order
+      summary: List active projects in deterministic slug order
+      description: Archived projects are excluded by default; pass include_archived=true to include visible archived projects.
+      parameters:
+        - name: include_archived
+          in: query
+          schema:
+            type: boolean
+            default: false
       responses:
         "200":
           description: Project list
@@ -510,6 +517,155 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateProject
+      summary: Update project slug/name/description/visibility (active projects)
+      description: |
+        Requires visible project + repo:admin ceiling (owner/policy admin/
+        instance admin). At least one field is required. Slug must be unique
+        (project_exists) and valid; name/description validated (description max
+        2048 chars). Visibility narrowing fails 409 visibility_exceeds_project
+        when non-config repositories are broader; config repository visibility
+        is synchronized to the project. Archived/deleted projects cannot be
+        updated (409 project_archived / 404). Records project.updated audit and
+        best-effort project.updated notification event.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateProjectRequest"
+      responses:
+        "200":
+          description: Updated project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Project"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:admin ceiling required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Slug conflict, visibility ceiling, or archived state (project_exists, visibility_exceeds_project, project_archived)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: deleteProject
+      summary: Confirmed soft-delete retention of a project and its repositories
+      description: |
+        Requires visible project + repo:admin ceiling and explicit confirm=true
+        (400 confirmation_required). Active locks/jobs/open PRs across project
+        repositories always refuse with 409 project_has_active_locks/jobs/
+        open_pull_requests. force=true is required when the project has
+        non-config repositories, fork references, or sync plans
+        (409 force_required). Success retains rows/Git/objects/records/audit,
+        marks project and repositories deleted (slug tombstone deleted-<id>),
+        releases original slugs, marks forks source-deleted, and records
+        project.deleted + repo.deleted audit. Config repository cannot be
+        deleted directly; project deletion retains its tombstone.
+      parameters:
+        - name: confirm
+          in: query
+          schema:
+            type: boolean
+        - name: force
+          in: query
+          schema:
+            type: boolean
+            default: false
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LifecycleDeleteRequest"
+      responses:
+        "200":
+          description: Soft-deleted project result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDeleteResult"
+        "400":
+          description: Missing confirmation or invalid request (confirmation_required, invalid_request)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:admin ceiling required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Active work, force required, archived/active refusal codes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/projects/{project}/archive:
+    parameters:
+      - $ref: "#/components/parameters/project"
+    post:
+      operationId: archiveProject
+      summary: Archive a project (idempotent read-only lifecycle state)
+      description: Requires repo:admin ceiling. Sets archivedAt; reads/browse/audit stay allowed while mutations return 409 project_archived. Default project/repository lists and views exclude archived entities. Records project.archived audit/notification.
+      responses:
+        "200":
+          description: Archived project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Project"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:admin ceiling required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/projects/{project}/unarchive:
+    parameters:
+      - $ref: "#/components/parameters/project"
+    post:
+      operationId: unarchiveProject
+      summary: Unarchive a project (idempotent)
+      responses:
+        "200":
+          description: Unarchived project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Project"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:admin ceiling required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/v1/projects/{project}/policy/validate:
     parameters:
       - $ref: "#/components/parameters/project"
@@ -547,7 +703,14 @@ paths:
       - $ref: "#/components/parameters/project"
     get:
       operationId: listRepositories
-      summary: List project repositories in deterministic slug order
+      summary: List active project repositories in deterministic slug order
+      description: Archived repositories (and repositories of archived projects) are excluded by default; pass include_archived=true to include visible archived repositories.
+      parameters:
+        - name: include_archived
+          in: query
+          schema:
+            type: boolean
+            default: false
       responses:
         "200":
           description: Repository list
@@ -618,6 +781,167 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateRepository
+      summary: Update repository slug/name/description/visibility (active repositories)
+      description: |
+        Requires visible repository + repo:admin ceiling. At least one field is
+        required; archived repository/project refuses 409 repository_archived/
+        project_archived. Slug unique per project (repository_exists), name/
+        description validated, visibility cannot exceed project ceiling.
+        Config repository .parametron slug/name cannot be changed
+        (409 config_repo_protected). Records repo.updated audit and best-effort
+        repo.updated notification event.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateRepositoryRequest"
+      responses:
+        "200":
+          description: Updated repository
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Repository"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:admin ceiling required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Conflict, visibility ceiling, archived state, or config protection (repository_exists, visibility_exceeds_project, repository_archived, project_archived, config_repo_protected)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: deleteRepository
+      summary: Confirmed soft-delete retention of a repository
+      description: |
+        Requires visible repository + repo:admin ceiling and explicit
+        confirm=true (400 confirmation_required). Active locks/jobs/open PRs
+        always refuse 409 repository_has_active_locks/jobs/open_pull_requests.
+        force=true is required when the repository is referenced by forks or
+        sync plans (409 force_required). Config repository returns 409
+        config_repo_protected. Success retains rows/Git/objects/records/audit,
+        marks repository deleted (slug tombstone deleted-<id>), releases original
+        slug, marks forks source-deleted, emits repo.deleted audit, and drops the
+        repository from project quota accounting.
+      parameters:
+        - name: confirm
+          in: query
+          schema:
+            type: boolean
+        - name: force
+          in: query
+          schema:
+            type: boolean
+            default: false
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LifecycleDeleteRequest"
+      responses:
+        "200":
+          description: Soft-deleted repository result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepositoryDeleteResult"
+        "400":
+          description: Missing confirmation or invalid request (confirmation_required, invalid_request)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:admin ceiling required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Active work, force required, config protection, or archived refusal codes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/projects/{project}/repos/{repo}/archive:
+    parameters:
+      - $ref: "#/components/parameters/project"
+      - $ref: "#/components/parameters/repo"
+    post:
+      operationId: archiveRepository
+      summary: Archive a repository (idempotent read-only lifecycle state)
+      description: Requires repo:admin ceiling. Config repository is protected (409 config_repo_protected). Mutations in archived repository/project return 409 repository_archived/project_archived; reads/browse remain. Records repo.archived audit/notification.
+      responses:
+        "200":
+          description: Archived repository
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Repository"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:admin ceiling required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Config repository protected (config_repo_protected)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/projects/{project}/repos/{repo}/unarchive:
+    parameters:
+      - $ref: "#/components/parameters/project"
+      - $ref: "#/components/parameters/repo"
+    post:
+      operationId: unarchiveRepository
+      summary: Unarchive a repository (idempotent)
+      responses:
+        "200":
+          description: Unarchived repository
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Repository"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:admin ceiling required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Archived project/protected config state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/projects/{project}/teams/{team}/members:
     parameters:
       - $ref: "#/components/parameters/project"
@@ -5037,6 +5361,17 @@ components:
           type: integer
         visibility:
           $ref: "#/components/schemas/Visibility"
+        description:
+          type: string
+          description: Human-readable project description (GET returns empty/omitted when unset)
+        archivedAt:
+          type: string
+          format: date-time
+          description: Set when the project is archived (read-only lifecycle state)
+        deletedAt:
+          type: string
+          format: date-time
+          description: Retained tombstone marker; deleted projects are not returned by normal APIs
         configRepoId:
           type: integer
           description: Database id of the project's `.parametron` config repository
@@ -5061,6 +5396,11 @@ components:
           type: integer
         slug:
           type: string
+        name:
+          type: string
+          description: Repository display name (defaults to slug)
+        description:
+          type: string
         defaultBranch:
           type: string
           const: main
@@ -5077,9 +5417,122 @@ components:
         forkedFromSha:
           type: string
           description: Source default-branch commit SHA captured at fork time
+        forkedFromSourceDeletedAt:
+          type: string
+          format: date-time
+          description: Set on forks when the source repository is soft-deleted; label/SHA provenance retained
+        archivedAt:
+          type: string
+          format: date-time
+          description: Set when the repository is archived (read-only lifecycle state)
+        deletedAt:
+          type: string
+          format: date-time
+          description: Retained tombstone marker; deleted repositories are not returned by normal APIs
         createdAt:
           type: string
           format: date-time
+    UpdateProjectRequest:
+      type: object
+      additionalProperties: false
+      description: At least one field is required. Visibility narrowing is rejected if non-config repositories are broader.
+      properties:
+        slug:
+          type: string
+          pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+          maxLength: 64
+        name:
+          type: string
+        description:
+          type: string
+          maxLength: 2048
+        visibility:
+          $ref: "#/components/schemas/Visibility"
+    UpdateRepositoryRequest:
+      type: object
+      additionalProperties: false
+      description: At least one field is required. Config repository .parametron slug/name cannot change.
+      properties:
+        slug:
+          type: string
+          pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+          maxLength: 64
+        name:
+          type: string
+        description:
+          type: string
+          maxLength: 2048
+        visibility:
+          $ref: "#/components/schemas/Visibility"
+    LifecycleDeleteRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        confirm:
+          type: boolean
+          description: Must be true for deletion (missing/false -> 400 confirmation_required)
+        force:
+          type: boolean
+          default: false
+          description: Explicit acknowledgement for fork/sync provenance or project repositories; active locks/jobs/open PRs still refuse
+    ProjectDeleteResult:
+      type: object
+      required: [project_id, slug, name, deleted_at, repositories, fork_references, sync_plans, forced]
+      properties:
+        project_id:
+          type: integer
+        slug:
+          type: string
+          description: Original project slug before tombstone rename
+        name:
+          type: string
+        deleted_at:
+          type: string
+          format: date-time
+        repositories:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectDeletedRepository"
+        fork_references:
+          type: integer
+        sync_plans:
+          type: integer
+        forced:
+          type: boolean
+    ProjectDeletedRepository:
+      type: object
+      required: [repo_id, slug, name, is_config_repo]
+      properties:
+        repo_id:
+          type: integer
+        slug:
+          type: string
+        name:
+          type: string
+        is_config_repo:
+          type: boolean
+    RepositoryDeleteResult:
+      type: object
+      required: [repo_id, project_id, slug, name, deleted_at, fork_references, sync_plans, forced]
+      properties:
+        repo_id:
+          type: integer
+        project_id:
+          type: integer
+        slug:
+          type: string
+          description: Original repository slug before tombstone rename
+        name:
+          type: string
+        deleted_at:
+          type: string
+          format: date-time
+        fork_references:
+          type: integer
+        sync_plans:
+          type: integer
+        forced:
+          type: boolean
     CreateProjectRequest:
       type: object
       required: [slug, name]

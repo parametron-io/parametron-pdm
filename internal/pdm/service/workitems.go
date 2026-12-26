@@ -85,6 +85,9 @@ func (s *Service) loadWorkItemContext(ctx context.Context, actor model.User, rep
 	if err != nil {
 		return workItemContext{}, err
 	}
+	if decision.Archived && !archiveReadOnlyPermission(permission) {
+		return workItemContext{}, decision.archivedError()
+	}
 	if !decision.allows(permission) {
 		return workItemContext{}, model.ErrForbidden
 	}

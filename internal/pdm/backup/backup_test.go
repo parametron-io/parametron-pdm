@@ -825,3 +825,50 @@ func TestBackupCLIAndInjectableObjectStorageAdapter(t *testing.T) {
 		t.Fatalf("CLI invalid subcommand code = %q", model.Code(err))
 	}
 }
+
+func TestBackupRestorePreservesSoftDeletedLifecycleRetentionAndProvenance(t *testing.T) {
+	fx := newRichFixture(t)
+	ctx := context.Background()
+	deleted, err := fx.svc.DeleteRepository(ctx, fx.owner, "project-a", "repo-a", service.LifecycleDeleteInput{Confirm: true, Force: true}, backupMeta())
+	if err != nil || !deleted.Forced || deleted.DeletedAt == "" {
+		t.Fatalf("DeleteRepository source: %+v err=%v", deleted, err)
+	}
+	backupDir := filepath.Join(t.TempDir(), "backup")
+	if _, err := backup.Create(ctx, backup.CreateOptions{
+		DataDir: fx.dataDir, BackupDir: backupDir, Now: time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("Create backup after soft delete: %v", err)
+	}
+	if verified, err := backup.Verify(ctx, backup.VerifyOptions{BackupDir: backupDir}); err != nil || !verified.Valid {
+		t.Fatalf("Verify backup after soft delete = %+v err=%v", verified, err)
+	}
+	restoreDir := filepath.Join(t.TempDir(), "restored-soft-delete")
+	if _, err := backup.Restore(ctx, backup.RestoreOptions{
+		BackupDir: backupDir, DataDir: restoreDir, Now: time.Date(2026, 12, 27, 15, 5, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("Restore backup after soft delete: %v", err)
+	}
+	restoredDB, err := storage.Open(filepath.Join(restoreDir, "pdm.db"))
+	if err != nil {
+		t.Fatalf("open restored db: %v", err)
+	}
+	defer restoredDB.Close()
+	var deletedSlug, deletedAt string
+	if err := restoredDB.QueryRowContext(ctx, `SELECT slug, deleted_at FROM repositories WHERE id = ?`, fx.repo.ID).Scan(&deletedSlug, &deletedAt); err != nil ||
+		!strings.HasPrefix(deletedSlug, "deleted-") || deletedAt == "" {
+		t.Fatalf("restored soft-deleted repository slug=%q deleted_at=%q err=%v", deletedSlug, deletedAt, err)
+	}
+	var forkLabel, forkSourceDeletedAt string
+	if err := restoredDB.QueryRowContext(ctx, `SELECT forked_from_label, COALESCE(forked_from_source_deleted_at, '') FROM repositories WHERE id = ?`, fx.forkRepo.ID).
+		Scan(&forkLabel, &forkSourceDeletedAt); err != nil || forkLabel != "project-a/repo-a" || forkSourceDeletedAt == "" {
+		t.Fatalf("restored fork provenance label=%q sourceDeletedAt=%q err=%v", forkLabel, forkSourceDeletedAt, err)
+	}
+	restoredObjects := objstore.NewLocal(filepath.Join(restoreDir, "objects"))
+	if _, err := restoredObjects.Read(ctx, fx.artifact.SHA256); err != nil {
+		t.Fatalf("retained artifact object missing after restored soft delete: %v", err)
+	}
+	var auditCount int
+	if err := restoredDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action IN ('repo.deleted', 'project.deleted')`).Scan(&auditCount); err != nil || auditCount == 0 {
+		t.Fatalf("restored lifecycle audit count=%d err=%v", auditCount, err)
+	}
+}

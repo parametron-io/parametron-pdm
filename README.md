@@ -57,7 +57,10 @@ observability APIs with audit links, WorkItem attachments with bounded
 path/type/size validation, presigned object upload/download, quota/GC/backup
 integration and immutable metadata, lock-free read-only repository browsing
 with tree/file metadata and presigned downloads, deterministic commit history
-with parents/metadata, changed-path listings and text/binary-aware diffs, and
+with parents/metadata, changed-path listings and text/binary-aware diffs,
+confirmed project/repository rename/display/visibility updates, archive
+read-only states, soft-delete retention with active-work/force safety checks,
+config-repository protection and fork/sync provenance preservation, and
 append-only audit events. The canonical design and ownership documents live in
 `parametron-docs`:
 

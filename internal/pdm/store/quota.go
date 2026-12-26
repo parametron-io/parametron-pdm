@@ -119,33 +119,33 @@ func quotaStateWithQuerier(ctx context.Context, q quotaQueryer, projectID int64,
 	durableQuery := `SELECT sha256, MAX(size_bytes) FROM (
 		SELECT l.sha256 AS sha256, l.size_bytes AS size_bytes
 		FROM lfs_objects l JOIN repositories r ON r.id = l.repo_id
-		WHERE r.project_id = ? AND r.is_config_repo = 0
+		WHERE r.project_id = ? AND r.is_config_repo = 0 AND r.deleted_at IS NULL
 		UNION ALL
 		SELECT a.sha256 AS sha256, a.size_bytes AS size_bytes
 		FROM artifacts a JOIN repositories r ON r.id = a.repo_id
-		WHERE r.project_id = ? AND r.is_config_repo = 0
+		WHERE r.project_id = ? AND r.is_config_repo = 0 AND r.deleted_at IS NULL
 		UNION ALL
 		SELECT p.manifest_sha256 AS sha256, length(CAST(p.manifest_json AS BLOB)) AS size_bytes
 		FROM record_packages p JOIN repositories r ON r.id = p.repo_id
-		WHERE r.project_id = ? AND r.is_config_repo = 0
+		WHERE r.project_id = ? AND r.is_config_repo = 0 AND r.deleted_at IS NULL
 		UNION ALL
 		SELECT n.payload_sha256 AS sha256, length(CAST(n.payload_json AS BLOB)) AS size_bytes
 		FROM normalized_records n JOIN repositories r ON r.id = n.repo_id
-		WHERE r.project_id = ? AND r.is_config_repo = 0
+		WHERE r.project_id = ? AND r.is_config_repo = 0 AND r.deleted_at IS NULL
 		UNION ALL
 		SELECT e.sha256 AS sha256, e.size_bytes AS size_bytes
 		FROM record_package_raw_evidence e JOIN repositories r ON r.id = e.repo_id
-		WHERE r.project_id = ? AND r.is_config_repo = 0
+		WHERE r.project_id = ? AND r.is_config_repo = 0 AND r.deleted_at IS NULL
 		UNION ALL
 		SELECT f.sha256 AS sha256, f.size_bytes AS size_bytes
 		FROM record_package_artifact_files f
 		JOIN record_packages p ON p.id = f.package_id
 		JOIN repositories r ON r.id = p.repo_id
-		WHERE r.project_id = ? AND r.is_config_repo = 0
+		WHERE r.project_id = ? AND r.is_config_repo = 0 AND r.deleted_at IS NULL
 		UNION ALL
 		SELECT w.sha256 AS sha256, w.size_bytes AS size_bytes
 		FROM work_item_attachments w JOIN repositories r ON r.id = w.repo_id
-		WHERE r.project_id = ? AND r.is_config_repo = 0
+		WHERE r.project_id = ? AND r.is_config_repo = 0 AND r.deleted_at IS NULL
 	) GROUP BY sha256 ORDER BY sha256 ASC`
 	rows, err := q.QueryContext(ctx, durableQuery, projectID, projectID, projectID, projectID, projectID, projectID, projectID)
 	if err != nil {
@@ -327,7 +327,7 @@ func (s *Store) ReserveProjectQuota(ctx context.Context, params ReserveProjectQu
 	defer func() { _ = tx.Rollback() }()
 	var repoProjectID int64
 	var isConfigRepo int
-	if err := tx.QueryRowContext(ctx, `SELECT project_id, is_config_repo FROM repositories WHERE id = ?`, params.RepoID).
+	if err := tx.QueryRowContext(ctx, `SELECT project_id, is_config_repo FROM repositories WHERE id = ? AND deleted_at IS NULL`, params.RepoID).
 		Scan(&repoProjectID, &isConfigRepo); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return model.ErrNotFound
@@ -403,7 +403,7 @@ func (s *Store) CheckProjectStorageQuota(ctx context.Context, params CheckProjec
 		now = time.Now().UTC()
 	}
 	var isConfigRepo int
-	if err := s.db.QueryRowContext(ctx, `SELECT is_config_repo FROM repositories WHERE id = ?`, params.RepoID).Scan(&isConfigRepo); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT is_config_repo FROM repositories WHERE id = ? AND deleted_at IS NULL`, params.RepoID).Scan(&isConfigRepo); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return model.ErrNotFound
 		}
@@ -502,20 +502,23 @@ func (s *Store) UpdateProjectStorageQuota(ctx context.Context, params UpdateProj
 		return model.Project{}, fmt.Errorf("begin quota update: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	var oldQuota sql.NullInt64
-	var slug, name, visibility string
-	var ownerID int64
-	var configRepoID sql.NullInt64
-	var degradedPolicy int
-	var createdAt string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT slug, name, owner_id, visibility, config_repo_id, degraded_policy, storage_quota_bytes, created_at
-		 FROM projects WHERE id = ?`, params.ProjectID,
-	).Scan(&slug, &name, &ownerID, &visibility, &configRepoID, &degradedPolicy, &oldQuota, &createdAt); err != nil {
+	projectRow := tx.QueryRowContext(ctx, `SELECT `+projectColumns+` FROM projects WHERE id = ?`, params.ProjectID)
+	project, err := scanProject(projectRow)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return model.Project{}, model.ErrNotFound
 		}
 		return model.Project{}, fmt.Errorf("load project for quota update: %w", err)
+	}
+	if project.DeletedAt != nil {
+		return model.Project{}, model.ErrNotFound
+	}
+	if project.ArchivedAt != nil {
+		return model.Project{}, model.ErrProjectArchived
+	}
+	var oldQuota sql.NullInt64
+	if project.StorageQuotaBytes != nil {
+		oldQuota = sql.NullInt64{Int64: *project.StorageQuotaBytes, Valid: true}
 	}
 	var quotaArg any
 	if params.StorageQuotaBytes != nil {
@@ -559,14 +562,7 @@ func (s *Store) UpdateProjectStorageQuota(ctx context.Context, params UpdateProj
 	if err := tx.Commit(); err != nil {
 		return model.Project{}, fmt.Errorf("commit quota update: %w", err)
 	}
-	project := model.Project{
-		ID: params.ProjectID, Slug: slug, Name: name, OwnerID: ownerID,
-		Visibility: model.Visibility(visibility), DegradedPolicy: degradedPolicy != 0,
-		StorageQuotaBytes: params.StorageQuotaBytes, CreatedAt: createdAt,
-	}
-	if configRepoID.Valid {
-		project.ConfigRepoID = configRepoID.Int64
-	}
+	project.StorageQuotaBytes = params.StorageQuotaBytes
 	return project, nil
 }
 
@@ -609,7 +605,7 @@ func (s *Store) quotaTxCheck(
 ) (int64, *quotaExceededInfo, error) {
 	var projectID int64
 	var isConfigRepo int
-	if err := tx.QueryRowContext(ctx, `SELECT project_id, is_config_repo FROM repositories WHERE id = ?`, repoID).
+	if err := tx.QueryRowContext(ctx, `SELECT project_id, is_config_repo FROM repositories WHERE id = ? AND deleted_at IS NULL`, repoID).
 		Scan(&projectID, &isConfigRepo); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, nil, model.ErrNotFound

@@ -89,9 +89,14 @@ evidence.
 
 This decision does not implement automatic mirroring/continuous replication,
 upstream PR/merge-queue automation, cross-project live sync, Studio UI, or Git
-forge import/export. Source repository deletion is not yet exposed by an API;
-fork copies preserve provenance fields and durable data for future deletion
-semantics.
+forge import/export.
+
+Source repository deletion semantics are now defined by
+[ADR 0032](0032-project-repository-lifecycle.md): deletion is confirmed
+soft-delete retention, so the source row/Git/objects/durable data/audit and
+fork/sync plan rows are retained, forks keep `forked_from_repo_id` tombstone
+pointer plus label/SHA and receive `forked_from_source_deleted_at`, remain
+usable independently, and sync preview/apply returns `fork_source_not_found`.
 
 ## Related architecture
 

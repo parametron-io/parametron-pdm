@@ -58,6 +58,9 @@ func (s *Service) UpdateRepositoryMetadata(
 	if err != nil {
 		return RepositoryMetadata{}, err
 	}
+	if decision.Archived {
+		return RepositoryMetadata{}, decision.archivedError()
+	}
 	if !decision.allowsIgnoringReadOnly(PermissionRepoWrite) {
 		return RepositoryMetadata{}, model.ErrForbidden
 	}

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,7 +35,7 @@ func (s *Service) ValidateProjectPolicy(ctx context.Context, actor model.User, p
 	if err != nil {
 		return policypkg.ValidationResult{}, err
 	}
-	if !access.Visible || !access.allows(PermissionPolicyAdmin) {
+	if !access.Visible || !(access.allows(PermissionPolicyAdmin) || (access.Archived && access.allowsIgnoringArchive(PermissionPolicyAdmin))) {
 		return policypkg.ValidationResult{}, model.ErrForbidden
 	}
 	var snapshot map[string][]byte
@@ -305,7 +306,7 @@ func (s *Service) bootstrapProjectConfiguration(
 	}
 	if _, err := s.Checkin(ctx, actor, repository.ID, CheckinInput{
 		BaseCommitSHA:  checkout.BaseCommitSHA,
-		IdempotencyKey: "config-bootstrap-" + project.Slug,
+		IdempotencyKey: "config-bootstrap-" + strconv.FormatInt(project.ID, 10) + "-" + project.Slug,
 		Changes:        changes,
 	}, meta); err != nil {
 		release()

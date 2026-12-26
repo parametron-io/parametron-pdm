@@ -218,6 +218,9 @@ func (s *Service) GetProjectView(ctx context.Context, actor model.User, projectS
 		if repo.IsConfigRepo {
 			continue
 		}
+		if access.Archived || repo.ArchivedAt != nil {
+			continue
+		}
 		decision, err := s.evaluateRepoAccessWithAccess(ctx, actor, repo, access)
 		if err != nil {
 			return model.ProjectViewResponse{}, err
