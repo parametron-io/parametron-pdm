@@ -46,7 +46,10 @@ func TestParseDefaultsAndExistingOverrides(t *testing.T) {
 		cfg.ShutdownTimeout != DefaultShutdownTimeout || cfg.MaxRequestBodyBytes != DefaultMaxRequestBodyBytes ||
 		cfg.RateLimitPerMinute != DefaultRateLimitPerMinute || cfg.RateLimitBurst != DefaultRateLimitBurst ||
 		cfg.PresignKeyFile != filepath.Join(DefaultDataDir, "presign.key") ||
-		cfg.NotificationKeyFile != filepath.Join(DefaultDataDir, "notification.key") {
+		cfg.NotificationKeyFile != filepath.Join(DefaultDataDir, "notification.key") ||
+		!cfg.RunnerLegacyTokenEnabled || cfg.RunnerStaleAfter != DefaultRunnerStaleAfter ||
+		cfg.RunnerOfflineAfter != DefaultRunnerOfflineAfter || cfg.JobLeaseDuration != DefaultJobLeaseDuration ||
+		cfg.StaleJobPolicy != DefaultStaleJobPolicy {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 	cfg, err = Parse([]string{
@@ -370,6 +373,90 @@ s3_secret_access_key_file: "`+writeConfigTestFile(t, dir, "secret2", "secret\n")
 				t.Fatalf("expected S3 config error for %s args=%v", tc.name, tc.args)
 			} else if strings.Contains(err.Error(), "secret-value") {
 				t.Fatalf("error leaked secret: %v", err)
+			}
+		})
+	}
+}
+
+func TestParseRunnerLifecycleConfigurationAndStrictMode(t *testing.T) {
+	dir := t.TempDir()
+	configPath := writeConfigTestFile(t, dir, "runner.yaml", `bootstrap_token: "boot"
+runner_token: "strict-file-ignored"
+runner_legacy_token_enabled: true
+runner_stale_after: "45s"
+runner_offline_after: "3m"
+job_lease_duration: "12m"
+stale_job_policy: "fail"
+`)
+	cfg, err := Parse([]string{"--config", configPath}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("Parse runner file: %v", err)
+	}
+	if !cfg.RunnerLegacyTokenEnabled || cfg.RunnerStaleAfter != 45*time.Second ||
+		cfg.RunnerOfflineAfter != 3*time.Minute || cfg.JobLeaseDuration != 12*time.Minute || cfg.StaleJobPolicy != "fail" {
+		t.Fatalf("unexpected runner file config: %+v", cfg)
+	}
+	// Env overrides file; strict mode allows omitting the legacy runner token.
+	t.Setenv("PDM_RUNNER_TOKEN", "")
+	t.Setenv("PDM_RUNNER_TOKEN_FILE", "")
+	unsetEnvForTest(t, "PDM_RUNNER_TOKEN")
+	unsetEnvForTest(t, "PDM_RUNNER_TOKEN_FILE")
+	t.Setenv("PDM_RUNNER_LEGACY_TOKEN_ENABLED", "false")
+	t.Setenv("PDM_RUNNER_STALE_AFTER", "20s")
+	t.Setenv("PDM_RUNNER_OFFLINE_AFTER", "2m")
+	t.Setenv("PDM_JOB_LEASE_DURATION", "7m")
+	t.Setenv("PDM_STALE_JOB_POLICY", "requeue")
+	cfg, err = Parse([]string{
+		"--config", configPath,
+		"--stale-job-policy", "fail",
+		"--job-lease-duration", "9m",
+	}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("Parse strict runner config: %v", err)
+	}
+	if cfg.RunnerLegacyTokenEnabled || cfg.RunnerStaleAfter != 20*time.Second ||
+		cfg.RunnerOfflineAfter != 2*time.Minute || cfg.JobLeaseDuration != 9*time.Minute || cfg.StaleJobPolicy != "fail" {
+		t.Fatalf("unexpected strict runner config: %+v", cfg)
+	}
+	// Flags alone can disable legacy token mode without any runner token.
+	unsetEnvForTest(t, "PDM_RUNNER_LEGACY_TOKEN_ENABLED")
+	unsetEnvForTest(t, "PDM_RUNNER_STALE_AFTER")
+	unsetEnvForTest(t, "PDM_RUNNER_OFFLINE_AFTER")
+	unsetEnvForTest(t, "PDM_JOB_LEASE_DURATION")
+	unsetEnvForTest(t, "PDM_STALE_JOB_POLICY")
+	cfg, err = Parse([]string{
+		"--bootstrap-token", "boot", "--runner-legacy-token-enabled=false",
+		"--runner-stale-after", "30s", "--runner-offline-after", "4m",
+		"--job-lease-duration", "15m", "--stale-job-policy", "requeue",
+	}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("Parse strict flags: %v", err)
+	}
+	if cfg.RunnerLegacyTokenEnabled || cfg.RunnerToken != "" || cfg.RunnerStaleAfter != 30*time.Second ||
+		cfg.RunnerOfflineAfter != 4*time.Minute || cfg.JobLeaseDuration != 15*time.Minute || cfg.StaleJobPolicy != "requeue" {
+		t.Fatalf("unexpected strict flag config: %+v", cfg)
+	}
+}
+
+func TestParseRejectsInvalidRunnerLifecycleConfiguration(t *testing.T) {
+	base := []string{"--bootstrap-token", "boot", "--runner-token", "runner"}
+	with := func(extra ...string) []string { return append(append([]string{}, base...), extra...) }
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"invalid policy", with("--stale-job-policy", "cancel")},
+		{"zero stale", with("--runner-stale-after", "0s")},
+		{"negative stale", with("--runner-stale-after", "-1s")},
+		{"zero offline", with("--runner-offline-after", "0s")},
+		{"offline before stale", with("--runner-stale-after", "5m", "--runner-offline-after", "1m")},
+		{"zero job lease", with("--job-lease-duration", "0s")},
+		{"strict missing bootstrap", []string{"--runner-legacy-token-enabled=false"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Parse(tc.args, &bytes.Buffer{}); err == nil {
+				t.Fatalf("expected runner lifecycle config error for %s", tc.name)
 			}
 		})
 	}

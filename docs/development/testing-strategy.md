@@ -46,6 +46,18 @@ real CAD runtime, an external database, or network access.
   immutability, digest/corruption rejection, paginated List, retries/timeouts/
   cancellation/error mapping, path-style/virtual-host URL construction, TLS,
   and deterministic presigned PUT/GET flows.
+- Runner authentication/lifecycle coverage: store tests for runner state
+  reconciliation transitions/audit, per-runner credential issue/resolve/rotate/
+  revoke, admin enrollment, job cancel/retry token invalidation/quota cleanup/
+  attempt counts, stale/offline/lease recovery policies and audit; service
+  tests for legacy-to-credential migration, strict mode rejection, name/scope
+  mismatch, rotation/revocation/enrollment, non-admin authorization, stale/
+  offline/lease policies (requeue/fail), cancel/retry RBAC/state rules and
+  audit secret redaction; HTTP tests for all runner admin/job action endpoints,
+  strict-mode shared-token rejection, per-runner heartbeat/pick auth, and
+  token redaction; runner worker test verifies adoption of issued per-runner
+  credentials; config tests cover runner lifecycle defaults/precedence/
+  validation and strict-mode optional legacy token.
 - Service S3 integration coverage: direct presigned workspace download URLs,
   presigned upload targets, quota rejection/reservation, and orphan GC through
   S3 List/Delete; backup/restore tests cover S3 source backup, S3 target

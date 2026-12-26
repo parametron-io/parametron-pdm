@@ -61,6 +61,11 @@ func (w *Worker) Run(ctx context.Context) error {
 		return fmt.Errorf("register runner: %w", err)
 	}
 	runnerID := registration.ID
+	if strings.TrimSpace(registration.RunnerToken) != "" {
+		// Adopt the per-runner credential issued by registration (legacy
+		// shared-token migration path) for subsequent heartbeat/pick calls.
+		w.Client.Token = registration.RunnerToken
+	}
 	slog.Info("parametron-runner registered", "runner_id", runnerID, "name", registration.Name)
 	if err := w.Client.Heartbeat(ctx, runnerID); err != nil {
 		return fmt.Errorf("heartbeat runner: %w", err)

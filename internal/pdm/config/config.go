@@ -35,6 +35,10 @@ const (
 	DefaultS3Retries           = 3
 	DefaultS3PresignTTL        = 15 * time.Minute
 	S3PresignTTLLimit          = 7 * 24 * time.Hour
+	DefaultRunnerStaleAfter    = 90 * time.Second
+	DefaultRunnerOfflineAfter  = 5 * time.Minute
+	DefaultJobLeaseDuration    = 30 * time.Minute
+	DefaultStaleJobPolicy      = "requeue"
 
 	// BootstrapUsername and BootstrapEmail define the fixed Phase 1 bootstrap
 	// identity. The bootstrap identity is created idempotently at server start.
@@ -46,98 +50,113 @@ const (
 
 // Config holds the PDM server startup configuration.
 type Config struct {
-	ConfigFile            string
-	Addr                  string
-	DataDir               string
-	DeploymentMode        string
-	BootstrapToken        string
-	BootstrapTokenFile    string
-	RunnerToken           string
-	RunnerTokenFile       string
-	PresignKeyFile        string
-	NotificationKeyFile   string
-	ReadHeaderTimeout     time.Duration
-	ReadTimeout           time.Duration
-	WriteTimeout          time.Duration
-	IdleTimeout           time.Duration
-	ShutdownTimeout       time.Duration
-	MaxRequestBodyBytes   int64
-	RateLimitPerMinute    int
-	RateLimitBurst        int
-	CORSAllowedOrigins    []string
-	ObjectStoreBackend    string
-	S3Endpoint            string
-	S3Bucket              string
-	S3Region              string
-	S3AccessKeyID         string
-	S3SecretAccessKey     string
-	S3SecretAccessKeyFile string
-	S3SessionToken        string
-	S3SessionTokenFile    string
-	S3PathStyle           bool
-	S3UseTLS              bool
-	S3Timeout             time.Duration
-	S3Retries             int
-	S3PresignTTL          time.Duration
-	Help                  bool
+	ConfigFile               string
+	Addr                     string
+	DataDir                  string
+	DeploymentMode           string
+	BootstrapToken           string
+	BootstrapTokenFile       string
+	RunnerToken              string
+	RunnerTokenFile          string
+	PresignKeyFile           string
+	NotificationKeyFile      string
+	ReadHeaderTimeout        time.Duration
+	ReadTimeout              time.Duration
+	WriteTimeout             time.Duration
+	IdleTimeout              time.Duration
+	ShutdownTimeout          time.Duration
+	MaxRequestBodyBytes      int64
+	RateLimitPerMinute       int
+	RateLimitBurst           int
+	CORSAllowedOrigins       []string
+	ObjectStoreBackend       string
+	S3Endpoint               string
+	S3Bucket                 string
+	S3Region                 string
+	S3AccessKeyID            string
+	S3SecretAccessKey        string
+	S3SecretAccessKeyFile    string
+	S3SessionToken           string
+	S3SessionTokenFile       string
+	S3PathStyle              bool
+	S3UseTLS                 bool
+	S3Timeout                time.Duration
+	S3Retries                int
+	S3PresignTTL             time.Duration
+	RunnerLegacyTokenEnabled bool
+	RunnerStaleAfter         time.Duration
+	RunnerOfflineAfter       time.Duration
+	JobLeaseDuration         time.Duration
+	StaleJobPolicy           string
+	Help                     bool
 }
 
 type fileConfig struct {
-	Addr                  *string  `yaml:"addr"`
-	DataDir               *string  `yaml:"data_dir"`
-	DeploymentMode        *string  `yaml:"deployment_mode"`
-	BootstrapToken        *string  `yaml:"bootstrap_token"`
-	BootstrapTokenFile    *string  `yaml:"bootstrap_token_file"`
-	RunnerToken           *string  `yaml:"runner_token"`
-	RunnerTokenFile       *string  `yaml:"runner_token_file"`
-	PresignKeyFile        *string  `yaml:"presign_key_file"`
-	NotificationKeyFile   *string  `yaml:"notification_key_file"`
-	ReadHeaderTimeout     *string  `yaml:"read_header_timeout"`
-	ReadTimeout           *string  `yaml:"read_timeout"`
-	WriteTimeout          *string  `yaml:"write_timeout"`
-	IdleTimeout           *string  `yaml:"idle_timeout"`
-	ShutdownTimeout       *string  `yaml:"shutdown_timeout"`
-	MaxRequestBodyBytes   *int64   `yaml:"max_request_body_bytes"`
-	RateLimitPerMinute    *int     `yaml:"rate_limit_per_minute"`
-	RateLimitBurst        *int     `yaml:"rate_limit_burst"`
-	CORSAllowedOrigins    []string `yaml:"cors_allowed_origins"`
-	ObjectStoreBackend    *string  `yaml:"object_store"`
-	S3Endpoint            *string  `yaml:"s3_endpoint"`
-	S3Bucket              *string  `yaml:"s3_bucket"`
-	S3Region              *string  `yaml:"s3_region"`
-	S3AccessKeyID         *string  `yaml:"s3_access_key_id"`
-	S3SecretAccessKey     *string  `yaml:"s3_secret_access_key"`
-	S3SecretAccessKeyFile *string  `yaml:"s3_secret_access_key_file"`
-	S3SessionToken        *string  `yaml:"s3_session_token"`
-	S3SessionTokenFile    *string  `yaml:"s3_session_token_file"`
-	S3PathStyle           *bool    `yaml:"s3_path_style"`
-	S3UseTLS              *bool    `yaml:"s3_use_tls"`
-	S3Timeout             *string  `yaml:"s3_timeout"`
-	S3Retries             *int     `yaml:"s3_retries"`
-	S3PresignTTL          *string  `yaml:"s3_presign_ttl"`
+	Addr                     *string  `yaml:"addr"`
+	DataDir                  *string  `yaml:"data_dir"`
+	DeploymentMode           *string  `yaml:"deployment_mode"`
+	BootstrapToken           *string  `yaml:"bootstrap_token"`
+	BootstrapTokenFile       *string  `yaml:"bootstrap_token_file"`
+	RunnerToken              *string  `yaml:"runner_token"`
+	RunnerTokenFile          *string  `yaml:"runner_token_file"`
+	PresignKeyFile           *string  `yaml:"presign_key_file"`
+	NotificationKeyFile      *string  `yaml:"notification_key_file"`
+	ReadHeaderTimeout        *string  `yaml:"read_header_timeout"`
+	ReadTimeout              *string  `yaml:"read_timeout"`
+	WriteTimeout             *string  `yaml:"write_timeout"`
+	IdleTimeout              *string  `yaml:"idle_timeout"`
+	ShutdownTimeout          *string  `yaml:"shutdown_timeout"`
+	MaxRequestBodyBytes      *int64   `yaml:"max_request_body_bytes"`
+	RateLimitPerMinute       *int     `yaml:"rate_limit_per_minute"`
+	RateLimitBurst           *int     `yaml:"rate_limit_burst"`
+	CORSAllowedOrigins       []string `yaml:"cors_allowed_origins"`
+	ObjectStoreBackend       *string  `yaml:"object_store"`
+	S3Endpoint               *string  `yaml:"s3_endpoint"`
+	S3Bucket                 *string  `yaml:"s3_bucket"`
+	S3Region                 *string  `yaml:"s3_region"`
+	S3AccessKeyID            *string  `yaml:"s3_access_key_id"`
+	S3SecretAccessKey        *string  `yaml:"s3_secret_access_key"`
+	S3SecretAccessKeyFile    *string  `yaml:"s3_secret_access_key_file"`
+	S3SessionToken           *string  `yaml:"s3_session_token"`
+	S3SessionTokenFile       *string  `yaml:"s3_session_token_file"`
+	S3PathStyle              *bool    `yaml:"s3_path_style"`
+	S3UseTLS                 *bool    `yaml:"s3_use_tls"`
+	S3Timeout                *string  `yaml:"s3_timeout"`
+	S3Retries                *int     `yaml:"s3_retries"`
+	S3PresignTTL             *string  `yaml:"s3_presign_ttl"`
+	RunnerLegacyTokenEnabled *bool    `yaml:"runner_legacy_token_enabled"`
+	RunnerStaleAfter         *string  `yaml:"runner_stale_after"`
+	RunnerOfflineAfter       *string  `yaml:"runner_offline_after"`
+	JobLeaseDuration         *string  `yaml:"job_lease_duration"`
+	StaleJobPolicy           *string  `yaml:"stale_job_policy"`
 }
 
 func defaultConfig() Config {
 	return Config{
-		Addr:                DefaultAddr,
-		DataDir:             DefaultDataDir,
-		DeploymentMode:      DefaultDeploymentMode,
-		ReadHeaderTimeout:   DefaultReadHeaderTimeout,
-		ReadTimeout:         DefaultReadTimeout,
-		WriteTimeout:        DefaultWriteTimeout,
-		IdleTimeout:         DefaultIdleTimeout,
-		ShutdownTimeout:     DefaultShutdownTimeout,
-		MaxRequestBodyBytes: DefaultMaxRequestBodyBytes,
-		RateLimitPerMinute:  DefaultRateLimitPerMinute,
-		RateLimitBurst:      DefaultRateLimitBurst,
-		CORSAllowedOrigins:  []string{},
-		ObjectStoreBackend:  DefaultObjectStoreBackend,
-		S3Region:            DefaultS3Region,
-		S3PathStyle:         true,
-		S3UseTLS:            true,
-		S3Timeout:           DefaultS3Timeout,
-		S3Retries:           DefaultS3Retries,
-		S3PresignTTL:        DefaultS3PresignTTL,
+		Addr:                     DefaultAddr,
+		DataDir:                  DefaultDataDir,
+		DeploymentMode:           DefaultDeploymentMode,
+		ReadHeaderTimeout:        DefaultReadHeaderTimeout,
+		ReadTimeout:              DefaultReadTimeout,
+		WriteTimeout:             DefaultWriteTimeout,
+		IdleTimeout:              DefaultIdleTimeout,
+		ShutdownTimeout:          DefaultShutdownTimeout,
+		MaxRequestBodyBytes:      DefaultMaxRequestBodyBytes,
+		RateLimitPerMinute:       DefaultRateLimitPerMinute,
+		RateLimitBurst:           DefaultRateLimitBurst,
+		CORSAllowedOrigins:       []string{},
+		ObjectStoreBackend:       DefaultObjectStoreBackend,
+		S3Region:                 DefaultS3Region,
+		S3PathStyle:              true,
+		S3UseTLS:                 true,
+		S3Timeout:                DefaultS3Timeout,
+		S3Retries:                DefaultS3Retries,
+		S3PresignTTL:             DefaultS3PresignTTL,
+		RunnerLegacyTokenEnabled: true,
+		RunnerStaleAfter:         DefaultRunnerStaleAfter,
+		RunnerOfflineAfter:       DefaultRunnerOfflineAfter,
+		JobLeaseDuration:         DefaultJobLeaseDuration,
+		StaleJobPolicy:           DefaultStaleJobPolicy,
 	}
 }
 
@@ -181,6 +200,11 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	flags.DurationVar(&flagCfg.S3Timeout, "s3-timeout", flagCfg.S3Timeout, "S3 per-request timeout")
 	flags.IntVar(&flagCfg.S3Retries, "s3-retries", flagCfg.S3Retries, "S3 retry attempts for transient failures")
 	flags.DurationVar(&flagCfg.S3PresignTTL, "s3-presign-ttl", flagCfg.S3PresignTTL, "S3 presigned URL lifetime")
+	flags.BoolVar(&flagCfg.RunnerLegacyTokenEnabled, "runner-legacy-token-enabled", flagCfg.RunnerLegacyTokenEnabled, "Allow the shared legacy runner token during migration")
+	flags.DurationVar(&flagCfg.RunnerStaleAfter, "runner-stale-after", flagCfg.RunnerStaleAfter, "Heartbeat age before runner becomes stale")
+	flags.DurationVar(&flagCfg.RunnerOfflineAfter, "runner-offline-after", flagCfg.RunnerOfflineAfter, "Heartbeat age before runner becomes offline")
+	flags.DurationVar(&flagCfg.JobLeaseDuration, "job-lease-duration", flagCfg.JobLeaseDuration, "Job token/lease duration")
+	flags.StringVar(&flagCfg.StaleJobPolicy, "stale-job-policy", flagCfg.StaleJobPolicy, "Recovery policy for running jobs of stale/offline runners (requeue|fail)")
 	flags.BoolVar(&flagCfg.Help, "help", false, "Print help and exit")
 
 	if err := flags.Parse(args); err != nil {
@@ -341,6 +365,28 @@ func applyFileConfig(cfg *Config, file fileConfig) {
 	if file.S3Retries != nil {
 		cfg.S3Retries = *file.S3Retries
 	}
+	if file.RunnerLegacyTokenEnabled != nil {
+		cfg.RunnerLegacyTokenEnabled = *file.RunnerLegacyTokenEnabled
+	}
+	for _, entry := range []struct {
+		raw    *string
+		target *time.Duration
+	}{
+		{file.RunnerStaleAfter, &cfg.RunnerStaleAfter},
+		{file.RunnerOfflineAfter, &cfg.RunnerOfflineAfter},
+		{file.JobLeaseDuration, &cfg.JobLeaseDuration},
+	} {
+		if entry.raw != nil {
+			if parsed, err := time.ParseDuration(strings.TrimSpace(*entry.raw)); err == nil {
+				*entry.target = parsed
+			} else {
+				*entry.target = -1
+			}
+		}
+	}
+	if file.StaleJobPolicy != nil {
+		cfg.StaleJobPolicy = strings.TrimSpace(*file.StaleJobPolicy)
+	}
 }
 
 func envString(lookup func(string) (string, bool), key string) (string, bool) {
@@ -472,6 +518,32 @@ func applyEnvConfig(cfg *Config, lookup func(string) (string, bool)) error {
 		}
 		cfg.S3PresignTTL = parsed
 	}
+	if value, ok := envString(lookup, "PDM_RUNNER_LEGACY_TOKEN_ENABLED"); ok {
+		parsed, err := strconv.ParseBool(value)
+		if err != nil {
+			return errors.New("PDM_RUNNER_LEGACY_TOKEN_ENABLED must be a boolean")
+		}
+		cfg.RunnerLegacyTokenEnabled = parsed
+	}
+	for _, entry := range []struct {
+		env    string
+		target *time.Duration
+	}{
+		{"PDM_RUNNER_STALE_AFTER", &cfg.RunnerStaleAfter},
+		{"PDM_RUNNER_OFFLINE_AFTER", &cfg.RunnerOfflineAfter},
+		{"PDM_JOB_LEASE_DURATION", &cfg.JobLeaseDuration},
+	} {
+		if value, ok := envString(lookup, entry.env); ok {
+			parsed, err := time.ParseDuration(value)
+			if err != nil {
+				return fmt.Errorf("%s must be a valid duration", entry.env)
+			}
+			*entry.target = parsed
+		}
+	}
+	if value, ok := envString(lookup, "PDM_STALE_JOB_POLICY"); ok {
+		cfg.StaleJobPolicy = value
+	}
 	return nil
 }
 
@@ -598,6 +670,21 @@ func applyFlagOverrides(cfg *Config, flagCfg Config, visited map[string]bool, co
 	if visited["s3-presign-ttl"] {
 		cfg.S3PresignTTL = flagCfg.S3PresignTTL
 	}
+	if visited["runner-legacy-token-enabled"] {
+		cfg.RunnerLegacyTokenEnabled = flagCfg.RunnerLegacyTokenEnabled
+	}
+	if visited["runner-stale-after"] {
+		cfg.RunnerStaleAfter = flagCfg.RunnerStaleAfter
+	}
+	if visited["runner-offline-after"] {
+		cfg.RunnerOfflineAfter = flagCfg.RunnerOfflineAfter
+	}
+	if visited["job-lease-duration"] {
+		cfg.JobLeaseDuration = flagCfg.JobLeaseDuration
+	}
+	if visited["stale-job-policy"] {
+		cfg.StaleJobPolicy = flagCfg.StaleJobPolicy
+	}
 	return nil
 }
 
@@ -654,8 +741,8 @@ func resolveConfig(cfg *Config) error {
 	if strings.TrimSpace(cfg.BootstrapToken) == "" {
 		return errors.New("bootstrap-token or bootstrap-token-file must not be empty")
 	}
-	if strings.TrimSpace(cfg.RunnerToken) == "" {
-		return errors.New("runner-token or runner-token-file must not be empty")
+	if cfg.RunnerLegacyTokenEnabled && strings.TrimSpace(cfg.RunnerToken) == "" {
+		return errors.New("runner-token or runner-token-file must not be empty when runner-legacy-token-enabled is true")
 	}
 	if strings.TrimSpace(cfg.PresignKeyFile) == "" {
 		cfg.PresignKeyFile = filepath.Join(cfg.DataDir, "presign.key")
@@ -790,6 +877,25 @@ func resolveConfig(cfg *Config) error {
 		}
 	default:
 		return errors.New("object-store must be local or s3")
+	}
+	cfg.StaleJobPolicy = strings.ToLower(strings.TrimSpace(cfg.StaleJobPolicy))
+	if cfg.StaleJobPolicy == "" {
+		cfg.StaleJobPolicy = DefaultStaleJobPolicy
+	}
+	if cfg.StaleJobPolicy != "requeue" && cfg.StaleJobPolicy != "fail" {
+		return errors.New("stale-job-policy must be requeue or fail")
+	}
+	if cfg.RunnerStaleAfter <= 0 {
+		return errors.New("runner-stale-after must be positive")
+	}
+	if cfg.RunnerOfflineAfter <= 0 {
+		return errors.New("runner-offline-after must be positive")
+	}
+	if cfg.RunnerOfflineAfter < cfg.RunnerStaleAfter {
+		return errors.New("runner-offline-after must be >= runner-stale-after")
+	}
+	if cfg.JobLeaseDuration <= 0 {
+		return errors.New("job-lease-duration must be positive")
 	}
 	return nil
 }
