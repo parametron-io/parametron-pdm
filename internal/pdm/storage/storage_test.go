@@ -35,7 +35,7 @@ func TestMigrateCreatesCoreSchemaAndIsIdempotent(t *testing.T) {
 		"work_item_comments", "work_item_reviews", "notifications", "notification_outbox",
 		"record_packages", "normalized_records", "normalized_record_inputs",
 		"normalized_record_artifact_links", "record_package_raw_evidence", "record_package_artifact_files",
-		"storage_quota_reservations", "repo_sync_plans", "schema_migrations",
+		"storage_quota_reservations", "repo_sync_plans", "webhook_endpoints", "notification_deliveries", "schema_migrations",
 	} {
 		var name string
 		err := db.QueryRowContext(ctx,
@@ -50,8 +50,8 @@ func TestMigrateCreatesCoreSchemaAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&applied); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if applied != 13 {
-		t.Fatalf("schema_migrations count = %d, want 13", applied)
+	if applied != 14 {
+		t.Fatalf("schema_migrations count = %d, want 14", applied)
 	}
 }
 

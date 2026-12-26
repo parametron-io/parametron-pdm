@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -22,25 +23,46 @@ import (
 // Service coordinates domain validation, persistence, object storage, and bare
 // Git repository operations.
 type Service struct {
-	store         *store.Store
-	gitRoot       string
-	objects       objstore.Store
-	presigner     *objstore.Presigner
-	locks         *branchLocker
-	pickSemaphore chan struct{}
-	notifications *notificationHub
+	store            *store.Store
+	gitRoot          string
+	objects          objstore.Store
+	presigner        *objstore.Presigner
+	locks            *branchLocker
+	pickSemaphore    chan struct{}
+	notifications    *notificationHub
+	notificationKey  []byte
+	webhookTransport WebhookTransport
+	emailTransport   EmailTransport
 }
 
-// New builds a Service over the store, git root, object storage, and presigner.
+// New builds a Service over the store, git root, object storage, and presigner
+// with an ephemeral notification encryption key (process-local tests/dev).
 func New(st *store.Store, gitRoot string, objects objstore.Store, presigner *objstore.Presigner) *Service {
+	return NewWithNotificationKey(st, gitRoot, objects, presigner, nil)
+}
+
+// NewWithNotificationKey builds a Service using the provided notification
+// endpoint encryption key material (derived to an AES-256 key). Production
+// servers load a persistent key file; nil generates an ephemeral key.
+func NewWithNotificationKey(st *store.Store, gitRoot string, objects objstore.Store, presigner *objstore.Presigner, notificationKey []byte) *Service {
+	key := make([]byte, 32)
+	if len(notificationKey) > 0 {
+		sum := sha256.Sum256(notificationKey)
+		copy(key, sum[:])
+	} else {
+		_, _ = rand.Read(key)
+	}
 	return &Service{
-		store:         st,
-		gitRoot:       gitRoot,
-		objects:       objects,
-		presigner:     presigner,
-		locks:         newBranchLocker(),
-		pickSemaphore: make(chan struct{}, 4),
-		notifications: newNotificationHub(),
+		store:            st,
+		gitRoot:          gitRoot,
+		objects:          objects,
+		presigner:        presigner,
+		locks:            newBranchLocker(),
+		pickSemaphore:    make(chan struct{}, 4),
+		notifications:    newNotificationHub(),
+		notificationKey:  key,
+		webhookTransport: newDefaultWebhookTransport(),
+		emailTransport:   newDefaultEmailTransport(),
 	}
 }
 
