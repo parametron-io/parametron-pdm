@@ -574,6 +574,7 @@ func (s *Store) ListReferencedObjectSHAs(ctx context.Context) (map[string]struct
 		`SELECT DISTINCT payload_sha256 FROM normalized_records`,
 		`SELECT DISTINCT sha256 FROM record_package_raw_evidence`,
 		`SELECT DISTINCT sha256 FROM record_package_artifact_files`,
+		`SELECT DISTINCT sha256 FROM work_item_attachments`,
 	} {
 		rows, queryErr := s.db.QueryContext(ctx, query)
 		if queryErr != nil {

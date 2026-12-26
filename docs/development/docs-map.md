@@ -56,6 +56,7 @@ are maintained in `parametron-docs`:
 | Runner credentials, state transitions, and job cancel/retry/stale recovery | [ADR 0027](../decisions/0027-runner-credentials-and-job-lifecycle.md) |
 | Webhook/SMTP delivery security and local key rotation | [ADR 0028](../decisions/0028-delivery-security-and-key-rotation.md) |
 | Deterministic audit JSONL export and external delivery observability | [ADR 0029](../decisions/0029-audit-export-and-delivery-observability.md) |
+| WorkItem attachments with immutable object storage, quota, and RBAC | [ADR 0030](../decisions/0030-workitem-attachments.md) |
 
 ## OpenAPI
 

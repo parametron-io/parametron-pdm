@@ -142,8 +142,12 @@ func quotaStateWithQuerier(ctx context.Context, q quotaQueryer, projectID int64,
 		JOIN record_packages p ON p.id = f.package_id
 		JOIN repositories r ON r.id = p.repo_id
 		WHERE r.project_id = ? AND r.is_config_repo = 0
+		UNION ALL
+		SELECT w.sha256 AS sha256, w.size_bytes AS size_bytes
+		FROM work_item_attachments w JOIN repositories r ON r.id = w.repo_id
+		WHERE r.project_id = ? AND r.is_config_repo = 0
 	) GROUP BY sha256 ORDER BY sha256 ASC`
-	rows, err := q.QueryContext(ctx, durableQuery, projectID, projectID, projectID, projectID, projectID, projectID)
+	rows, err := q.QueryContext(ctx, durableQuery, projectID, projectID, projectID, projectID, projectID, projectID, projectID)
 	if err != nil {
 		return state, fmt.Errorf("load project durable storage references: %w", err)
 	}
@@ -290,7 +294,7 @@ func (s *Store) ReserveProjectQuota(ctx context.Context, params ReserveProjectQu
 		return model.NewError("invalid_request", "project id and repository id are required")
 	}
 	switch params.OwnerKind {
-	case "upload", "artifact", "checkin", "fork", "restore":
+	case "upload", "artifact", "checkin", "fork", "restore", "attachment":
 	default:
 		return model.NewError("invalid_request", "invalid quota reservation owner_kind")
 	}

@@ -124,6 +124,12 @@ backup.Create(ctx, backup.CreateOptions{DataDir: "/var/lib/parametron-pdm",
     BackupDir: "/var/backups/parametron-pdm/2026-12-26", Objects: myRemoteAdapter})
 ```
 
+WorkItem attachment metadata and object bytes are restored with the database
+and object store. Backup database object-reference verification includes
+`work_item_attachments` digest/size references, so a missing or mismatched
+attachment object fails verification. See
+[ADR 0030](../decisions/0030-workitem-attachments.md).
+
 ## Target safety and `--force`
 
 - Unsafe targets (`/`, symlinks, non-directories, overlapping backup/target

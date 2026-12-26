@@ -204,6 +204,55 @@ Webhook config allows `url` and `timeout_seconds` (1..300); email config allows
 `smtp_insecure_transport_denied`, etc. Failing destinations never block in-app
 notification delivery.
 
+### WorkItem Attachments
+
+Attachments are immutable content-addressed objects linked to an Issue/PR via
+metadata. Upload uses a presigned PUT target, then metadata is created with the
+same checksum/size; download returns presigned GET targets only to authorized
+`work-items:read` users.
+
+```bash
+# 1. Request upload target (requires work-items:write + visible repo)
+curl -i -H "Authorization: Bearer $AUTH" -H 'Content-Type: application/json' \
+  -d '{"path":"docs/spec.txt","content_type":"text/plain","sha256":"<64-hex>","size_bytes":1234}' \
+  "http://127.0.0.1:8080/api/v1/repos/1/work-items/1/attachments/upload-target"
+# -> {"sha256":"...","size_bytes":1234,"upload_url":"/api/v1/objects/<sha>?expires=...&signature=...","expires_at":"...","already_present":false}
+
+# 2. Upload bytes via PRESIGNED PUT (no Authorization header)
+curl -X PUT --data-binary @spec.txt \
+  "http://127.0.0.1:8080/api/v1/objects/<sha>?expires=...&signature=..."
+
+# 3. Create immutable attachment metadata (same path/content_type/sha/name checks)
+curl -i -H "Authorization: Bearer $AUTH" -H 'Content-Type: application/json' \
+  -d '{"path":"docs/spec.txt","content_type":"text/plain","sha256":"<64-hex>","size_bytes":1234}' \
+  "http://127.0.0.1:8080/api/v1/repos/1/work-items/1/attachments"
+
+# 4. List/filter/get/download target/delete metadata (delete leaves object for GC)
+curl -H "Authorization: Bearer $AUTH" \
+  "http://127.0.0.1:8080/api/v1/repos/1/work-items/1/attachments?path=docs/spec.txt"
+curl -H "Authorization: Bearer $AUTH" \
+  "http://127.0.0.1:8080/api/v1/repos/1/work-items/1/attachments/1/download"
+curl -X DELETE -H "Authorization: Bearer $AUTH" \
+  "http://127.0.0.1:8080/api/v1/repos/1/work-items/1/attachments/1"
+```
+
+Alias `POST .../attachments/upload` accepts the same body as upload-target.
+Limits: path max 255 safe POSIX relative segments and no executable/active
+extensions; content-type allowlist (plain/markdown/csv text, JSON, PDF, ZIP,
+gzip, STEP/DXF/IGES, STL, PNG/JPEG/WebP/GIF, octet-stream; HTML/script/
+executable rejected); size >0 and <=25 MiB (`attachment_too_large` 413);
+checksum strict lowercase SHA-256. Duplicate path -> `409 attachment_exists`;
+metadata add before object upload -> `409 attachment_object_missing`; size
+mismatch -> `409 object_conflict`. Attachments count in project quota (reserved
+at upload target, durable at metadata add; config repos exempt), are retained
+by orphan GC and carried/verified by backup/restore. WorkItem responses include
+`attachments` metadata; `GET /api/v1/repos/{repo}/work-items` filters
+`has_attachments=true|false`, `attachment_path`, `attachment_content_type`.
+Replacement is delete metadata + upload/add a new path entry (no in-place
+mutation or version replacement). Mutations audit `issue.attachment_added` /
+`issue.attachment_deleted`. See
+[ADR 0030](../decisions/0030-workitem-attachments.md).
+
 ### Audit Export and Delivery Observability
 
 Audit JSON export (existing `events` array plus `total`/`limit`/`offset`) and
