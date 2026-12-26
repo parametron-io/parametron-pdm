@@ -60,8 +60,9 @@ with tree/file metadata and presigned downloads, deterministic commit history
 with parents/metadata, changed-path listings and text/binary-aware diffs,
 confirmed project/repository rename/display/visibility updates, archive
 read-only states, soft-delete retention with active-work/force safety checks,
-config-repository protection and fork/sync provenance preservation, and
-append-only audit events. The canonical design and ownership documents live in
+config-repository protection and fork/sync provenance preservation, an
+explicit opt-in real Engine+FreeCAD cross-repository release gate with
+CLI backup/restore validation, and append-only audit events. The canonical design and ownership documents live in
 `parametron-docs`:
 
 - [PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md)
@@ -90,6 +91,7 @@ Implementation decisions for this repository are recorded in
 | `internal/pdm/storage/` | SQLite storage, embedded migrations, and core schema |
 | `internal/pdm/httpapi/` | Product-facing HTTP API handlers |
 | `testdata/hello-cad/` | Committed Hello CAD fixture project and controlled runtime |
+| `scripts/run_real_release_gate.py` | Opt-in real Engine+FreeCAD cross-repository release gate wrapper |
 | `api/openapi.yaml` | OpenAPI surface description |
 | `docs/` | Repository-local development docs and decision records |
 

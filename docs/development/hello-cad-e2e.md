@@ -126,9 +126,13 @@ Engine CLI subprocess:
 
 ## Explicit Non-Claims and Cross-Repository Follow-ups
 
-- **Real FreeCAD** is opt-in only (`PARAMETRON_HELLO_CAD_REAL_FREECAD=1` plus a
-  `PARAMETRON_FREECAD_RUNTIME` wrapper). Default CI never requires FreeCAD, and
-  the real path depends on the sibling `parametron-freecad` runtime repository.
+- **Real FreeCAD** in this Phase 1 proof is opt-in only
+  (`PARAMETRON_HELLO_CAD_REAL_FREECAD=1` plus a `PARAMETRON_FREECAD_RUNTIME`
+  wrapper). The dedicated Phase 4 cross-repository release gate
+  (`scripts/run_real_release_gate.py`, ADR 0033 / [Release Gate](release-gate.md))
+  proves real Engine CLI + real FreeCAD 1.1.4 execution with the canonical
+  capture fixture through PDM/Runner/record packages/notifications/audit and
+  CLI backup/restore; default CI still remains hermetic.
 - **Workspace relocation and Engine identities:** Engine plan/job/attempt
   identities change with job workspace paths; the E2E proof only compares
   relocation-stable surfaces.

@@ -204,6 +204,30 @@ Webhook config allows `url` and `timeout_seconds` (1..300); email config allows
 `smtp_insecure_transport_denied`, etc. Failing destinations never block in-app
 notification delivery.
 
+### Real Engine + FreeCAD Release Gate (Opt-in)
+
+The default test suite is hermetic; the cross-repository real gate is explicit:
+
+```bash
+nix develop --command python3 scripts/run_real_release_gate.py \
+  --engine-repo ../parametron-engine \
+  --freecad-repo ../parametron-freecad \
+  --workspace /tmp/parametron-pdm-release-gate \
+  --report /tmp/parametron-pdm-release-gate/release-gate-report.json
+```
+
+Prerequisites: Nix, sibling `parametron-engine` and `parametron-freecad`
+checkouts (or `PARAMETRON_ENGINE_BIN`, `PARAMETRON_FREECAD_RUNTIME`,
+`PARAMETRON_PDM_BIN` env/bin flags), FreeCAD 1.1.4 available through the
+FreeCAD flake build/smoke, and the canonical_lifecycle fixture with Git LFS data
+(`git lfs pull`); a Git LFS pointer fails explicitly. The wrapper builds the
+Engine CLI, production `parametron-freecad` launcher, and PDM CLI, runs the
+gate test (`PARAMETRON_RELEASE_GATE=1`) through the real Engine CLI/Runner/
+FreeCAD path, and writes wrapper + harness reports. Missing prerequisites never
+silently skip and produce `status:"failed"` reports; see
+[Release Gate](release-gate.md) for exact flags, evidence schema, CI workflow,
+and non-claims.
+
 ### Project/Repository Lifecycle Administration
 
 ```bash
