@@ -46,6 +46,17 @@ real CAD runtime, an external database, or network access.
   immutability, digest/corruption rejection, paginated List, retries/timeouts/
   cancellation/error mapping, path-style/virtual-host URL construction, TLS,
   and deterministic presigned PUT/GET flows.
+- External delivery security/key rotation coverage: local fake HTTP/TLS/SMTP
+  servers and generated certs test webhook URL policy (scheme/userinfo/fragment/
+  loopback/private/link-local/metadata/CGNAT/unspecified deny + explicit
+  overrides), redirect denial/bounds/revalidation, DNS/connection validation,
+  timeouts, TLS verification, SMTP STARTTLS requirement/CA bundle trust/
+  hostname verification/timeout, insecure-default rejection and delivery
+  fail-closed behavior, in-app notification isolation, audit secret/URL
+  redaction and `failureCode` classification; keyring tests cover legacy hex
+  compatibility, v1/v2 encryption envelopes, local rotation CLI, presigner
+  multi-key verification after rotation, service v1/v2 endpoint decrypt/
+  re-encrypt after rotation, and backup/restore with rotated key files.
 - Runner authentication/lifecycle coverage: store tests for runner state
   reconciliation transitions/audit, per-runner credential issue/resolve/rotate/
   revoke, admin enrollment, job cancel/retry token invalidation/quota cleanup/

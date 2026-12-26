@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"parametron/internal/pdm/keyring"
 )
 
 // DefaultPresignTTL is the default lifetime of local presigned URLs.
@@ -34,18 +36,23 @@ type URLSigner interface {
 // local-mode realization of ServeDirectURL; an S3/MinIO adapter can replace it
 // later behind the same contract.
 type Presigner struct {
-	key []byte
-	ttl time.Duration
+	keyring *keyring.Keyring
+	ttl     time.Duration
 }
 
-// NewPresigner builds a presigner with the given HMAC key and URL lifetime.
+// NewPresigner builds a legacy single-key presigner with the given HMAC key
+// and URL lifetime.
 func NewPresigner(key []byte, ttl time.Duration) *Presigner {
+	return NewPresignerFromKeyring(keyring.NewSingle(keyring.LegacyID, key), ttl)
+}
+
+// NewPresignerFromKeyring builds a presigner whose active key signs new URLs
+// while retained previous keys remain accepted during rotation.
+func NewPresignerFromKeyring(kr *keyring.Keyring, ttl time.Duration) *Presigner {
 	if ttl <= 0 {
 		ttl = DefaultPresignTTL
 	}
-	copied := make([]byte, len(key))
-	copy(copied, key)
-	return &Presigner{key: copied, ttl: ttl}
+	return &Presigner{keyring: kr, ttl: ttl}
 }
 
 // PresignedURL returns the local PDM object URL and its expiry for method and
@@ -69,14 +76,22 @@ func (p *Presigner) Sign(method, digest string, at time.Time) (int64, string) {
 	return expires, p.Signature(method, digest, expires)
 }
 
-// Signature computes the HMAC signature bound to method, digest, and expiry.
+// Signature computes the HMAC signature bound to method, digest, and expiry
+// using the active signing key.
 func (p *Presigner) Signature(method, digest string, expires int64) string {
-	mac := hmac.New(sha256.New, p.key)
-	mac.Write([]byte(method))
-	mac.Write([]byte("\n"))
-	mac.Write([]byte(digest))
-	mac.Write([]byte("\n"))
-	mac.Write([]byte(strconv.FormatInt(expires, 10)))
+	if p == nil || p.keyring == nil {
+		return ""
+	}
+	return signatureWithKey(p.keyring.CurrentKey(), method, digest, expires)
+}
+
+func signatureWithKey(key []byte, method, digest string, expires int64) string {
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte(method))
+	_, _ = mac.Write([]byte("\n"))
+	_, _ = mac.Write([]byte(digest))
+	_, _ = mac.Write([]byte("\n"))
+	_, _ = mac.Write([]byte(strconv.FormatInt(expires, 10)))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
@@ -89,8 +104,18 @@ func (p *Presigner) Verify(method, digest, expiresRaw, signature string, at time
 	if err != nil {
 		return ErrPresignInvalid
 	}
-	expected := p.Signature(method, digest, expires)
-	if subtle.ConstantTimeCompare([]byte(expected), []byte(signature)) != 1 {
+	if p == nil || p.keyring == nil {
+		return ErrPresignInvalid
+	}
+	matched := false
+	for _, key := range p.keyring.Keys() {
+		expected := signatureWithKey(key, method, digest, expires)
+		if subtle.ConstantTimeCompare([]byte(expected), []byte(signature)) == 1 {
+			matched = true
+			break
+		}
+	}
+	if !matched {
 		return ErrPresignInvalid
 	}
 	if at.UTC().Unix() > expires {

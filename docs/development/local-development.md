@@ -180,6 +180,51 @@ s3_retries: 3
 s3_presign_ttl: "15m"
 ```
 
+External delivery security settings (defaults shown):
+
+```yaml
+webhook_allow_http: false              # require https unless explicitly allowed
+webhook_allow_private_targets: false   # deny loopback/private/link-local unless explicitly allowed (metadata always denied)
+webhook_max_redirects: 0               # 0 denies redirects; up to 5 revalidated hops
+smtp_allow_insecure: false             # only with explicit true may endpoints use use_tls=false
+smtp_ca_file: ""                       # optional PEM CA bundle for SMTP TLS trust
+smtp_timeout: "20s"                    # SMTP dial/TLS/send timeout (endpoint timeout_seconds overrides)
+```
+
+Env: `PDM_WEBHOOK_ALLOW_HTTP`, `PDM_WEBHOOK_ALLOW_PRIVATE_TARGETS`,
+`PDM_WEBHOOK_MAX_REDIRECTS`, `PDM_SMTP_ALLOW_INSECURE`, `PDM_SMTP_CA_FILE`,
+`PDM_SMTP_TIMEOUT`; flags use the matching `--webhook-*` / `--smtp-*` names.
+Webhook config allows `url` and `timeout_seconds` (1..300); email config allows
+`host`, `port`, `from`, `username`, `use_tls` (default true), `timeout_seconds`
+(1..300). Unsafe webhook targets/redirects fail deterministically with
+`failureCode` audit metadata (`webhook_scheme_not_allowed`,
+`webhook_target_denied`, `webhook_dns_failed`, `webhook_redirect_denied`,
+`webhook_redirect_limit`, `webhook_timeout`, etc.); SMTP failures classify
+`smtp_tls_required`, `smtp_tls_failed`, `smtp_timeout`,
+`smtp_insecure_transport_denied`, etc. Failing destinations never block in-app
+notification delivery.
+
+### Local Key Rotation (`notification.key` / `presign.key`)
+
+Key files accept the legacy 32-byte hex format and a versioned JSON keyring
+(`version: 1`, active `current` key id, retained keys with ids/hex/timestamps).
+New notification encryption uses `v2:<key-id>:<payload>` and legacy values keep
+`v1:`; decryption of old values falls back across retained keys. Presigned URLs
+are signed with the active key and verified against all retained keys so old
+URLs keep working during rotation. Rotate locally with:
+
+```bash
+parametron-pdm key rotate --notification-key-file /var/lib/parametron-pdm/notification.key
+parametron-pdm key rotate --presign-key-file /var/lib/parametron-pdm/presign.key
+# or: --kind notification|presign --key-file PATH
+```
+
+Rotation is atomic (0600), prints only key IDs/key count/timestamp, and keeps
+previous keys for backward-compatible decryption/verification; backups copy
+the keyring files and restore them unchanged. Restart the server after rotating
+so it loads the new active key. Keep keyring files protected like secrets; no
+external KMS is used.
+
 Runner lifecycle settings (defaults shown):
 
 ```yaml

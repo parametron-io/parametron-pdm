@@ -50,7 +50,9 @@ local and S3/MinIO-compatible object storage adapters with direct presigned
 upload/download URLs, per-runner credentials with legacy-token migration and
 revocation/rotation, deterministic runner stale/offline/revoked state
 transitions, authorized job cancel/retry with token invalidation, policy-driven
-stale-runner/expired-lease job recovery, and append-only audit events. The canonical design and ownership documents live in
+stale-runner/expired-lease job recovery, hardened webhook egress/SSRF policy
+with verified SMTP TLS, versioned rotating notification/presign keyrings, and
+append-only audit events. The canonical design and ownership documents live in
 `parametron-docs`:
 
 - [PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md)

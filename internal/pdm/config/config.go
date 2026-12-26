@@ -39,6 +39,8 @@ const (
 	DefaultRunnerOfflineAfter  = 5 * time.Minute
 	DefaultJobLeaseDuration    = 30 * time.Minute
 	DefaultStaleJobPolicy      = "requeue"
+	DefaultWebhookMaxRedirects = 0
+	DefaultSMTPTimeout         = 20 * time.Second
 
 	// BootstrapUsername and BootstrapEmail define the fixed Phase 1 bootstrap
 	// identity. The bootstrap identity is created idempotently at server start.
@@ -50,85 +52,97 @@ const (
 
 // Config holds the PDM server startup configuration.
 type Config struct {
-	ConfigFile               string
-	Addr                     string
-	DataDir                  string
-	DeploymentMode           string
-	BootstrapToken           string
-	BootstrapTokenFile       string
-	RunnerToken              string
-	RunnerTokenFile          string
-	PresignKeyFile           string
-	NotificationKeyFile      string
-	ReadHeaderTimeout        time.Duration
-	ReadTimeout              time.Duration
-	WriteTimeout             time.Duration
-	IdleTimeout              time.Duration
-	ShutdownTimeout          time.Duration
-	MaxRequestBodyBytes      int64
-	RateLimitPerMinute       int
-	RateLimitBurst           int
-	CORSAllowedOrigins       []string
-	ObjectStoreBackend       string
-	S3Endpoint               string
-	S3Bucket                 string
-	S3Region                 string
-	S3AccessKeyID            string
-	S3SecretAccessKey        string
-	S3SecretAccessKeyFile    string
-	S3SessionToken           string
-	S3SessionTokenFile       string
-	S3PathStyle              bool
-	S3UseTLS                 bool
-	S3Timeout                time.Duration
-	S3Retries                int
-	S3PresignTTL             time.Duration
-	RunnerLegacyTokenEnabled bool
-	RunnerStaleAfter         time.Duration
-	RunnerOfflineAfter       time.Duration
-	JobLeaseDuration         time.Duration
-	StaleJobPolicy           string
-	Help                     bool
+	ConfigFile                 string
+	Addr                       string
+	DataDir                    string
+	DeploymentMode             string
+	BootstrapToken             string
+	BootstrapTokenFile         string
+	RunnerToken                string
+	RunnerTokenFile            string
+	PresignKeyFile             string
+	NotificationKeyFile        string
+	ReadHeaderTimeout          time.Duration
+	ReadTimeout                time.Duration
+	WriteTimeout               time.Duration
+	IdleTimeout                time.Duration
+	ShutdownTimeout            time.Duration
+	MaxRequestBodyBytes        int64
+	RateLimitPerMinute         int
+	RateLimitBurst             int
+	CORSAllowedOrigins         []string
+	ObjectStoreBackend         string
+	S3Endpoint                 string
+	S3Bucket                   string
+	S3Region                   string
+	S3AccessKeyID              string
+	S3SecretAccessKey          string
+	S3SecretAccessKeyFile      string
+	S3SessionToken             string
+	S3SessionTokenFile         string
+	S3PathStyle                bool
+	S3UseTLS                   bool
+	S3Timeout                  time.Duration
+	S3Retries                  int
+	S3PresignTTL               time.Duration
+	RunnerLegacyTokenEnabled   bool
+	RunnerStaleAfter           time.Duration
+	RunnerOfflineAfter         time.Duration
+	JobLeaseDuration           time.Duration
+	StaleJobPolicy             string
+	WebhookAllowHTTP           bool
+	WebhookAllowPrivateTargets bool
+	WebhookMaxRedirects        int
+	SMTPAllowInsecure          bool
+	SMTPCAFile                 string
+	SMTPTimeout                time.Duration
+	Help                       bool
 }
 
 type fileConfig struct {
-	Addr                     *string  `yaml:"addr"`
-	DataDir                  *string  `yaml:"data_dir"`
-	DeploymentMode           *string  `yaml:"deployment_mode"`
-	BootstrapToken           *string  `yaml:"bootstrap_token"`
-	BootstrapTokenFile       *string  `yaml:"bootstrap_token_file"`
-	RunnerToken              *string  `yaml:"runner_token"`
-	RunnerTokenFile          *string  `yaml:"runner_token_file"`
-	PresignKeyFile           *string  `yaml:"presign_key_file"`
-	NotificationKeyFile      *string  `yaml:"notification_key_file"`
-	ReadHeaderTimeout        *string  `yaml:"read_header_timeout"`
-	ReadTimeout              *string  `yaml:"read_timeout"`
-	WriteTimeout             *string  `yaml:"write_timeout"`
-	IdleTimeout              *string  `yaml:"idle_timeout"`
-	ShutdownTimeout          *string  `yaml:"shutdown_timeout"`
-	MaxRequestBodyBytes      *int64   `yaml:"max_request_body_bytes"`
-	RateLimitPerMinute       *int     `yaml:"rate_limit_per_minute"`
-	RateLimitBurst           *int     `yaml:"rate_limit_burst"`
-	CORSAllowedOrigins       []string `yaml:"cors_allowed_origins"`
-	ObjectStoreBackend       *string  `yaml:"object_store"`
-	S3Endpoint               *string  `yaml:"s3_endpoint"`
-	S3Bucket                 *string  `yaml:"s3_bucket"`
-	S3Region                 *string  `yaml:"s3_region"`
-	S3AccessKeyID            *string  `yaml:"s3_access_key_id"`
-	S3SecretAccessKey        *string  `yaml:"s3_secret_access_key"`
-	S3SecretAccessKeyFile    *string  `yaml:"s3_secret_access_key_file"`
-	S3SessionToken           *string  `yaml:"s3_session_token"`
-	S3SessionTokenFile       *string  `yaml:"s3_session_token_file"`
-	S3PathStyle              *bool    `yaml:"s3_path_style"`
-	S3UseTLS                 *bool    `yaml:"s3_use_tls"`
-	S3Timeout                *string  `yaml:"s3_timeout"`
-	S3Retries                *int     `yaml:"s3_retries"`
-	S3PresignTTL             *string  `yaml:"s3_presign_ttl"`
-	RunnerLegacyTokenEnabled *bool    `yaml:"runner_legacy_token_enabled"`
-	RunnerStaleAfter         *string  `yaml:"runner_stale_after"`
-	RunnerOfflineAfter       *string  `yaml:"runner_offline_after"`
-	JobLeaseDuration         *string  `yaml:"job_lease_duration"`
-	StaleJobPolicy           *string  `yaml:"stale_job_policy"`
+	Addr                       *string  `yaml:"addr"`
+	DataDir                    *string  `yaml:"data_dir"`
+	DeploymentMode             *string  `yaml:"deployment_mode"`
+	BootstrapToken             *string  `yaml:"bootstrap_token"`
+	BootstrapTokenFile         *string  `yaml:"bootstrap_token_file"`
+	RunnerToken                *string  `yaml:"runner_token"`
+	RunnerTokenFile            *string  `yaml:"runner_token_file"`
+	PresignKeyFile             *string  `yaml:"presign_key_file"`
+	NotificationKeyFile        *string  `yaml:"notification_key_file"`
+	ReadHeaderTimeout          *string  `yaml:"read_header_timeout"`
+	ReadTimeout                *string  `yaml:"read_timeout"`
+	WriteTimeout               *string  `yaml:"write_timeout"`
+	IdleTimeout                *string  `yaml:"idle_timeout"`
+	ShutdownTimeout            *string  `yaml:"shutdown_timeout"`
+	MaxRequestBodyBytes        *int64   `yaml:"max_request_body_bytes"`
+	RateLimitPerMinute         *int     `yaml:"rate_limit_per_minute"`
+	RateLimitBurst             *int     `yaml:"rate_limit_burst"`
+	CORSAllowedOrigins         []string `yaml:"cors_allowed_origins"`
+	ObjectStoreBackend         *string  `yaml:"object_store"`
+	S3Endpoint                 *string  `yaml:"s3_endpoint"`
+	S3Bucket                   *string  `yaml:"s3_bucket"`
+	S3Region                   *string  `yaml:"s3_region"`
+	S3AccessKeyID              *string  `yaml:"s3_access_key_id"`
+	S3SecretAccessKey          *string  `yaml:"s3_secret_access_key"`
+	S3SecretAccessKeyFile      *string  `yaml:"s3_secret_access_key_file"`
+	S3SessionToken             *string  `yaml:"s3_session_token"`
+	S3SessionTokenFile         *string  `yaml:"s3_session_token_file"`
+	S3PathStyle                *bool    `yaml:"s3_path_style"`
+	S3UseTLS                   *bool    `yaml:"s3_use_tls"`
+	S3Timeout                  *string  `yaml:"s3_timeout"`
+	S3Retries                  *int     `yaml:"s3_retries"`
+	S3PresignTTL               *string  `yaml:"s3_presign_ttl"`
+	RunnerLegacyTokenEnabled   *bool    `yaml:"runner_legacy_token_enabled"`
+	RunnerStaleAfter           *string  `yaml:"runner_stale_after"`
+	RunnerOfflineAfter         *string  `yaml:"runner_offline_after"`
+	JobLeaseDuration           *string  `yaml:"job_lease_duration"`
+	StaleJobPolicy             *string  `yaml:"stale_job_policy"`
+	WebhookAllowHTTP           *bool    `yaml:"webhook_allow_http"`
+	WebhookAllowPrivateTargets *bool    `yaml:"webhook_allow_private_targets"`
+	WebhookMaxRedirects        *int     `yaml:"webhook_max_redirects"`
+	SMTPAllowInsecure          *bool    `yaml:"smtp_allow_insecure"`
+	SMTPCAFile                 *string  `yaml:"smtp_ca_file"`
+	SMTPTimeout                *string  `yaml:"smtp_timeout"`
 }
 
 func defaultConfig() Config {
@@ -157,6 +171,8 @@ func defaultConfig() Config {
 		RunnerOfflineAfter:       DefaultRunnerOfflineAfter,
 		JobLeaseDuration:         DefaultJobLeaseDuration,
 		StaleJobPolicy:           DefaultStaleJobPolicy,
+		WebhookMaxRedirects:      DefaultWebhookMaxRedirects,
+		SMTPTimeout:              DefaultSMTPTimeout,
 	}
 }
 
@@ -205,6 +221,12 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	flags.DurationVar(&flagCfg.RunnerOfflineAfter, "runner-offline-after", flagCfg.RunnerOfflineAfter, "Heartbeat age before runner becomes offline")
 	flags.DurationVar(&flagCfg.JobLeaseDuration, "job-lease-duration", flagCfg.JobLeaseDuration, "Job token/lease duration")
 	flags.StringVar(&flagCfg.StaleJobPolicy, "stale-job-policy", flagCfg.StaleJobPolicy, "Recovery policy for running jobs of stale/offline runners (requeue|fail)")
+	flags.BoolVar(&flagCfg.WebhookAllowHTTP, "webhook-allow-http", flagCfg.WebhookAllowHTTP, "Allow plaintext http webhook destinations")
+	flags.BoolVar(&flagCfg.WebhookAllowPrivateTargets, "webhook-allow-private-targets", flagCfg.WebhookAllowPrivateTargets, "Allow webhook loopback/private/link-local destinations (metadata targets remain denied)")
+	flags.IntVar(&flagCfg.WebhookMaxRedirects, "webhook-max-redirects", flagCfg.WebhookMaxRedirects, "Maximum webhook redirects (0 denies redirects, max 5)")
+	flags.BoolVar(&flagCfg.SMTPAllowInsecure, "smtp-allow-insecure", flagCfg.SMTPAllowInsecure, "Allow explicit email use_tls=false (development only; insecure default is rejected)")
+	flags.StringVar(&flagCfg.SMTPCAFile, "smtp-ca-file", "", "Optional PEM CA bundle for SMTP TLS verification")
+	flags.DurationVar(&flagCfg.SMTPTimeout, "smtp-timeout", flagCfg.SMTPTimeout, "SMTP delivery timeout")
 	flags.BoolVar(&flagCfg.Help, "help", false, "Print help and exit")
 
 	if err := flags.Parse(args); err != nil {
@@ -387,6 +409,28 @@ func applyFileConfig(cfg *Config, file fileConfig) {
 	if file.StaleJobPolicy != nil {
 		cfg.StaleJobPolicy = strings.TrimSpace(*file.StaleJobPolicy)
 	}
+	if file.WebhookAllowHTTP != nil {
+		cfg.WebhookAllowHTTP = *file.WebhookAllowHTTP
+	}
+	if file.WebhookAllowPrivateTargets != nil {
+		cfg.WebhookAllowPrivateTargets = *file.WebhookAllowPrivateTargets
+	}
+	if file.WebhookMaxRedirects != nil {
+		cfg.WebhookMaxRedirects = *file.WebhookMaxRedirects
+	}
+	if file.SMTPAllowInsecure != nil {
+		cfg.SMTPAllowInsecure = *file.SMTPAllowInsecure
+	}
+	if file.SMTPCAFile != nil {
+		cfg.SMTPCAFile = strings.TrimSpace(*file.SMTPCAFile)
+	}
+	if file.SMTPTimeout != nil {
+		if parsed, err := time.ParseDuration(strings.TrimSpace(*file.SMTPTimeout)); err == nil {
+			cfg.SMTPTimeout = parsed
+		} else {
+			cfg.SMTPTimeout = -1
+		}
+	}
 }
 
 func envString(lookup func(string) (string, bool), key string) (string, bool) {
@@ -544,6 +588,39 @@ func applyEnvConfig(cfg *Config, lookup func(string) (string, bool)) error {
 	if value, ok := envString(lookup, "PDM_STALE_JOB_POLICY"); ok {
 		cfg.StaleJobPolicy = value
 	}
+	for _, entry := range []struct {
+		env    string
+		target *bool
+	}{
+		{"PDM_WEBHOOK_ALLOW_HTTP", &cfg.WebhookAllowHTTP},
+		{"PDM_WEBHOOK_ALLOW_PRIVATE_TARGETS", &cfg.WebhookAllowPrivateTargets},
+		{"PDM_SMTP_ALLOW_INSECURE", &cfg.SMTPAllowInsecure},
+	} {
+		if value, ok := envString(lookup, entry.env); ok {
+			parsed, err := strconv.ParseBool(value)
+			if err != nil {
+				return fmt.Errorf("%s must be a boolean", entry.env)
+			}
+			*entry.target = parsed
+		}
+	}
+	if value, ok := envString(lookup, "PDM_WEBHOOK_MAX_REDIRECTS"); ok {
+		parsed, err := strconv.Atoi(value)
+		if err != nil {
+			return errors.New("PDM_WEBHOOK_MAX_REDIRECTS must be an integer")
+		}
+		cfg.WebhookMaxRedirects = parsed
+	}
+	if value, ok := envString(lookup, "PDM_SMTP_CA_FILE"); ok {
+		cfg.SMTPCAFile = value
+	}
+	if value, ok := envString(lookup, "PDM_SMTP_TIMEOUT"); ok {
+		parsed, err := time.ParseDuration(value)
+		if err != nil {
+			return errors.New("PDM_SMTP_TIMEOUT must be a valid duration")
+		}
+		cfg.SMTPTimeout = parsed
+	}
 	return nil
 }
 
@@ -684,6 +761,24 @@ func applyFlagOverrides(cfg *Config, flagCfg Config, visited map[string]bool, co
 	}
 	if visited["stale-job-policy"] {
 		cfg.StaleJobPolicy = flagCfg.StaleJobPolicy
+	}
+	if visited["webhook-allow-http"] {
+		cfg.WebhookAllowHTTP = flagCfg.WebhookAllowHTTP
+	}
+	if visited["webhook-allow-private-targets"] {
+		cfg.WebhookAllowPrivateTargets = flagCfg.WebhookAllowPrivateTargets
+	}
+	if visited["webhook-max-redirects"] {
+		cfg.WebhookMaxRedirects = flagCfg.WebhookMaxRedirects
+	}
+	if visited["smtp-allow-insecure"] {
+		cfg.SMTPAllowInsecure = flagCfg.SMTPAllowInsecure
+	}
+	if visited["smtp-ca-file"] {
+		cfg.SMTPCAFile = strings.TrimSpace(flagCfg.SMTPCAFile)
+	}
+	if visited["smtp-timeout"] {
+		cfg.SMTPTimeout = flagCfg.SMTPTimeout
 	}
 	return nil
 }
@@ -897,6 +992,13 @@ func resolveConfig(cfg *Config) error {
 	if cfg.JobLeaseDuration <= 0 {
 		return errors.New("job-lease-duration must be positive")
 	}
+	if cfg.WebhookMaxRedirects < 0 || cfg.WebhookMaxRedirects > 5 {
+		return errors.New("webhook-max-redirects must be between 0 and 5")
+	}
+	if cfg.SMTPTimeout <= 0 {
+		return errors.New("smtp-timeout must be positive")
+	}
+	cfg.SMTPCAFile = strings.TrimSpace(cfg.SMTPCAFile)
 	return nil
 }
 

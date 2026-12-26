@@ -3043,12 +3043,16 @@ paths:
       summary: Create project-scoped webhook or email notification endpoint
       description: |
         Requires notifications:manage. Slug must be hyphenated lowercase;
-        target_type is webhook or email. Webhook config allows url (http/https,
-        required) and timeout_seconds (1..300); email config allows host
-        (required), from (required address), optional port (1..65535),
-        username, and use_tls. Config and secret are encrypted at rest
-        (AES-256-GCM); responses return config without secret and a has_secret
-        flag. Audit records metadata (never config/secret).
+        target_type is webhook or email. Webhook config allows url (required) and
+        timeout_seconds (1..300); URL policy requires https by default and denies
+        loopback/private/link-local/metadata targets unless explicit egress
+        policy overrides allow local HTTP/private targets (metadata always
+        denied). Email config allows host (required), from (required address),
+        optional port (1..65535), username, use_tls (default true; false requires
+        smtp_allow_insecure), and timeout_seconds (1..300). Config and secret are
+        encrypted at rest (AES-256-GCM with versioned keyring envelopes); responses
+        return config without secret and a has_secret flag. Audit records metadata
+        (never config/secret).
       requestBody:
         required: true
         content:
@@ -4101,7 +4105,7 @@ components:
         config:
           type: object
           additionalProperties: true
-          description: Decrypted non-secret configuration (URL/host/from/port/timeout etc); secret is never returned
+          description: Decrypted non-secret configuration (URL/host/from/port/timeout/use_tls etc); secret is never returned
         enabled:
           type: boolean
         has_secret:

@@ -167,7 +167,7 @@ func TestWebhookEndpointCRUDValidationEncryptionRBACAndRedaction(t *testing.T) {
 	// Email endpoint creation + validation failures.
 	emailEndpoint, err := fx.service.CreateWebhookEndpoint(ctx, owner, "notify", service.CreateWebhookEndpointInput{
 		Slug: "mailer", TargetType: "email", Secret: "smtp-secret",
-		Config: map[string]any{"host": "smtp.example.test", "port": 2525, "from": "pdm@example.test", "username": "pdm", "use_tls": false},
+		Config: map[string]any{"host": "smtp.example.test", "port": 2525, "from": "pdm@example.test", "username": "pdm", "use_tls": true},
 	}, apiMeta())
 	if err != nil {
 		t.Fatalf("CreateWebhookEndpoint email: %v", err)
