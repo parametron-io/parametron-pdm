@@ -201,6 +201,14 @@ real CAD runtime, an external database, or network access.
   invalid filter/view/level errors, hidden in-revision/cross-team visibility,
   config-repo exclusion, project RBAC/outsider/401/403 flows, and HTTP query/
   path view routes.
+- Production authentication coverage: PBKDF2 password hash/verify and token
+  generation unit tests; service login by username/email, session expiry/revoke/
+  logout, API token issue/list/use/expiry/revoke/logout, disable/enable token
+  revocation, self/last-admin lockout protection, bootstrap credential
+  ensure/authenticate/rotate/disable/restore, admin user CRUD/list/get/project-
+  user lookup RBAC, and audit metadata/secret-redaction scans; HTTP tests for
+  login/logout/me/tokens/users/bootstrap/project-users endpoints, validation
+  codes, and 401/403/404/409 flows without leaking password/token material.
 - Backup/restore coverage: deterministic repeated backup manifests, full
   Phase 3 state round-trip (record packages/raw links/artifact links, quota,
   fork/sync plans, webhook endpoints/outbox/deliveries, jobs/artifacts/runners,

@@ -1,0 +1,203 @@
+package httpapi
+
+import (
+	"net/http"
+	"strconv"
+	"strings"
+
+	"parametron/internal/pdm/model"
+	"parametron/internal/pdm/service"
+)
+
+type apiTokensResponse struct {
+	Tokens []model.APIToken `json:"tokens"`
+}
+
+type logoutResponse struct {
+	Revoked bool `json:"revoked"`
+}
+
+func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
+	var req service.LoginInput
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	session, err := h.service.Login(r.Context(), req, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, session)
+}
+
+func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
+	revoked, err := h.service.Logout(r.Context(), requestActor(r), requestToken(r), requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, logoutResponse{Revoked: revoked})
+}
+
+func (h *Handler) authMe(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, requestActor(r))
+}
+
+func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
+	var req service.CreateUserInput
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	user, err := h.service.CreateUser(r.Context(), requestActor(r), req, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.Header().Set("Location", "/api/v1/users/"+strconv.FormatInt(user.ID, 10))
+	writeJSON(w, http.StatusCreated, user)
+}
+
+func (h *Handler) listUsers(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	for key := range query {
+		if key != "limit" && key != "offset" {
+			writeError(w, http.StatusBadRequest, "invalid_request", "unknown user list query parameter: "+key)
+			return
+		}
+	}
+	limit := 0
+	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value <= 0 || value > 200 {
+			writeError(w, http.StatusBadRequest, "invalid_request", "limit must be between 1 and 200")
+			return
+		}
+		limit = value
+	}
+	offset := 0
+	if raw := strings.TrimSpace(query.Get("offset")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 0 {
+			writeError(w, http.StatusBadRequest, "invalid_request", "offset must be zero or positive")
+			return
+		}
+		offset = value
+	}
+	result, err := h.service.ListUsers(r.Context(), requestActor(r), limit, offset)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func parseUserID(r *http.Request) (int64, bool) {
+	value, err := strconv.ParseInt(strings.TrimSpace(r.PathValue("id")), 10, 64)
+	if err != nil || value <= 0 {
+		return 0, false
+	}
+	return value, true
+}
+
+func (h *Handler) getUser(w http.ResponseWriter, r *http.Request) {
+	userID, ok := parseUserID(r)
+	if !ok {
+		writeServiceError(w, model.ErrUserNotFound)
+		return
+	}
+	user, err := h.service.GetUser(r.Context(), requestActor(r), userID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, user)
+}
+
+func (h *Handler) disableUser(w http.ResponseWriter, r *http.Request) {
+	h.setUserDisabled(w, r, true)
+}
+
+func (h *Handler) enableUser(w http.ResponseWriter, r *http.Request) {
+	h.setUserDisabled(w, r, false)
+}
+
+func (h *Handler) setUserDisabled(w http.ResponseWriter, r *http.Request, disabled bool) {
+	userID, ok := parseUserID(r)
+	if !ok {
+		writeServiceError(w, model.ErrUserNotFound)
+		return
+	}
+	user, err := h.service.SetUserDisabled(r.Context(), requestActor(r), userID, disabled, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, user)
+}
+
+func (h *Handler) listProjectUsers(w http.ResponseWriter, r *http.Request) {
+	result, err := h.service.ListProjectUsers(r.Context(), requestActor(r), r.PathValue("project"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (h *Handler) issueAPIToken(w http.ResponseWriter, r *http.Request) {
+	var req service.CreateAPITokenInput
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	issued, err := h.service.IssueAPIToken(r.Context(), requestActor(r), req, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.Header().Set("Location", "/api/v1/auth/tokens/"+strconv.FormatInt(issued.ID, 10))
+	writeJSON(w, http.StatusCreated, issued)
+}
+
+func (h *Handler) listAPITokens(w http.ResponseWriter, r *http.Request) {
+	tokens, err := h.service.ListAPITokens(r.Context(), requestActor(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, apiTokensResponse{Tokens: tokens})
+}
+
+func (h *Handler) revokeAPIToken(w http.ResponseWriter, r *http.Request) {
+	tokenID, ok := parseUserID(r)
+	if !ok {
+		writeServiceError(w, model.ErrAPITokenNotFound)
+		return
+	}
+	token, err := h.service.RevokeAPIToken(r.Context(), requestActor(r), tokenID, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, token)
+}
+
+func (h *Handler) rotateBootstrapToken(w http.ResponseWriter, r *http.Request) {
+	result, err := h.service.RotateBootstrapToken(r.Context(), requestActor(r), requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (h *Handler) disableBootstrapToken(w http.ResponseWriter, r *http.Request) {
+	status, err := h.service.DisableBootstrapToken(r.Context(), requestActor(r), requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}

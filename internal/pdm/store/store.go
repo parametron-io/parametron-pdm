@@ -80,17 +80,15 @@ func (s *Store) EnsureBootstrapUser(ctx context.Context, username, email string)
 // GetUserByUsername loads one user by username.
 func (s *Store) GetUserByUsername(ctx context.Context, username string) (model.User, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, username, email, is_instance_admin, created_at FROM users WHERE username = ?`, username,
+		`SELECT `+selectUserColumns()+` FROM users WHERE username = ?`, username,
 	)
-	var user model.User
-	var isAdmin int
-	if err := row.Scan(&user.ID, &user.Username, &user.Email, &isAdmin, &user.CreatedAt); err != nil {
+	user, err := scanUserRow(row)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return model.User{}, model.ErrNotFound
 		}
 		return model.User{}, fmt.Errorf("load user %q: %w", username, err)
 	}
-	user.IsInstanceAdmin = isAdmin != 0
 	return user, nil
 }
 

@@ -31,8 +31,10 @@ type Config struct {
 	RunnerToken    string
 	BootstrapUser  model.User
 	// TokenAuthenticator optionally resolves non-bootstrap bearer tokens to
-	// users. The fixed bootstrap token is always resolved to BootstrapUser
-	// (instance admin); password login/sessions remain a later concern.
+	// users for tests or pluggable external identity providers. Built-in
+	// session/API-token authentication is resolved by Service; BootstrapToken
+	// acts as a legacy/config fallback only until persisted bootstrap state
+	// exists.
 	TokenAuthenticator func(token string) (model.User, bool)
 }
 
@@ -48,6 +50,7 @@ type Handler struct {
 }
 
 type actorContextKey struct{}
+type tokenContextKey struct{}
 
 // NewHandler builds the PDM HTTP handler.
 func NewHandler(cfg Config) http.Handler {
@@ -62,6 +65,21 @@ func NewHandler(cfg Config) http.Handler {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.healthz)
+	mux.HandleFunc("POST /api/v1/auth/login", h.login)
+
+	mux.Handle("POST /api/v1/auth/logout", h.authenticate(http.HandlerFunc(h.logout)))
+	mux.Handle("GET /api/v1/auth/me", h.authenticate(http.HandlerFunc(h.authMe)))
+	mux.Handle("POST /api/v1/auth/tokens", h.authenticate(http.HandlerFunc(h.issueAPIToken)))
+	mux.Handle("GET /api/v1/auth/tokens", h.authenticate(http.HandlerFunc(h.listAPITokens)))
+	mux.Handle("DELETE /api/v1/auth/tokens/{id}", h.authenticate(http.HandlerFunc(h.revokeAPIToken)))
+	mux.Handle("POST /api/v1/auth/bootstrap/rotate", h.authenticate(http.HandlerFunc(h.rotateBootstrapToken)))
+	mux.Handle("POST /api/v1/auth/bootstrap/disable", h.authenticate(http.HandlerFunc(h.disableBootstrapToken)))
+	mux.Handle("POST /api/v1/users", h.authenticate(http.HandlerFunc(h.createUser)))
+	mux.Handle("GET /api/v1/users", h.authenticate(http.HandlerFunc(h.listUsers)))
+	mux.Handle("GET /api/v1/users/{id}", h.authenticate(http.HandlerFunc(h.getUser)))
+	mux.Handle("POST /api/v1/users/{id}/disable", h.authenticate(http.HandlerFunc(h.disableUser)))
+	mux.Handle("POST /api/v1/users/{id}/enable", h.authenticate(http.HandlerFunc(h.enableUser)))
+	mux.Handle("GET /api/v1/projects/{project}/users", h.authenticate(http.HandlerFunc(h.listProjectUsers)))
 
 	mux.Handle("POST /api/v1/projects", h.authenticate(http.HandlerFunc(h.createProject)))
 	mux.Handle("GET /api/v1/projects", h.authenticate(http.HandlerFunc(h.listProjects)))
@@ -161,19 +179,39 @@ func (h *Handler) authenticate(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token")
 			return
 		}
-		actor, ok := h.resolveActor(token)
+		actor, ok := h.resolveActor(r.Context(), token)
 		if !ok {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token")
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), actorContextKey{}, actor)))
+		ctx := context.WithValue(r.Context(), actorContextKey{}, actor)
+		ctx = context.WithValue(ctx, tokenContextKey{}, token)
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
-func (h *Handler) resolveActor(token string) (model.User, bool) {
-	if len(h.bootstrapToken) > 0 && subtle.ConstantTimeCompare([]byte(token), h.bootstrapToken) == 1 {
+func (h *Handler) resolveActor(ctx context.Context, token string) (model.User, bool) {
+	bootstrapConfigured := false
+	if h.service != nil {
+		matched, configured, err := h.service.AuthenticateBootstrapToken(ctx, token)
+		if err != nil {
+			return model.User{}, false
+		}
+		if matched && h.bootstrapUser.ID > 0 {
+			return h.bootstrapUser, true
+		}
+		bootstrapConfigured = configured
+	}
+	if !bootstrapConfigured && len(h.bootstrapToken) > 0 &&
+		subtle.ConstantTimeCompare([]byte(token), h.bootstrapToken) == 1 {
 		return h.bootstrapUser, true
+	}
+	if h.service != nil {
+		actor, ok, err := h.service.AuthenticateBearerToken(ctx, token)
+		if err == nil && ok {
+			return actor, true
+		}
 	}
 	if h.tokenAuthenticator != nil {
 		if actor, ok := h.tokenAuthenticator(token); ok && actor.ID > 0 {
@@ -186,6 +224,11 @@ func (h *Handler) resolveActor(token string) (model.User, bool) {
 func requestActor(r *http.Request) model.User {
 	actor, _ := r.Context().Value(actorContextKey{}).(model.User)
 	return actor
+}
+
+func requestToken(r *http.Request) string {
+	token, _ := r.Context().Value(tokenContextKey{}).(string)
+	return token
 }
 
 func (h *Handler) healthz(w http.ResponseWriter, r *http.Request) {
@@ -814,6 +857,7 @@ func requestMeta(r *http.Request) service.RequestMeta {
 	return service.RequestMeta{
 		Origin:    audit.OriginAPI,
 		IPAddress: ipAddress,
+		UserAgent: r.UserAgent(),
 	}
 }
 
@@ -855,16 +899,17 @@ func statusForCode(code string) int {
 		"invalid_pull_request", "invalid_review", "invalid_resolution", "invalid_repo_metadata",
 		"record_package_invalid", "config_repo_fork_prohibited", "not_a_fork", "sync_confirmation_required",
 		"invalid_view", "invalid_view_filter", "invalid_webhook_endpoint",
-		"invalid_job_definition", "invalid_capabilities":
+		"invalid_job_definition", "invalid_capabilities",
+		"invalid_username", "invalid_email", "invalid_password":
 		return http.StatusBadRequest
 	case "forbidden", "invalid_presigned_url", "fork_visibility_exceeds_source":
 		return http.StatusForbidden
-	case "invalid_job_token":
+	case "invalid_job_token", "invalid_credentials":
 		return http.StatusUnauthorized
 	case "not_found", "object_not_found", "config_repo_not_found", "team_not_found", "user_not_found", "branch_not_found",
 		"dependency_graph_not_found", "work_item_not_found", "relation_not_found",
 		"record_not_found", "record_package_not_found", "fork_source_not_found", "sync_plan_not_found",
-		"webhook_endpoint_not_found":
+		"webhook_endpoint_not_found", "api_token_not_found":
 		return http.StatusNotFound
 	case "project_exists", "repository_exists", "stale_base", "lock_conflict", "lock_not_held",
 		"idempotency_conflict", "request_hash_mismatch", "path_exists", "path_not_found",
@@ -874,7 +919,8 @@ func statusForCode(code string) int {
 		"merge_conflict", "approval_required", "config_repo_pr_required",
 		"workflow_guard_failed", "workflow_transition_not_allowed", "workflow_action_failed",
 		"record_package_conflict", "quota_exceeded", "sync_conflict", "sync_plan_stale",
-		"sync_up_to_date", "sync_plan_not_pending", "sync_base_invalid", "webhook_endpoint_exists":
+		"sync_up_to_date", "sync_plan_not_pending", "sync_base_invalid", "webhook_endpoint_exists",
+		"user_exists":
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError

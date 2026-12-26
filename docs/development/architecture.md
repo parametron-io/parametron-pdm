@@ -140,6 +140,18 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   `source:"workflow"`, `*.reviewer_assigned`). Workflow evaluation must never
   widen RBAC or visibility ceilings; PR events re-check config repo policy admin
   permissions. See [ADR 0014](../decisions/0014-workflow-engine.md).
+- **Authentication boundary:** production user accounts use PBKDF2-HMAC-SHA256
+  passwords and short-lived (12h) hashed session tokens or revocable hashed
+  API tokens; raw tokens are returned once and never stored/logged/audited.
+  Instance-admin user APIs create/list/get/disable/enable accounts, revoke all
+  active tokens on disable, and reject self/last-admin lockout; project-user
+  lookup returns owner + concrete team members under visibility/RBAC. The
+  break-glass bootstrap credential is persisted hashed in
+  `bootstrap_credentials`, seeded from `--bootstrap-token` only when absent,
+  and rotatable/disable-able by an instance admin; the handler uses persisted
+  state when present with legacy static fallback only before initialization.
+  Bootstrapped admin users migrate to normal password/session/API-token
+  accounts. See [ADR 0024](../decisions/0024-production-user-authentication.md).
 - **Backup/restore boundary:** operator `backup`/`restore` CLI (and
   `internal/pdm/backup` service with injectable `objstore.Store`) snapshots the
   whole SQLite database via deterministic `VACUUM INTO`, copies objects through

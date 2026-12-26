@@ -78,6 +78,7 @@ func newLockGroupID() (string, error) {
 type RequestMeta struct {
 	Origin    audit.Origin
 	IPAddress string
+	UserAgent string
 }
 
 // CreateProjectInput is the raw API input for project creation.

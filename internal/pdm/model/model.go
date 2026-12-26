@@ -98,6 +98,11 @@ var (
 	ErrWebhookEndpointNotFound     = NewError("webhook_endpoint_not_found", "notification endpoint not found")
 	ErrInvalidJobDefinition        = NewError("invalid_job_definition", "job definition is invalid or not declared")
 	ErrInvalidCapabilities         = NewError("invalid_capabilities", "runner capabilities are invalid")
+	ErrInvalidCredentials          = NewError("invalid_credentials", "invalid username or password")
+	ErrInvalidUsername             = NewError("invalid_username", "username is invalid")
+	ErrInvalidEmail                = NewError("invalid_email", "email is invalid")
+	ErrInvalidPassword             = NewError("invalid_password", "password is invalid")
+	ErrAPITokenNotFound            = NewError("api_token_not_found", "API token not found")
 )
 
 // ConfigRepoSlug is the reserved repository slug for a project's .parametron
@@ -112,6 +117,33 @@ const (
 	VisibilityInternal Visibility = "internal"
 	VisibilityPublic   Visibility = "public"
 )
+
+var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+var emailPattern = regexp.MustCompile(`^[^@\s]+@[^@\s]+$`)
+
+// ValidateUsername validates a PDM user login name.
+func ValidateUsername(username string) error {
+	if !usernamePattern.MatchString(username) {
+		return NewError("invalid_username", "username must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+	}
+	return nil
+}
+
+// ValidateEmail validates a conservative PDM user email reference.
+func ValidateEmail(email string) error {
+	if len(email) == 0 || len(email) > 254 || !emailPattern.MatchString(email) {
+		return NewError("invalid_email", "email must be a valid non-empty address")
+	}
+	return nil
+}
+
+// ValidatePassword validates password length boundaries for local accounts.
+func ValidatePassword(password string) error {
+	if len(password) < 8 || len(password) > 256 {
+		return NewErrorWithDetails("invalid_password", "password must be between 8 and 256 characters", map[string]any{"minLength": 8, "maxLength": 256})
+	}
+	return nil
+}
 
 var visibilityRank = map[Visibility]int{
 	VisibilityPrivate:  0,
@@ -618,7 +650,64 @@ type User struct {
 	Username        string `json:"username"`
 	Email           string `json:"email"`
 	IsInstanceAdmin bool   `json:"isInstanceAdmin"`
+	Disabled        bool   `json:"disabled,omitempty"`
 	CreatedAt       string `json:"createdAt"`
+}
+
+// UserSession is the login response containing a short-lived bearer token;
+// the raw token is returned only once and stored hashed at rest.
+type UserSession struct {
+	Token     string `json:"token"`
+	TokenType string `json:"token_type"`
+	ExpiresAt string `json:"expires_at"`
+	User      User   `json:"user"`
+}
+
+// APIToken is one persisted user API token metadata record without raw or
+// hashed token material.
+type APIToken struct {
+	ID         int64   `json:"id"`
+	UserID     int64   `json:"user_id"`
+	Name       string  `json:"name"`
+	Prefix     string  `json:"prefix"`
+	CreatedAt  string  `json:"created_at"`
+	ExpiresAt  *string `json:"expires_at,omitempty"`
+	RevokedAt  *string `json:"revoked_at,omitempty"`
+	LastUsedAt *string `json:"last_used_at,omitempty"`
+}
+
+// IssuedAPIToken is the one-time API token creation response.
+type IssuedAPIToken struct {
+	Token string `json:"token"`
+	APIToken
+}
+
+// BootstrapTokenResult is the one-time break-glass bootstrap rotation response.
+type BootstrapTokenResult struct {
+	BootstrapToken string `json:"bootstrap_token"`
+	TokenType      string `json:"token_type"`
+	RotatedAt      string `json:"rotated_at"`
+	RotatedBy      int64  `json:"rotated_by"`
+}
+
+// BootstrapStatus reports break-glass bootstrap credential state.
+type BootstrapStatus struct {
+	Disabled  bool   `json:"disabled"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+// UserList is a bounded user administration list response.
+type UserList struct {
+	Users  []User `json:"users"`
+	Total  int    `json:"total"`
+	Limit  int    `json:"limit"`
+	Offset int    `json:"offset"`
+}
+
+// ProjectUsers is a project-scoped unique user lookup response.
+type ProjectUsers struct {
+	ProjectSlug string `json:"project_slug"`
+	Users       []User `json:"users"`
 }
 
 // Project is the top-level PDM project container.

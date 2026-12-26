@@ -82,6 +82,9 @@ func run(args []string) error {
 		objstore.NewPresigner(presignKey, objstore.DefaultPresignTTL),
 		notificationKey,
 	)
+	if err := pdmService.EnsureBootstrapCredential(ctx, cfg.BootstrapToken, bootstrapUser); err != nil {
+		return fmt.Errorf("initialize bootstrap credential: %w", err)
+	}
 	go runRecoveryLoop(ctx, pdmService)
 	go runNotificationLoop(ctx, pdmService)
 
