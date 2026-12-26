@@ -651,6 +651,87 @@ type RepoSyncPlan struct {
 	UpToDate        bool                   `json:"up_to_date"`
 }
 
+// ViewField is one compiled metadata field projected into a Project Manager view.
+type ViewField struct {
+	Key      string   `json:"key"`
+	Type     string   `json:"type"`
+	Required bool     `json:"required,omitempty"`
+	Options  []string `json:"options,omitempty"`
+	Default  any      `json:"default,omitempty"`
+}
+
+// ViewLiveSummary carries live lock/CI/PR/review summary metadata for a view item.
+type ViewLiveSummary struct {
+	ActiveLocks      int    `json:"active_locks"`
+	OpenPullRequests int    `json:"open_pull_requests"`
+	LatestJobID      *int64 `json:"latest_job_id,omitempty"`
+	LatestJobStatus  string `json:"latest_job_status,omitempty"`
+	ReviewsCount     int    `json:"reviews_count,omitempty"`
+	ApprovedReviews  int    `json:"approved_reviews,omitempty"`
+	HeadSHA          string `json:"head_sha,omitempty"`
+}
+
+// ViewSummary carries view-level deterministic counts and live aggregates.
+type ViewSummary struct {
+	Repositories     int `json:"repositories,omitempty"`
+	WorkItems        int `json:"work_items,omitempty"`
+	OpenWorkItems    int `json:"open_work_items,omitempty"`
+	OpenPullRequests int `json:"open_pull_requests,omitempty"`
+	ActiveLocks      int `json:"active_locks,omitempty"`
+}
+
+// ViewItem is one repository-portfolio or engineering work view card/row/item.
+type ViewItem struct {
+	RepoID           int64                      `json:"repo_id"`
+	RepoSlug         string                     `json:"repo_slug"`
+	Slug             string                     `json:"slug,omitempty"`
+	Visibility       string                     `json:"visibility,omitempty"`
+	DefaultBranch    string                     `json:"default_branch,omitempty"`
+	ForkedFromRepoID *int64                     `json:"forked_from_repo_id,omitempty"`
+	ForkedFromLabel  string                     `json:"forked_from_label,omitempty"`
+	ForkedFromSHA    string                     `json:"forked_from_sha,omitempty"`
+	WorkItemID       *int64                     `json:"work_item_id,omitempty"`
+	Number           *int                       `json:"number,omitempty"`
+	Kind             string                     `json:"kind,omitempty"`
+	IssueTypeSlug    string                     `json:"issue_type_slug,omitempty"`
+	Title            string                     `json:"title,omitempty"`
+	State            string                     `json:"state,omitempty"`
+	AuthorID         *int64                     `json:"author_id,omitempty"`
+	Labels           []string                   `json:"labels,omitempty"`
+	Fields           map[string]json.RawMessage `json:"fields"`
+	Relations        []WorkItemRelation         `json:"relations,omitempty"`
+	Reviews          []WorkItemReview           `json:"reviews,omitempty"`
+	ReviewState      string                     `json:"review_state,omitempty"`
+	HeadSHA          string                     `json:"head_sha,omitempty"`
+	Live             ViewLiveSummary            `json:"live"`
+}
+
+// ViewColumn is one deterministic Board column.
+type ViewColumn struct {
+	Key   string     `json:"key"`
+	Title string     `json:"title"`
+	Count int        `json:"count"`
+	Items []ViewItem `json:"items"`
+}
+
+// ProjectViewResponse is the unified Board/Table/Roadmap view payload.
+type ProjectViewResponse struct {
+	ProjectID   int64        `json:"project_id"`
+	ProjectSlug string       `json:"project_slug"`
+	Level       string       `json:"level"`
+	View        string       `json:"view"`
+	Fields      []ViewField  `json:"fields"`
+	GroupField  string       `json:"group_field,omitempty"`
+	DateField   string       `json:"date_field,omitempty"`
+	Columns     []ViewColumn `json:"columns,omitempty"`
+	Rows        []ViewItem   `json:"rows,omitempty"`
+	Items       []ViewItem   `json:"items,omitempty"`
+	Total       int          `json:"total"`
+	Limit       int          `json:"limit"`
+	Offset      int          `json:"offset"`
+	Summary     ViewSummary  `json:"summary"`
+}
+
 // ProjectTeamMember is one concrete user assignment to an abstract team.
 type ProjectTeamMember struct {
 	ID         int64  `json:"id"`

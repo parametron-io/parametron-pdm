@@ -53,6 +53,17 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   and copies durable record/artifact context with quota reservation and
   `repo.forked`/`repo.synced`/`repo.sync_stale`/`repo.sync_conflict` audit.
   See [ADR 0019](../decisions/0019-hard-fork-and-sync.md).
+- **Project Manager view boundary:** read-only project views
+  (`/api/v1/projects/{project}/views/{repo|work-items}` plus path-selected
+  `{board|table|roadmap}`) project compiled metadata fields, group Board
+  columns in option order, paginate Table rows by repo slug/WorkItem number,
+  place Roadmap items by validated date fields with optional date bounds, and
+  filter every item under project visibility, RBAC ceiling, and workflow
+  narrowing (config repos excluded). Unknown/invalid filters fail
+  deterministically (`invalid_view`/`invalid_view_filter`); live summaries
+  report active locks, latest job id/status, open PRs, and review counts/PR
+  head; responses omit server timestamps for determinism. See
+  [ADR 0020](../decisions/0020-project-manager-views.md).
 - **Storage quota boundary:** project `storage_quota_bytes` (`NULL` unlimited,
   `0` zero bytes, positive limit) bounds distinct content digests referenced by
   non-config repositories across lfs objects, artifacts, and accepted record

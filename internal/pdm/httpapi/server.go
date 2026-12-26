@@ -117,6 +117,8 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("POST /api/v1/repos/{repo}/jobs", h.authenticate(http.HandlerFunc(h.createJob)))
 	mux.Handle("GET /api/v1/jobs/{id}", h.authenticate(http.HandlerFunc(h.getJob)))
 	mux.Handle("GET /api/v1/projects/{project}/audit-events", h.authenticate(http.HandlerFunc(h.listProjectAuditEvents)))
+	mux.Handle("GET /api/v1/projects/{project}/views/{kind}", h.authenticate(http.HandlerFunc(h.getProjectView)))
+	mux.Handle("GET /api/v1/projects/{project}/views/{kind}/{view}", h.authenticate(http.HandlerFunc(h.getProjectView)))
 	mux.Handle("GET /api/v1/projects/{project}/records", h.authenticate(http.HandlerFunc(h.listProjectRecords)))
 	mux.Handle("GET /api/v1/repos/{repo}/records", h.authenticate(http.HandlerFunc(h.listRepositoryRecords)))
 	mux.Handle("GET /api/v1/repos/{repo}/records/{id}", h.authenticate(http.HandlerFunc(h.getRepositoryRecord)))
@@ -846,7 +848,8 @@ func statusForCode(code string) int {
 		"invalid_dependency_graph", "invalid_transfer_target",
 		"invalid_issue_type", "invalid_work_item_fields", "invalid_relation", "invalid_comment",
 		"invalid_pull_request", "invalid_review", "invalid_resolution", "invalid_repo_metadata",
-		"record_package_invalid", "config_repo_fork_prohibited", "not_a_fork", "sync_confirmation_required":
+		"record_package_invalid", "config_repo_fork_prohibited", "not_a_fork", "sync_confirmation_required",
+		"invalid_view", "invalid_view_filter":
 		return http.StatusBadRequest
 	case "forbidden", "invalid_presigned_url", "fork_visibility_exceeds_source":
 		return http.StatusForbidden
