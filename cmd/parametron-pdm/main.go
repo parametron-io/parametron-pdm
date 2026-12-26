@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"parametron/internal/pdm/backup"
 	"parametron/internal/pdm/config"
 	"parametron/internal/pdm/httpapi"
 	"parametron/internal/pdm/objstore"
@@ -35,6 +36,9 @@ func main() {
 }
 
 func run(args []string) error {
+	if len(args) > 0 && (args[0] == "backup" || args[0] == "restore") {
+		return backup.RunCLI(context.Background(), args, os.Stdout, os.Stderr)
+	}
 	cfg, err := config.Parse(args, os.Stdout)
 	if err != nil {
 		return err

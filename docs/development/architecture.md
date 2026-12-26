@@ -140,6 +140,21 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   `source:"workflow"`, `*.reviewer_assigned`). Workflow evaluation must never
   widen RBAC or visibility ceilings; PR events re-check config repo policy admin
   permissions. See [ADR 0014](../decisions/0014-workflow-engine.md).
+- **Backup/restore boundary:** operator `backup`/`restore` CLI (and
+  `internal/pdm/backup` service with injectable `objstore.Store`) snapshots the
+  whole SQLite database via deterministic `VACUUM INTO`, copies objects through
+  the ObjectStorage abstraction, bare Git repositories with exact dir/file/ref
+  inventories, and optional local key files into a deterministic manifest with
+  `inventory_hash`. Verification checks DB integrity/migrations/tables/foreign
+  keys/reference links, SQLite snapshot hash, object digest/size, Git file/ref
+  inventories + `git fsck`, and keys. Restore verifies the backup fully, builds
+  and re-verifies a staging data directory, refuses unsafe/non-empty targets
+  without explicit `--force` (atomic swap aside), leaves targets untouched on
+  failure with restartable staging cleanup, and records audit evidence
+  (`restore.completed` in restored DB plus JSONL sidecars; backup receipts
+  beside the backup) without mutating the source during backup. See
+  [ADR 0023](../decisions/0023-hybrid-backup-restore.md) and the
+  [Backup/Restore Runbook](backup-restore-runbook.md).
 - **Generic executor boundary:** compiled `templates/ci.yaml` may declare
   `engine`, `shell`, or `container` job definitions with deterministic
   requirements (executor capability always required plus explicit

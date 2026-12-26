@@ -25,6 +25,7 @@ are maintained in `parametron-docs`:
 | Repository architecture and subsystem invariants | [Architecture and Invariants](architecture.md) |
 | Local build, run, and storage layout | [Local Development](local-development.md) |
 | Test layers and verification commands | [Testing Strategy](testing-strategy.md) |
+| Hybrid backup/restore operator runbook | [Backup and Restore Runbook](backup-restore-runbook.md) |
 | SQLite storage and migration decisions | [ADR 0001](../decisions/0001-sqlite-storage.md) |
 | Bare Git and object storage separation | [ADR 0002](../decisions/0002-bare-git-and-object-storage.md) |
 | Check-in commit serialization and branch ref race handling | [ADR 0003](../decisions/0003-checkin-commit-serialization.md) |
@@ -47,6 +48,7 @@ are maintained in `parametron-docs`:
 | Deterministic two-level Project Manager views | [ADR 0020](../decisions/0020-project-manager-views.md) |
 | Optional external notification adapters (webhook/email) | [ADR 0021](../decisions/0021-external-notification-adapters.md) |
 | Generic shell/container runner executors and job definitions | [ADR 0022](../decisions/0022-generic-runner-executors.md) |
+| Hybrid backup and restore for SQLite, object storage, and bare Git | [ADR 0023](../decisions/0023-hybrid-backup-restore.md) |
 
 ## OpenAPI
 
