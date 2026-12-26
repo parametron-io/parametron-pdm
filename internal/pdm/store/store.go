@@ -92,6 +92,9 @@ func (s *Store) GetUserByUsername(ctx context.Context, username string) (model.U
 	return user, nil
 }
 
+const projectColumns = `id, slug, name, description, owner_id, visibility, config_repo_id, degraded_policy, storage_quota_bytes, archived_at, deleted_at, created_at`
+const repositoryColumns = `id, project_id, slug, name, description, default_branch, visibility, is_config_repo, forked_from_repo_id, forked_from_label, forked_from_sha, forked_from_source_deleted_at, archived_at, deleted_at, created_at`
+
 // CreateProjectParams carries the validated inputs for one project.
 type CreateProjectParams struct {
 	Slug              string
@@ -191,8 +194,7 @@ func (s *Store) CreateProject(ctx context.Context, params CreateProjectParams) (
 // GetProjectBySlug loads one project by slug.
 func (s *Store) GetProjectBySlug(ctx context.Context, slug string) (model.Project, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, slug, name, owner_id, visibility, config_repo_id, degraded_policy, storage_quota_bytes, created_at
-		 FROM projects WHERE slug = ?`, slug,
+		`SELECT `+projectColumns+` FROM projects WHERE slug = ? AND deleted_at IS NULL`, slug,
 	)
 	project, err := scanProject(row)
 	if err != nil {
@@ -207,8 +209,7 @@ func (s *Store) GetProjectBySlug(ctx context.Context, slug string) (model.Projec
 // ListProjects returns all projects ordered deterministically by slug.
 func (s *Store) ListProjects(ctx context.Context) ([]model.Project, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, slug, name, owner_id, visibility, config_repo_id, degraded_policy, storage_quota_bytes, created_at
-		 FROM projects ORDER BY slug ASC`,
+		`SELECT `+projectColumns+` FROM projects WHERE deleted_at IS NULL ORDER BY slug ASC`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list projects: %w", err)
@@ -233,6 +234,8 @@ func (s *Store) ListProjects(ctx context.Context) ([]model.Project, error) {
 type CreateRepositoryParams struct {
 	ProjectSlug   string
 	Slug          string
+	Name          string
+	Description   string
 	DefaultBranch string
 	Visibility    model.Visibility
 	IsConfigRepo  bool
@@ -278,7 +281,7 @@ func (s *Store) CreateRepository(
 
 	var projectID int64
 	var projectVisibility string
-	err = tx.QueryRowContext(ctx, `SELECT id, visibility FROM projects WHERE slug = ?`, params.ProjectSlug).
+	err = tx.QueryRowContext(ctx, `SELECT id, visibility FROM projects WHERE slug = ? AND deleted_at IS NULL`, params.ProjectSlug).
 		Scan(&projectID, &projectVisibility)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -304,10 +307,15 @@ func (s *Store) CreateRepository(
 	if params.IsConfigRepo {
 		isConfigRepo = 1
 	}
+	repoName := strings.TrimSpace(params.Name)
+	if repoName == "" {
+		repoName = params.Slug
+	}
+	repoDescription := strings.TrimSpace(params.Description)
 	result, err := tx.ExecContext(ctx,
-		`INSERT INTO repositories (project_id, slug, default_branch, visibility, is_config_repo, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		projectID, params.Slug, params.DefaultBranch, string(params.Visibility), isConfigRepo, createdAt,
+		`INSERT INTO repositories (project_id, slug, name, description, default_branch, visibility, is_config_repo, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		projectID, params.Slug, repoName, repoDescription, params.DefaultBranch, string(params.Visibility), isConfigRepo, createdAt,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -358,6 +366,8 @@ func (s *Store) CreateRepository(
 		ID:            id,
 		ProjectID:     projectID,
 		Slug:          params.Slug,
+		Name:          repoName,
+		Description:   repoDescription,
 		DefaultBranch: params.DefaultBranch,
 		Visibility:    params.Visibility,
 		IsConfigRepo:  params.IsConfigRepo,
@@ -368,11 +378,12 @@ func (s *Store) CreateRepository(
 // GetRepositoryBySlug loads one repository by project slug and repository slug.
 func (s *Store) GetRepositoryBySlug(ctx context.Context, projectSlug, repoSlug string) (model.Repository, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT r.id, r.project_id, r.slug, r.default_branch, r.visibility, r.is_config_repo,
-		        r.forked_from_repo_id, r.forked_from_label, r.forked_from_sha, r.created_at
+		`SELECT r.id, r.project_id, r.slug, r.name, r.description, r.default_branch, r.visibility, r.is_config_repo,
+		        r.forked_from_repo_id, r.forked_from_label, r.forked_from_sha, r.forked_from_source_deleted_at,
+		        r.archived_at, r.deleted_at, r.created_at
 		 FROM repositories r
 		 JOIN projects p ON p.id = r.project_id
-		 WHERE p.slug = ? AND r.slug = ?`, projectSlug, repoSlug,
+		 WHERE p.slug = ? AND r.slug = ? AND p.deleted_at IS NULL AND r.deleted_at IS NULL`, projectSlug, repoSlug,
 	)
 	repository, err := scanRepository(row)
 	if err != nil {
@@ -391,11 +402,12 @@ func (s *Store) ListRepositories(ctx context.Context, projectSlug string) ([]mod
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT r.id, r.project_id, r.slug, r.default_branch, r.visibility, r.is_config_repo,
-		        r.forked_from_repo_id, r.forked_from_label, r.forked_from_sha, r.created_at
+		`SELECT r.id, r.project_id, r.slug, r.name, r.description, r.default_branch, r.visibility, r.is_config_repo,
+		        r.forked_from_repo_id, r.forked_from_label, r.forked_from_sha, r.forked_from_source_deleted_at,
+		        r.archived_at, r.deleted_at, r.created_at
 		 FROM repositories r
 		 JOIN projects p ON p.id = r.project_id
-		 WHERE p.slug = ?
+		 WHERE p.slug = ? AND p.deleted_at IS NULL AND r.deleted_at IS NULL
 		 ORDER BY r.slug ASC`, projectSlug,
 	)
 	if err != nil {
@@ -427,9 +439,10 @@ func scanProject(row scanner) (model.Project, error) {
 	var configRepoID sql.NullInt64
 	var degradedPolicy int
 	var storageQuota sql.NullInt64
+	var archivedAt, deletedAt sql.NullString
 	if err := row.Scan(
-		&project.ID, &project.Slug, &project.Name, &project.OwnerID, &visibility,
-		&configRepoID, &degradedPolicy, &storageQuota, &project.CreatedAt,
+		&project.ID, &project.Slug, &project.Name, &project.Description, &project.OwnerID, &visibility,
+		&configRepoID, &degradedPolicy, &storageQuota, &archivedAt, &deletedAt, &project.CreatedAt,
 	); err != nil {
 		return model.Project{}, err
 	}
@@ -442,6 +455,14 @@ func scanProject(row scanner) (model.Project, error) {
 		value := storageQuota.Int64
 		project.StorageQuotaBytes = &value
 	}
+	if archivedAt.Valid {
+		value := archivedAt.String
+		project.ArchivedAt = &value
+	}
+	if deletedAt.Valid {
+		value := deletedAt.String
+		project.DeletedAt = &value
+	}
 	return project, nil
 }
 
@@ -450,17 +471,23 @@ func scanRepository(row scanner) (model.Repository, error) {
 	var visibility string
 	var isConfigRepo int
 	var forkedFromRepoID sql.NullInt64
-	var forkedFromLabel, forkedFromSHA sql.NullString
+	var forkedFromLabel, forkedFromSHA, forkedSourceDeletedAt sql.NullString
+	var archivedAt, deletedAt sql.NullString
 	if err := row.Scan(
 		&repository.ID,
 		&repository.ProjectID,
 		&repository.Slug,
+		&repository.Name,
+		&repository.Description,
 		&repository.DefaultBranch,
 		&visibility,
 		&isConfigRepo,
 		&forkedFromRepoID,
 		&forkedFromLabel,
 		&forkedFromSHA,
+		&forkedSourceDeletedAt,
+		&archivedAt,
+		&deletedAt,
 		&repository.CreatedAt,
 	); err != nil {
 		return model.Repository{}, err
@@ -476,6 +503,18 @@ func scanRepository(row scanner) (model.Repository, error) {
 	}
 	if forkedFromSHA.Valid {
 		repository.ForkedFromSHA = forkedFromSHA.String
+	}
+	if forkedSourceDeletedAt.Valid {
+		value := forkedSourceDeletedAt.String
+		repository.ForkedFromSourceDeletedAt = &value
+	}
+	if archivedAt.Valid {
+		value := archivedAt.String
+		repository.ArchivedAt = &value
+	}
+	if deletedAt.Valid {
+		value := deletedAt.String
+		repository.DeletedAt = &value
 	}
 	return repository, nil
 }

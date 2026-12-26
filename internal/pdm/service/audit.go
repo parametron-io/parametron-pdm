@@ -66,7 +66,7 @@ func (s *Service) authorizeProjectAudit(ctx context.Context, actor model.User, p
 	if err != nil {
 		return model.Project{}, err
 	}
-	if !access.Visible || !access.allows(PermissionPolicyAdmin) {
+	if !access.Visible || !access.allowsIgnoringArchive(PermissionPolicyAdmin) {
 		return model.Project{}, model.ErrForbidden
 	}
 	return project, nil
@@ -173,7 +173,7 @@ func (s *Service) authorizeNotificationObservability(ctx context.Context, actor 
 	if err != nil {
 		return model.Project{}, err
 	}
-	if !access.Visible || (!access.allows(PermissionNotificationsManage) && !access.allows(PermissionPolicyAdmin)) {
+	if !access.Visible || (!access.allows(PermissionNotificationsManage) && !access.allowsIgnoringArchive(PermissionPolicyAdmin)) {
 		return model.Project{}, model.ErrForbidden
 	}
 	return project, nil

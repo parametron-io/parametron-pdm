@@ -17,9 +17,7 @@ import (
 // GetRepositoryByID loads one repository by database id.
 func (s *Store) GetRepositoryByID(ctx context.Context, id int64) (model.Repository, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, project_id, slug, default_branch, visibility, is_config_repo,
-		        forked_from_repo_id, forked_from_label, forked_from_sha, created_at
-		 FROM repositories WHERE id = ?`, id,
+		`SELECT `+repositoryColumns+` FROM repositories WHERE id = ? AND deleted_at IS NULL`, id,
 	)
 	repository, err := scanRepository(row)
 	if err != nil {

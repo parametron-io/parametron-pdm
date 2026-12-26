@@ -126,6 +126,29 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   mutation emits durable `issue.*` audit/domain events in the same transaction
   for downstream workflow/notification integration. See
   [ADR 0012](../decisions/0012-workitem-core-issues.md).
+- **Project/repository lifecycle boundary:** migration 0019 adds project/
+  repository `description`/`name` metadata, `archived_at`, `deleted_at` and
+  fork `forked_from_source_deleted_at`. PATCH updates require visible entity +
+  `repo:admin` ceiling, validate slug/name/description/visibility uniqueness and
+  project visibility ceiling (non-config repos must not exceed; `.parametron`
+  visibility syncs), protect config repo slug/name/archive/delete
+  (`config_repo_protected`), audit `project.updated`/`repo.updated`, and emit
+  best-effort lifecycle notification events. Archive/unarchive is idempotent,
+  audited, makes project/repositories effectively read-only (`409
+  project_archived`/`repository_archived` for mutations while reads/browse/audit
+  remain), and hides archived entities from default project/repository lists and
+  Project Manager views unless `include_archived=true`. Delete is confirmed
+  soft-delete retention: active locks/jobs/open PRs always refuse
+  (`repository_has_active_*`/`project_has_active_*`), fork/sync references or
+  non-config project repositories require explicit `force=true`
+  (`force_required`), config repos are never directly deletable, and deletion
+  tombstone renames slugs (`deleted-<id>`) to free names while retaining rows,
+  Git, objects, records, sync plans, fork provenance and append-only audit;
+  quota accounting excludes deleted repository rows, GC/backup/restore retain
+  tombstones/objects, and fork sync against a soft-deleted source returns
+  `fork_source_not_found`. See
+  [ADR 0032](../decisions/0032-project-repository-lifecycle.md) and the
+  [Lifecycle Runbook](project-repository-lifecycle-runbook.md).
 - **Read-only repository browsing boundary:** `/api/v1/repos/{repo}/tree`,
   `/files/{path...}`, `/file-download`, `/commits`, `/commits/{sha}`,
   `/commits/{sha}/changes`, `/commits/{sha}/diff`, and `/diff?base=&head=`

@@ -84,6 +84,9 @@ func (s *Service) ForkRepository(ctx context.Context, actor model.User, sourceRe
 	if err != nil {
 		return model.Repository{}, err
 	}
+	if targetAccess.Archived {
+		return model.Repository{}, model.ErrProjectArchived
+	}
 	if !targetAccess.Visible || !targetAccess.allows(PermissionRepoAdmin) {
 		return model.Repository{}, model.ErrForbidden
 	}

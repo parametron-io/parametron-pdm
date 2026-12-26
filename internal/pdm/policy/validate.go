@@ -43,6 +43,8 @@ var allowedNotificationEvents = map[string]struct{}{
 	"issue.checklist_toggled": {}, "issue.field_changed": {},
 	"pr.opened": {}, "pr.approved": {}, "pr.merged": {},
 	"repo.created": {}, "repo.deleted": {}, "repo.checkin": {},
+	"project.updated": {}, "project.archived": {}, "project.unarchived": {}, "project.deleted": {},
+	"repo.updated": {}, "repo.archived": {}, "repo.unarchived": {},
 	"repo.lock_acquired": {}, "repo.lock_expired": {}, "repo.lock_transferred": {}, "repo.lock_force_unlocked": {},
 	"repo.metadata_changed": {}, "ci.failed": {}, "ci.passed": {},
 }

@@ -190,23 +190,10 @@ func (s *Service) GetProject(ctx context.Context, actor model.User, slug string)
 	return project, nil
 }
 
-// ListProjects returns visible projects in deterministic order for the actor.
+// ListProjects returns visible active projects in deterministic order for the
+// actor (archived projects are excluded unless ListProjectsWithOptions is used).
 func (s *Service) ListProjects(ctx context.Context, actor model.User) ([]model.Project, error) {
-	projects, err := s.store.ListProjects(ctx)
-	if err != nil {
-		return nil, err
-	}
-	visible := make([]model.Project, 0, len(projects))
-	for _, project := range projects {
-		access, err := s.evaluateProjectAccess(ctx, actor, project)
-		if err != nil {
-			return nil, err
-		}
-		if access.Visible {
-			visible = append(visible, project)
-		}
-	}
-	return visible, nil
+	return s.ListProjectsWithOptions(ctx, actor, false)
 }
 
 // CreateRepository validates input, creates the repository row, initializes its
@@ -232,6 +219,9 @@ func (s *Service) CreateRepository(
 	_, access, err := s.getProjectForActor(ctx, actor, projectSlug)
 	if err != nil {
 		return model.Repository{}, err
+	}
+	if access.Archived {
+		return model.Repository{}, model.ErrProjectArchived
 	}
 	if !access.Visible || !access.allows(PermissionRepoAdmin) {
 		return model.Repository{}, model.ErrForbidden
@@ -292,28 +282,9 @@ func (s *Service) GetRepository(ctx context.Context, actor model.User, projectSl
 	return repo, nil
 }
 
-// ListRepositories returns readable repositories of a project in deterministic order.
+// ListRepositories returns readable active repositories of a project in
+// deterministic order (archived repositories/projects excluded unless
+// ListRepositoriesWithOptions is used).
 func (s *Service) ListRepositories(ctx context.Context, actor model.User, projectSlug string) ([]model.Repository, error) {
-	_, access, err := s.getProjectForActor(ctx, actor, projectSlug)
-	if err != nil {
-		return nil, err
-	}
-	if !access.Visible {
-		return nil, model.ErrForbidden
-	}
-	repositories, err := s.store.ListRepositories(ctx, projectSlug)
-	if err != nil {
-		return nil, err
-	}
-	visible := make([]model.Repository, 0, len(repositories))
-	for _, repository := range repositories {
-		decision, err := s.evaluateRepoAccessWithAccess(ctx, actor, repository, access)
-		if err != nil {
-			return nil, err
-		}
-		if decision.Visible && decision.ReadAllowed {
-			visible = append(visible, repository)
-		}
-	}
-	return visible, nil
+	return s.ListRepositoriesWithOptions(ctx, actor, projectSlug, false)
 }

@@ -38,6 +38,9 @@ func (s *Service) UpdateProjectStorageQuota(
 	if err != nil {
 		return model.ProjectStorageUsage{}, err
 	}
+	if access.Archived {
+		return model.ProjectStorageUsage{}, model.ErrProjectArchived
+	}
 	if !access.Visible || !access.allows(PermissionRepoAdmin) {
 		return model.ProjectStorageUsage{}, model.ErrForbidden
 	}

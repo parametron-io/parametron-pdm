@@ -78,6 +78,9 @@ func (s *Service) ReplaceTeamMembers(
 	if err != nil {
 		return TeamMembersResult{}, err
 	}
+	if access.Archived {
+		return TeamMembersResult{}, model.ErrProjectArchived
+	}
 	if !access.Visible || !access.allows(PermissionPolicyAdmin) {
 		return TeamMembersResult{}, model.ErrForbidden
 	}
