@@ -2242,6 +2242,250 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/projects/{project}/views/{kind}:
+    parameters:
+      - $ref: "#/components/parameters/project"
+      - name: kind
+        in: path
+        required: true
+        description: Project Manager view level
+        schema:
+          type: string
+          enum: [repo, work-items]
+    get:
+      operationId: getProjectView
+      summary: Deterministic Project Manager Board, Table, or Roadmap read model
+      description: |
+        Read-only project-scoped view for the repository/product portfolio
+        level (`repo`) or engineering work-item level (`work-items`). Select
+        Board/Table/Roadmap with `view=board|table|roadmap` (default board).
+        Requires visible project + repo:read; each item is permission-filtered
+        under the RBAC ceiling and workflow narrowing (hidden `in-revision`
+        repositories and unauthorized roles are omitted; `.parametron` config
+        repositories are excluded). Fields project compiled `metadata/repo.yaml`
+        or `metadata/issues-pr.yaml` in schema order with defaults applied.
+        Board groups by `status` (repo) or `card_status` (work-items) in option
+        order; Table rows are ordered repo slug then work-item number; Roadmap
+        uses `target_date` (repo) or `due_date` (work-items), sorted date then
+        stable key (undated items excluded). No server timestamps are included;
+        responses are deterministic for unchanged state. Unknown or invalid
+        query filters fail with 400 invalid_view_filter; invalid level/view
+        fails with 400 invalid_view.
+      parameters:
+        - name: view
+          in: query
+          description: Board, Table, or Roadmap payload (must agree with path view when both present)
+          schema:
+            type: string
+            enum: [board, table, roadmap]
+            default: board
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: status
+          in: query
+          description: Repo level only; must be a compiled repo status option
+          schema:
+            type: string
+        - name: priority
+          in: query
+          description: Must be a compiled single-select priority option
+          schema:
+            type: string
+        - name: owner_team
+          in: query
+          description: Must be a compiled team slug
+          schema:
+            type: string
+        - name: card_status
+          in: query
+          description: Work-items level only; must be a compiled card_status option
+          schema:
+            type: string
+        - name: assignee
+          in: query
+          description: Work-items level only; existing username
+          schema:
+            type: string
+        - name: label
+          in: query
+          description: Work-items level only; compiled label
+          schema:
+            type: string
+        - name: kind
+          in: query
+          description: Work-items level only; issue or pr
+          schema:
+            type: string
+            enum: [issue, pr]
+        - name: state
+          in: query
+          description: Work-items level only; open, closed, or released
+          schema:
+            type: string
+            enum: [open, closed, released]
+        - name: issue_type
+          in: query
+          description: Work-items level only; compiled issue type slug
+          schema:
+            type: string
+        - name: repo_id
+          in: query
+          description: Work-items level only; repository within this project
+          schema:
+            type: integer
+            minimum: 1
+        - name: date_from
+          in: query
+          description: Roadmap only; YYYY-MM-DD inclusive lower date bound
+          schema:
+            type: string
+            format: date
+        - name: date_to
+          in: query
+          description: Roadmap only; YYYY-MM-DD inclusive upper date bound
+          schema:
+            type: string
+            format: date
+      responses:
+        "200":
+          description: Deterministic Project Manager view payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectViewResponse"
+        "400":
+          description: Invalid level/view or filter (invalid_view, invalid_view_filter)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Project not visible or repo:read required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/projects/{project}/views/{kind}/{view}:
+    parameters:
+      - $ref: "#/components/parameters/project"
+      - name: kind
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [repo, work-items]
+      - name: view
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [board, table, roadmap]
+    get:
+      operationId: getProjectViewByPath
+      summary: Deterministic Project Manager view with path-selected Board/Table/Roadmap
+      description: Same contract as GET /api/v1/projects/{project}/views/{kind} with the view name in the path.
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: status
+          in: query
+          schema:
+            type: string
+        - name: priority
+          in: query
+          schema:
+            type: string
+        - name: owner_team
+          in: query
+          schema:
+            type: string
+        - name: card_status
+          in: query
+          schema:
+            type: string
+        - name: assignee
+          in: query
+          schema:
+            type: string
+        - name: label
+          in: query
+          schema:
+            type: string
+        - name: kind
+          in: query
+          schema:
+            type: string
+        - name: state
+          in: query
+          schema:
+            type: string
+        - name: issue_type
+          in: query
+          schema:
+            type: string
+        - name: repo_id
+          in: query
+          schema:
+            type: integer
+        - name: date_from
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: date_to
+          in: query
+          schema:
+            type: string
+            format: date
+      responses:
+        "200":
+          description: Deterministic Project Manager view payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectViewResponse"
+        "400":
+          description: Invalid level/view or filter (invalid_view, invalid_view_filter)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Project not visible or repo:read required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/v1/projects/{project}/storage-quota:
     parameters:
       - $ref: "#/components/parameters/project"
@@ -2730,6 +2974,167 @@ components:
           minimum: 0
           nullable: true
           description: Optional initial project storage quota; null/omitted means unlimited
+    ViewField:
+      type: object
+      required: [key, type]
+      properties:
+        key:
+          type: string
+        type:
+          type: string
+        required:
+          type: boolean
+        options:
+          type: array
+          items:
+            type: string
+        default:
+          nullable: true
+    ViewLiveSummary:
+      type: object
+      required: [active_locks, open_pull_requests]
+      properties:
+        active_locks:
+          type: integer
+        open_pull_requests:
+          type: integer
+        latest_job_id:
+          type: integer
+        latest_job_status:
+          type: string
+        reviews_count:
+          type: integer
+        approved_reviews:
+          type: integer
+        head_sha:
+          type: string
+    ViewSummary:
+      type: object
+      properties:
+        repositories:
+          type: integer
+        work_items:
+          type: integer
+        open_work_items:
+          type: integer
+        open_pull_requests:
+          type: integer
+        active_locks:
+          type: integer
+    ViewItem:
+      type: object
+      required: [repo_id, repo_slug, fields, live]
+      properties:
+        repo_id:
+          type: integer
+        repo_slug:
+          type: string
+        slug:
+          type: string
+        visibility:
+          $ref: "#/components/schemas/Visibility"
+        default_branch:
+          type: string
+        forked_from_repo_id:
+          type: integer
+        forked_from_label:
+          type: string
+        forked_from_sha:
+          type: string
+        work_item_id:
+          type: integer
+        number:
+          type: integer
+        kind:
+          type: string
+          enum: [issue, pr]
+        issue_type_slug:
+          type: string
+        title:
+          type: string
+        state:
+          type: string
+          enum: [open, closed, released]
+        author_id:
+          type: integer
+        labels:
+          type: array
+          items:
+            type: string
+        fields:
+          type: object
+          additionalProperties: true
+          description: Effective compiled metadata field values
+        relations:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkItemRelation"
+        reviews:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkItemReview"
+        review_state:
+          type: string
+        head_sha:
+          type: string
+        live:
+          $ref: "#/components/schemas/ViewLiveSummary"
+    ViewColumn:
+      type: object
+      required: [key, title, count, items]
+      properties:
+        key:
+          type: string
+        title:
+          type: string
+        count:
+          type: integer
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ViewItem"
+    ProjectViewResponse:
+      type: object
+      required: [project_id, project_slug, level, view, fields, total, limit, offset, summary]
+      properties:
+        project_id:
+          type: integer
+        project_slug:
+          type: string
+        level:
+          type: string
+          enum: [repo, work-items]
+        view:
+          type: string
+          enum: [board, table, roadmap]
+        fields:
+          type: array
+          items:
+            $ref: "#/components/schemas/ViewField"
+        group_field:
+          type: string
+        date_field:
+          type: string
+        columns:
+          type: array
+          items:
+            $ref: "#/components/schemas/ViewColumn"
+        rows:
+          type: array
+          items:
+            $ref: "#/components/schemas/ViewItem"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ViewItem"
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+        summary:
+          $ref: "#/components/schemas/ViewSummary"
     ProjectStorageUsage:
       type: object
       required: [project_id, storage_quota_bytes, used_bytes, reserved_bytes, remaining_bytes]

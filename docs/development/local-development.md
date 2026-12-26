@@ -177,6 +177,33 @@ the oldest eligible queued job (scope, engine version, adapter capability, and
 license-slot checks) and returns a short-lived job-scoped token used for
 artifact upload targets and completion.
 
+### Project Manager Views (Board / Table / Roadmap)
+
+Read-only deterministic views at two levels:
+
+```bash
+# Repository / product portfolio views
+curl -sS -H "$AUTH" "http://127.0.0.1:8080/api/v1/projects/customer-a/views/repo?view=board"
+curl -sS -H "$AUTH" "http://127.0.0.1:8080/api/v1/projects/customer-a/views/repo/table?status=in-progress&limit=50"
+
+# Engineering work-item views across visible project repositories
+curl -sS -H "$AUTH" "http://127.0.0.1:8080/api/v1/projects/customer-a/views/work-items?view=board&kind=issue"
+curl -sS -H "$AUTH" "http://127.0.0.1:8080/api/v1/projects/customer-a/views/work-items/roadmap?date_from=2026-01-01&date_to=2026-12-31"
+```
+
+Board groups by compiled `status` (repo) or `card_status` (work-items) in
+option order; Table rows are sorted by repository slug then work-item number;
+Roadmap uses compiled `target_date`/`due_date` sorted by date then stable key
+(undated items excluded from roadmap). Filters: repo `status`, `priority`,
+`owner_team`; work-items `kind`, `state`, `issue_type`, `card_status`,
+`priority`, `assignee`, `owner_team`, `label`, `repo_id`; roadmap `date_from`,
+`date_to` (YYYY-MM-DD); pagination `limit` 1..200 default 50/`offset`.
+Unknown/invalid filters fail `400 invalid_view_filter`; invalid level/view
+fails `400 invalid_view`. Items are permission-filtered per current RBAC
+ceiling and workflow narrowing (hidden in-revision repositories and config
+repos excluded) and include live lock/latest-job/open-PR/review summaries.
+Responses contain no server timestamps.
+
 ### Hard Fork and Intentional Two-Stage Sync
 
 Hard fork creates an independent repository with provenance

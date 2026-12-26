@@ -184,6 +184,13 @@ real CAD runtime, an external database, or network access.
   `record_package_id`, artifact/raw download links, 404/400/401 handling; real
   Engine CLI Hello CAD e2e asserts durable package/record/raw/artifact-file
   ingestion and stored family coverage.
+- Project Manager view coverage: repo/work-item Board/Table/Roadmap payloads,
+  compiled field projection and defaults, option-ordered board columns and
+  unassigned grouping, deterministic table ordering/pagination, roadmap date
+  ordering/bounds, live lock/job/PR/review summaries, filters and deterministic
+  invalid filter/view/level errors, hidden in-revision/cross-team visibility,
+  config-repo exclusion, project RBAC/outsider/401/403 flows, and HTTP query/
+  path view routes.
 - Hard fork/sync coverage: fork provenance fields/tag, copied Git refs/objects
   and lfs/artifact/record-package dependencies with artifact link remapping,
   source independence after fork, quota/visibility/RBAC/config-fork/duplicate
