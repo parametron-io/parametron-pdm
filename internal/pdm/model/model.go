@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
+	"path"
 	"regexp"
 	"strings"
 )
@@ -69,6 +71,7 @@ var (
 	ErrInvalidRelation             = NewError("invalid_relation", "work item relation is invalid")
 	ErrRelationExists              = NewError("relation_exists", "work item relation already exists")
 	ErrRelationNotFound            = NewError("relation_not_found", "work item relation not found")
+	ErrAttachmentNotFound          = NewError("attachment_not_found", "work item attachment not found")
 	ErrRelationCycle               = NewError("relation_cycle", "work item relation would create a cycle")
 	ErrInvalidWorkItemState        = NewError("invalid_work_item_state", "work item state transition is not allowed")
 	ErrInvalidComment              = NewError("invalid_comment", "comment is invalid")
@@ -270,6 +273,89 @@ func ValidateRepoPath(path string) error {
 		if segment == "" || segment == "." || segment == ".." {
 			return NewError("invalid_path", "path must not contain empty, '.', or '..' segments")
 		}
+	}
+	return nil
+}
+
+const (
+	// MaxAttachmentPathLength bounds WorkItem attachment paths.
+	MaxAttachmentPathLength = 255
+	// MaxAttachmentSizeBytes bounds one WorkItem attachment object (25 MiB).
+	MaxAttachmentSizeBytes int64 = 25 << 20
+)
+
+var attachmentAllowedContentTypes = map[string]struct{}{
+	"application/pdf":          {},
+	"application/json":         {},
+	"application/zip":          {},
+	"application/gzip":         {},
+	"application/step":         {},
+	"application/dxf":          {},
+	"application/iges":         {},
+	"application/octet-stream": {},
+	"model/stl":                {},
+	"text/plain":               {},
+	"text/markdown":            {},
+	"text/csv":                 {},
+	"image/png":                {},
+	"image/jpeg":               {},
+	"image/webp":               {},
+	"image/gif":                {},
+}
+
+var attachmentDeniedExtensions = map[string]struct{}{
+	".exe": {}, ".dll": {}, ".so": {}, ".dylib": {}, ".bin": {},
+	".sh": {}, ".bash": {}, ".zsh": {}, ".bat": {}, ".cmd": {}, ".ps1": {},
+	".js": {}, ".mjs": {}, ".cjs": {}, ".jsx": {}, ".ts": {}, ".tsx": {},
+	".html": {}, ".htm": {}, ".xhtml": {}, ".svg": {}, ".php": {}, ".py": {},
+	".rb": {}, ".pl": {}, ".jar": {}, ".msi": {}, ".com": {}, ".scr": {},
+	".hta": {}, ".vbs": {}, ".vbe": {}, ".wsf": {}, ".wsh": {},
+}
+
+// ValidateAttachmentPath validates a bounded, safe WorkItem attachment path
+// and rejects executable/active-content extensions.
+func ValidateAttachmentPath(value string) error {
+	if value == "" || len(value) > MaxAttachmentPathLength || strings.TrimSpace(value) != value {
+		return NewError("invalid_attachment_path", "attachment path must be a non-empty path of at most 255 characters without surrounding whitespace")
+	}
+	if err := ValidateRepoPath(value); err != nil {
+		return NewError("invalid_attachment_path", "attachment path must be a safe repository-relative POSIX path")
+	}
+	if strings.ContainsAny(value, "\r\n") {
+		return NewError("invalid_attachment_path", "attachment path must not contain control characters")
+	}
+	extension := strings.ToLower(path.Ext(value))
+	if _, denied := attachmentDeniedExtensions[extension]; denied {
+		return NewError("invalid_attachment_path", "attachment path extension is not allowed")
+	}
+	return nil
+}
+
+// NormalizeAttachmentContentType strips media-type parameters, lowercases the
+// canonical type/subtype, and enforces the attachment content-type allowlist.
+func NormalizeAttachmentContentType(value string) (string, error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" || len(trimmed) > 255 || strings.ContainsAny(trimmed, "\r\n\x00") {
+		return "", NewError("invalid_attachment_type", "attachment content_type is required and must be a valid media type")
+	}
+	mediaType, _, err := mime.ParseMediaType(trimmed)
+	if err != nil {
+		return "", NewError("invalid_attachment_type", "attachment content_type must be a valid media type")
+	}
+	mediaType = strings.ToLower(mediaType)
+	if _, allowed := attachmentAllowedContentTypes[mediaType]; !allowed {
+		return "", NewError("invalid_attachment_type", "attachment content_type is not allowed")
+	}
+	return mediaType, nil
+}
+
+// ValidateAttachmentSize enforces positive bounded attachment object sizes.
+func ValidateAttachmentSize(sizeBytes int64) error {
+	if sizeBytes <= 0 {
+		return NewError("invalid_attachment_size", "attachment size_bytes must be positive")
+	}
+	if sizeBytes > MaxAttachmentSizeBytes {
+		return NewError("attachment_too_large", "attachment exceeds the maximum allowed size")
 	}
 	return nil
 }
@@ -1059,11 +1145,40 @@ type WorkItem struct {
 	Labels        []string                   `json:"labels"`
 	Fields        map[string]json.RawMessage `json:"fields"`
 	LinkedPaths   []string                   `json:"linked_paths"`
+	Attachments   []WorkItemAttachment       `json:"attachments"`
 	Relations     []WorkItemRelation         `json:"relations,omitempty"`
 	Reviews       []WorkItemReview           `json:"reviews,omitempty"`
 	CreatedAt     string                     `json:"created_at"`
 	UpdatedAt     string                     `json:"updated_at"`
 	ClosedAt      *string                    `json:"closed_at,omitempty"`
+}
+
+// WorkItemAttachment is immutable attachment metadata linked to a WorkItem,
+// repository, project, and content-addressed object checksum.
+type WorkItemAttachment struct {
+	ID                int64  `json:"id"`
+	WorkItemID        int64  `json:"work_item_id"`
+	RepoID            int64  `json:"repo_id"`
+	ProjectID         int64  `json:"project_id"`
+	Path              string `json:"path"`
+	ContentType       string `json:"content_type"`
+	SizeBytes         int64  `json:"size_bytes"`
+	SHA256            string `json:"sha256"`
+	UploadedBy        int64  `json:"uploaded_by"`
+	CreatedAt         string `json:"created_at"`
+	DownloadURL       string `json:"download_url,omitempty"`
+	DownloadExpiresAt string `json:"download_expires_at,omitempty"`
+}
+
+// AttachmentDownloadTarget is a presigned GET target for one attachment object.
+type AttachmentDownloadTarget struct {
+	AttachmentID int64  `json:"attachment_id"`
+	Path         string `json:"path"`
+	ContentType  string `json:"content_type"`
+	SHA256       string `json:"sha256"`
+	SizeBytes    int64  `json:"size_bytes"`
+	DownloadURL  string `json:"download_url"`
+	ExpiresAt    string `json:"expires_at"`
 }
 
 // WorkItemReview is one pull request review submission.

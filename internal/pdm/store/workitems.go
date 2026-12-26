@@ -19,9 +19,12 @@ const workItemColumns = `id, repo_id, number, kind, issue_type_slug, title, body
 
 // WorkItemListFilter narrows deterministic work item listing.
 type WorkItemListFilter struct {
-	Kind          string
-	State         string
-	IssueTypeSlug string
+	Kind                  string
+	State                 string
+	IssueTypeSlug         string
+	HasAttachments        *bool
+	AttachmentPath        string
+	AttachmentContentType string
 }
 
 // CreateWorkItemParams carries inputs for creating one issue/PR core row.
@@ -185,7 +188,7 @@ func (s *Store) CreateWorkItem(ctx context.Context, params CreateWorkItemParams)
 		IssueTypeSlug: params.IssueTypeSlug, Title: params.Title, Body: params.Body, State: state,
 		AuthorID: params.AuthorID, SourceBranch: params.SourceBranch, TargetBranch: params.TargetBranch,
 		HeadSHA: params.HeadSHA, Labels: labels, Fields: fieldsCopy,
-		LinkedPaths: []string{}, Relations: []model.WorkItemRelation{},
+		LinkedPaths: []string{}, Attachments: []model.WorkItemAttachment{}, Relations: []model.WorkItemRelation{},
 		CreatedAt: createdAt, UpdatedAt: createdAt, ClosedAt: closedAt,
 	}, nil
 }
@@ -234,6 +237,21 @@ func (s *Store) ListWorkItems(ctx context.Context, repoID int64, filter WorkItem
 		query += ` AND issue_type_slug = ?`
 		args = append(args, filter.IssueTypeSlug)
 	}
+	if filter.HasAttachments != nil {
+		if *filter.HasAttachments {
+			query += ` AND EXISTS (SELECT 1 FROM work_item_attachments a WHERE a.work_item_id = work_items.id)`
+		} else {
+			query += ` AND NOT EXISTS (SELECT 1 FROM work_item_attachments a WHERE a.work_item_id = work_items.id)`
+		}
+	}
+	if filter.AttachmentPath != "" {
+		query += ` AND EXISTS (SELECT 1 FROM work_item_attachments a WHERE a.work_item_id = work_items.id AND a.path = ?)`
+		args = append(args, filter.AttachmentPath)
+	}
+	if filter.AttachmentContentType != "" {
+		query += ` AND EXISTS (SELECT 1 FROM work_item_attachments a WHERE a.work_item_id = work_items.id AND a.content_type = ?)`
+		args = append(args, filter.AttachmentContentType)
+	}
 	query += ` ORDER BY number ASC`
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -278,6 +296,7 @@ func scanWorkItem(row scanner) (model.WorkItem, error) {
 		item.ClosedAt = &value
 	}
 	item.LinkedPaths = []string{}
+	item.Attachments = []model.WorkItemAttachment{}
 	item.Relations = []model.WorkItemRelation{}
 	return item, nil
 }

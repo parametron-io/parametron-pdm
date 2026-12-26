@@ -58,9 +58,12 @@ type SetLinkedPathsInput struct {
 
 // WorkItemListFilter narrows deterministic work item listing.
 type WorkItemListFilter struct {
-	Kind      string
-	State     string
-	IssueType string
+	Kind                  string
+	State                 string
+	IssueType             string
+	HasAttachments        *bool
+	AttachmentPath        string
+	AttachmentContentType string
 }
 
 // LinkedPathsResult is the linked paths response.
@@ -123,6 +126,11 @@ func (s *Service) hydrateWorkItem(ctx context.Context, item model.WorkItem) (mod
 		paths = []string{}
 	}
 	item.LinkedPaths = paths
+	attachments, err := s.hydrateWorkItemAttachments(ctx, item.ID)
+	if err != nil {
+		return model.WorkItem{}, err
+	}
+	item.Attachments = attachments
 	relations, err := s.store.ListWorkItemRelations(ctx, item.ID)
 	if err != nil {
 		return model.WorkItem{}, wrapWorkItemStorage(err)
@@ -517,9 +525,24 @@ func (s *Service) ListWorkItems(ctx context.Context, actor model.User, repoID in
 	if state != "" && state != "open" && state != "closed" && state != "released" {
 		return nil, model.NewError("invalid_request", "state filter must be open, closed, or released")
 	}
-	items, err := s.store.ListWorkItems(ctx, wctx.repo.ID, store.WorkItemListFilter{
+	storeFilter := store.WorkItemListFilter{
 		Kind: kind, State: state, IssueTypeSlug: strings.TrimSpace(filter.IssueType),
-	})
+		HasAttachments: filter.HasAttachments,
+	}
+	if filter.AttachmentPath != "" {
+		if err := model.ValidateAttachmentPath(filter.AttachmentPath); err != nil {
+			return nil, model.NewError("invalid_request", "attachment_path filter is invalid")
+		}
+		storeFilter.AttachmentPath = filter.AttachmentPath
+	}
+	if filter.AttachmentContentType != "" {
+		contentType, err := model.NormalizeAttachmentContentType(filter.AttachmentContentType)
+		if err != nil {
+			return nil, model.NewError("invalid_request", "attachment_content_type filter is invalid")
+		}
+		storeFilter.AttachmentContentType = contentType
+	}
+	items, err := s.store.ListWorkItems(ctx, wctx.repo.ID, storeFilter)
 	if err != nil {
 		return nil, wrapWorkItemStorage(err)
 	}

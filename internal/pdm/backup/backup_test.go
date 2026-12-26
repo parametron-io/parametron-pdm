@@ -25,19 +25,20 @@ import (
 )
 
 type richFixture struct {
-	dataDir   string
-	db        *storage.DB
-	svc       *service.Service
-	objects   *objstore.Local
-	owner     model.User
-	project   model.Project
-	repo      model.Repository
-	forkRepo  model.Repository
-	commit    string
-	job       model.Job
-	artifact  model.Artifact
-	runnerID  int64
-	recordDir string
+	dataDir    string
+	db         *storage.DB
+	svc        *service.Service
+	objects    *objstore.Local
+	owner      model.User
+	project    model.Project
+	repo       model.Repository
+	forkRepo   model.Repository
+	commit     string
+	job        model.Job
+	artifact   model.Artifact
+	attachment model.WorkItemAttachment
+	runnerID   int64
+	recordDir  string
 }
 
 func backupMeta() service.RequestMeta {
@@ -108,11 +109,21 @@ func newRichFixture(t *testing.T) *richFixture {
 	if _, err := svc.ReleaseLockGroup(ctx, owner, repo.ID, checkout.LockGroupID, backupMeta()); err != nil {
 		t.Fatalf("ReleaseLockGroup: %v", err)
 	}
-	if _, err := svc.CreateIssue(ctx, owner, repo.ID, service.CreateIssueInput{
+	issue, err := svc.CreateIssue(ctx, owner, repo.ID, service.CreateIssueInput{
 		IssueType: "defect", Title: "Backup state issue", Labels: []string{"bug"},
 		Fields: map[string]json.RawMessage{"priority": json.RawMessage(`"high"`)},
-	}, backupMeta()); err != nil {
+	}, backupMeta())
+	if err != nil {
 		t.Fatalf("CreateIssue: %v", err)
+	}
+	attachmentContent := []byte("issue-attachment-content\n")
+	attachmentDigest := uploadBackupObject(t, objects, attachmentContent)
+	attachment, err := svc.CreateWorkItemAttachment(ctx, owner, repo.ID, issue.Number, service.AddWorkItemAttachmentInput{
+		Path: "attachments/spec.txt", ContentType: "text/plain; charset=utf-8",
+		SHA256: attachmentDigest, SizeBytes: int64(len(attachmentContent)),
+	}, backupMeta())
+	if err != nil {
+		t.Fatalf("CreateWorkItemAttachment: %v", err)
 	}
 	quota := int64(10 * 1024 * 1024)
 	if _, err := svc.UpdateProjectStorageQuota(ctx, owner, "project-a", &quota, backupMeta()); err != nil {
@@ -237,7 +248,7 @@ func newRichFixture(t *testing.T) *richFixture {
 	return &richFixture{
 		dataDir: dataDir, db: db, svc: svc, objects: objects, owner: owner,
 		project: project, repo: repo, forkRepo: forkRepo, commit: checkin.CommitSHA,
-		job: completed, artifact: artifact, runnerID: runner.ID,
+		job: completed, artifact: artifact, attachment: attachment, runnerID: runner.ID,
 	}
 }
 
@@ -362,7 +373,7 @@ func TestBackupRestoreRoundTripDeterministicAndFullPhase3State(t *testing.T) {
 	if restoredCounts["audit_events"] != sourceCounts["audit_events"]+1 {
 		t.Fatalf("audit_events count after restore = %d want %d", restoredCounts["audit_events"], sourceCounts["audit_events"]+1)
 	}
-	for _, table := range []string{"record_packages", "normalized_records", "record_package_raw_evidence", "record_package_artifact_files", "normalized_record_artifact_links", "webhook_endpoints", "notification_outbox", "notification_deliveries", "repo_sync_plans", "jobs", "artifacts"} {
+	for _, table := range []string{"record_packages", "normalized_records", "record_package_raw_evidence", "record_package_artifact_files", "normalized_record_artifact_links", "webhook_endpoints", "notification_outbox", "notification_deliveries", "repo_sync_plans", "jobs", "artifacts", "work_item_attachments"} {
 		if restoredCounts[table] == 0 {
 			t.Fatalf("restored phase3 table %s is unexpectedly empty", table)
 		}
@@ -379,6 +390,17 @@ func TestBackupRestoreRoundTripDeterministicAndFullPhase3State(t *testing.T) {
 	}
 	if _, err := restoredObjects.Read(ctx, digestBytesTest([]byte("seed-file-content\n"))); err != nil {
 		t.Fatalf("restored seed object missing: %v", err)
+	}
+	restoredAttachmentContent, err := restoredObjects.Read(ctx, fx.attachment.SHA256)
+	if err != nil || string(restoredAttachmentContent) != "issue-attachment-content\n" {
+		t.Fatalf("restored attachment object = %q err=%v", restoredAttachmentContent, err)
+	}
+	var restoredAttachmentPath, restoredAttachmentSHA string
+	var restoredAttachmentSize int64
+	if err := restoredDB.QueryRowContext(ctx, `SELECT path, sha256, size_bytes FROM work_item_attachments WHERE id = ?`, fx.attachment.ID).
+		Scan(&restoredAttachmentPath, &restoredAttachmentSHA, &restoredAttachmentSize); err != nil ||
+		restoredAttachmentPath != fx.attachment.Path || restoredAttachmentSHA != fx.attachment.SHA256 || restoredAttachmentSize != fx.attachment.SizeBytes {
+		t.Fatalf("restored attachment row = %q %q %d err=%v", restoredAttachmentPath, restoredAttachmentSHA, restoredAttachmentSize, err)
 	}
 	for _, repo := range first.Manifest.Repositories {
 		repoDir := filepath.Join(restoreDir, filepath.FromSlash(repo.Path))
@@ -537,6 +559,35 @@ func TestBackupCorruptionMissingTruncationAndSchemaReferenceFailures(t *testing.
 		_, err = backup.Verify(ctx, backup.VerifyOptions{BackupDir: dir})
 		if model.Code(err) != "backup_integrity_failed" || !strings.Contains(err.Error(), "migration") {
 			t.Fatalf("schema mismatch verify error = %v code=%q", err, model.Code(err))
+		}
+	})
+	// WorkItem attachment objects are part of database reference verification.
+	t.Run("attachment object reference integrity", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "backup")
+		copyTree(t, base, dir)
+		manifest, err := backup.ReadManifest(dir)
+		if err != nil {
+			t.Fatalf("ReadManifest: %v", err)
+		}
+		index := -1
+		for i := range manifest.Objects {
+			if manifest.Objects[i].SHA256 == fx.attachment.SHA256 {
+				index = i
+				break
+			}
+		}
+		if index < 0 {
+			t.Fatal("attachment object missing from backup manifest")
+		}
+		removed := manifest.Objects[index]
+		manifest.Objects = append(manifest.Objects[:index], manifest.Objects[index+1:]...)
+		_ = os.Remove(filepath.Join(dir, filepath.FromSlash(removed.Path)))
+		if err := backup.WriteManifest(filepath.Join(dir, backup.ManifestFile), manifest); err != nil {
+			t.Fatalf("WriteManifest: %v", err)
+		}
+		_, err = backup.Verify(ctx, backup.VerifyOptions{BackupDir: dir})
+		if model.Code(err) != "backup_integrity_failed" || !strings.Contains(err.Error(), "reference") {
+			t.Fatalf("attachment reference verify error = %v code=%q", err, model.Code(err))
 		}
 	})
 	// DB reference integrity: remove object from manifest/files while DB still references it.

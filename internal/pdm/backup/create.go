@@ -387,6 +387,7 @@ func inventoryDatabase(ctx context.Context, dbPath, displayPath string) (Databas
 		{"normalized_records.payload", `SELECT payload_sha256, length(CAST(payload_json AS BLOB)) FROM normalized_records ORDER BY id ASC`},
 		{"record_package_raw_evidence", `SELECT sha256, size_bytes FROM record_package_raw_evidence ORDER BY id ASC`},
 		{"record_package_artifact_files", `SELECT sha256, size_bytes FROM record_package_artifact_files ORDER BY id ASC`},
+		{"work_item_attachments", `SELECT sha256, size_bytes FROM work_item_attachments ORDER BY id ASC`},
 	} {
 		if err := addReferenceQuery(query.source, query.sql); err != nil {
 			return DatabaseInventory{}, nil, nil, err

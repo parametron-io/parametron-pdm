@@ -126,6 +126,24 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   mutation emits durable `issue.*` audit/domain events in the same transaction
   for downstream workflow/notification integration. See
   [ADR 0012](../decisions/0012-workitem-core-issues.md).
+- **WorkItem attachment boundary:** `work_item_attachments` metadata links
+  WorkItems to repository/project and immutable content-addressed object
+  digests with unique `(work_item_id, path)` and no update path; upload targets
+  reuse presigned PUT patterns with attachment-scoped quota reservations
+  (`owner_kind=attachment`, `attachment-upload:<workItemID>:<sha256>`), add
+  checks quota transactionally and releases reservations, delete removes
+  metadata only and emits audit while orphan GC retains referenced objects via
+  `ListReferencedObjectSHAs`; backup database object-reference inventory
+  includes attachments and verify/restore checks rows/objects. Limits: path
+  <=255 safe POSIX/denied executable extensions, canonical content-type
+  allowlist, size >0 <=25 MiB, lowercase SHA-256 checksum; RBAC requires
+  visible repo + `work-items:read` (list/get/download target) or
+  `work-items:write` (upload target/add/delete) with config-repo policy-admin
+  rule preserved. WorkItem responses include path/id ordered attachments and
+  list filters support `has_attachments`, `attachment_path`,
+  `attachment_content_type`; attachment list filters `path`, `content_type`,
+  `sha256`; mutations audit `issue.attachment_added`/`issue.attachment_deleted`.
+  See [ADR 0030](../decisions/0030-workitem-attachments.md).
 - **Pull Request boundary:** PRs are WorkItems with live source-branch head
   tracking; reviews require `repo:approve` and emit `pr.review_submitted`/
   `pr.approved`; releases use hybrid three-way text merge + binary content copy,

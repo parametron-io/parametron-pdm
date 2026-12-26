@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"parametron/internal/pdm/model"
 	"parametron/internal/pdm/service"
@@ -31,9 +32,25 @@ func (h *Handler) listWorkItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	items, err := h.service.ListWorkItems(r.Context(), requestActor(r), repoID, service.WorkItemListFilter{
+	filter := service.WorkItemListFilter{
 		Kind: query.Get("kind"), State: query.Get("state"), IssueType: query.Get("issue_type"),
-	})
+		AttachmentPath: query.Get("attachment_path"), AttachmentContentType: query.Get("attachment_content_type"),
+	}
+	if raw, present := query["has_attachments"]; present {
+		value := strings.ToLower(strings.TrimSpace(raw[0]))
+		switch value {
+		case "true":
+			parsed := true
+			filter.HasAttachments = &parsed
+		case "false":
+			parsed := false
+			filter.HasAttachments = &parsed
+		default:
+			writeError(w, http.StatusBadRequest, "invalid_request", "has_attachments must be true or false")
+			return
+		}
+	}
+	items, err := h.service.ListWorkItems(r.Context(), requestActor(r), repoID, filter)
 	if err != nil {
 		writeServiceError(w, err)
 		return

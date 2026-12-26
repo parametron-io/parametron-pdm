@@ -46,6 +46,21 @@ real CAD runtime, an external database, or network access.
   immutability, digest/corruption rejection, paginated List, retries/timeouts/
   cancellation/error mapping, path-style/virtual-host URL construction, TLS,
   and deterministic presigned PUT/GET flows.
+- WorkItem attachment coverage: service tests cover upload-target quota
+  reservation (`owner_kind=attachment`) and release on add, presigned PUT/GET
+  object transfer content, immutable metadata creation/duplicate conflict/
+  delete-and-reupload replacement, distinct-digest quota accounting and
+  rejection audit, deterministic path ordering and path/content_type/sha256/
+  has-attachments filters, read vs write RBAC/visibility and outsider denial,
+  GC retention of referenced objects and orphan collection after metadata
+  deletion, missing object/size conflict/validation limits (path/type/size/
+  checksum), and WorkItem attachment hydration; HTTP tests cover the full
+  presigned upload/add/list/get/download-target/delete flow, upload alias, work
+  item attachment exposure and filters, validation status mappings
+  (400/404/409/413), 401/403 RBAC, immutable object retention, and audit
+  events; backup tests seed an attachment, assert restored metadata/object
+  bytes, and verify missing attachment object reference failure; storage tests
+  assert the attachments table/18th migration.
 - Audit export and delivery observability coverage: store/service tests cover
   exact action/scope/scope_id filters, limit/offset pagination/totals,
   ascending-id streaming, policy-admin/visibility authorization and callback

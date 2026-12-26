@@ -172,6 +172,13 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("DELETE /api/v1/repos/{repo}/work-items/{number}/relations/{type}/{target}", h.authenticate(http.HandlerFunc(h.removeWorkItemRelation)))
 	mux.Handle("GET /api/v1/repos/{repo}/work-items/{number}/linked-paths", h.authenticate(http.HandlerFunc(h.getWorkItemLinkedPaths)))
 	mux.Handle("PUT /api/v1/repos/{repo}/work-items/{number}/linked-paths", h.authenticate(http.HandlerFunc(h.putWorkItemLinkedPaths)))
+	mux.Handle("GET /api/v1/repos/{repo}/work-items/{number}/attachments", h.authenticate(http.HandlerFunc(h.listWorkItemAttachments)))
+	mux.Handle("POST /api/v1/repos/{repo}/work-items/{number}/attachments", h.authenticate(http.HandlerFunc(h.createWorkItemAttachment)))
+	mux.Handle("POST /api/v1/repos/{repo}/work-items/{number}/attachments/upload-target", h.authenticate(http.HandlerFunc(h.createWorkItemAttachmentUploadTarget)))
+	mux.Handle("POST /api/v1/repos/{repo}/work-items/{number}/attachments/upload", h.authenticate(http.HandlerFunc(h.createWorkItemAttachmentUploadTarget)))
+	mux.Handle("GET /api/v1/repos/{repo}/work-items/{number}/attachments/{id}", h.authenticate(http.HandlerFunc(h.getWorkItemAttachment)))
+	mux.Handle("GET /api/v1/repos/{repo}/work-items/{number}/attachments/{id}/download", h.authenticate(http.HandlerFunc(h.getWorkItemAttachmentDownloadTarget)))
+	mux.Handle("DELETE /api/v1/repos/{repo}/work-items/{number}/attachments/{id}", h.authenticate(http.HandlerFunc(h.deleteWorkItemAttachment)))
 	mux.Handle("GET /api/v1/repos/{repo}/pull-requests", h.authenticate(http.HandlerFunc(h.listPullRequests)))
 	mux.Handle("POST /api/v1/repos/{repo}/pull-requests", h.authenticate(http.HandlerFunc(h.createPullRequest)))
 	mux.Handle("GET /api/v1/repos/{repo}/pull-requests/{number}", h.authenticate(http.HandlerFunc(h.getPullRequest)))
@@ -983,11 +990,12 @@ func statusForCode(code string) int {
 		"invalid_view", "invalid_view_filter", "invalid_webhook_endpoint",
 		"invalid_job_definition", "invalid_capabilities",
 		"runner_identity_mismatch", "runner_scope_mismatch",
-		"invalid_username", "invalid_email", "invalid_password":
+		"invalid_username", "invalid_email", "invalid_password",
+		"invalid_attachment_path", "invalid_attachment_type", "invalid_attachment_size":
 		return http.StatusBadRequest
 	case "forbidden", "invalid_presigned_url", "fork_visibility_exceeds_source", "cors_origin_not_allowed", "runner_revoked":
 		return http.StatusForbidden
-	case "request_too_large":
+	case "request_too_large", "attachment_too_large":
 		return http.StatusRequestEntityTooLarge
 	case "rate_limited":
 		return http.StatusTooManyRequests
@@ -996,7 +1004,8 @@ func statusForCode(code string) int {
 	case "not_found", "object_not_found", "config_repo_not_found", "team_not_found", "user_not_found", "branch_not_found",
 		"dependency_graph_not_found", "work_item_not_found", "relation_not_found",
 		"record_not_found", "record_package_not_found", "fork_source_not_found", "sync_plan_not_found",
-		"webhook_endpoint_not_found", "api_token_not_found", "runner_credential_not_found":
+		"webhook_endpoint_not_found", "api_token_not_found", "runner_credential_not_found",
+		"attachment_not_found":
 		return http.StatusNotFound
 	case "project_exists", "repository_exists", "stale_base", "lock_conflict", "lock_not_held",
 		"idempotency_conflict", "request_hash_mismatch", "path_exists", "path_not_found",
@@ -1007,7 +1016,8 @@ func statusForCode(code string) int {
 		"workflow_guard_failed", "workflow_transition_not_allowed", "workflow_action_failed",
 		"record_package_conflict", "quota_exceeded", "sync_conflict", "sync_plan_stale",
 		"sync_up_to_date", "sync_plan_not_pending", "sync_base_invalid", "webhook_endpoint_exists",
-		"user_exists", "runner_exists", "runner_not_online":
+		"user_exists", "runner_exists", "runner_not_online",
+		"attachment_exists", "attachment_object_missing":
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError

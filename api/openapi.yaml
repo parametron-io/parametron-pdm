@@ -1450,7 +1450,11 @@ paths:
     get:
       operationId: listWorkItems
       summary: List repository work items in deterministic number order
-      description: Requires work-items:read; optional kind, state, and issue_type filters.
+      description: |
+        Requires work-items:read; optional kind, state, issue_type, and
+        attachment filters. Responses include WorkItem attachment metadata
+        ordered by path/id. has_attachments is true|false (invalid -> 400);
+        attachment_path and attachment_content_type are exact validated filters.
       parameters:
         - name: kind
           in: query
@@ -1463,6 +1467,18 @@ paths:
             type: string
             enum: [open, closed, released]
         - name: issue_type
+          in: query
+          schema:
+            type: string
+        - name: has_attachments
+          in: query
+          schema:
+            type: boolean
+        - name: attachment_path
+          in: query
+          schema:
+            type: string
+        - name: attachment_content_type
           in: query
           schema:
             type: string
@@ -1892,6 +1908,302 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: Work item not found (work_item_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/work-items/{number}/attachments:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - $ref: "#/components/parameters/workItemNumber"
+    get:
+      operationId: listWorkItemAttachments
+      summary: List WorkItem attachment metadata deterministically with download URLs
+      description: Requires visible repository + work-items:read. Ordered by path ASC, id ASC; optional exact path/content_type/sha256 filters; unknown/invalid query returns 400 invalid_request.
+      parameters:
+        - name: path
+          in: query
+          schema:
+            type: string
+        - name: content_type
+          in: query
+          schema:
+            type: string
+        - name: sha256
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Attachment metadata list with presigned download URLs
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItemAttachmentList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: work-items:read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work item not found (work_item_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      operationId: createWorkItemAttachment
+      summary: Create immutable WorkItem attachment metadata for an uploaded object
+      description: |
+        Requires visible repository + work-items:write (config repo requires
+        policy:admin as existing work item write rule). Validates path <=255
+        safe POSIX/no executable extensions, canonical content-type allowlist,
+        positive size <=25 MiB, lowercase sha256, and verifies the object exists
+        with matching size. Checks quota transactionally, releases the matching
+        upload reservation, and audits issue.attachment_added. Duplicate path ->
+        409 attachment_exists; missing object -> 409 attachment_object_missing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkItemAttachmentRequest"
+      responses:
+        "201":
+          description: Attachment metadata created
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItemAttachment"
+        "400":
+          description: Invalid attachment path/type/size/checksum (invalid_attachment_path, invalid_attachment_type, invalid_attachment_size, invalid_sha256)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: work-items:write permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work item not found (work_item_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Duplicate path (attachment_exists), missing uploaded object (attachment_object_missing), or object size mismatch (object_conflict)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: Attachment exceeds maximum size (attachment_too_large)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/work-items/{number}/attachments/upload-target:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - $ref: "#/components/parameters/workItemNumber"
+    post:
+      operationId: createWorkItemAttachmentUploadTarget
+      summary: Create a presigned PUT target for a WorkItem attachment object
+      description: |
+        Requires visible repository + work-items:write. Validates attachment
+        path/type/size/checksum limits, rejects existing object size mismatch
+        (object_conflict), reserves attachment quota (owner_kind=attachment,
+        owner_key attachment-upload:<workItemID>:<sha256>), and returns the
+        existing presigned upload target shape (local relative URL or S3 SigV4).
+        POST .../attachments/upload is an equivalent alias.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkItemAttachmentRequest"
+      responses:
+        "200":
+          description: Presigned upload target
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ObjectUploadTarget"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: work-items:write permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Repository or work item not found (not_found, work_item_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Existing object size mismatch (object_conflict) or quota exceeded (quota_exceeded)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: Attachment exceeds maximum size (attachment_too_large)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/work-items/{number}/attachments/upload:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - $ref: "#/components/parameters/workItemNumber"
+    post:
+      operationId: createWorkItemAttachmentUploadTargetAlias
+      summary: Alias for creating a WorkItem attachment upload target
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkItemAttachmentRequest"
+      responses:
+        "200":
+          description: Presigned upload target
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ObjectUploadTarget"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: work-items:write permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Object conflict or quota exceeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: Attachment exceeds maximum size (attachment_too_large)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/work-items/{number}/attachments/{id}:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - $ref: "#/components/parameters/workItemNumber"
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    get:
+      operationId: getWorkItemAttachment
+      summary: Get one WorkItem attachment metadata row with presigned download URL
+      responses:
+        "200":
+          description: Attachment metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItemAttachment"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: work-items:read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work item or attachment not found (work_item_not_found, attachment_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: deleteWorkItemAttachment
+      summary: Delete attachment metadata only (object remains immutable until GC)
+      description: Requires visible repository + work-items:write. Deletes metadata, audits issue.attachment_deleted, and leaves the content-addressed object for orphan GC; replacement is delete + new upload.
+      responses:
+        "200":
+          description: Deleted attachment metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkItemAttachment"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: work-items:write permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work item or attachment not found (work_item_not_found, attachment_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/work-items/{number}/attachments/{id}/download:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - $ref: "#/components/parameters/workItemNumber"
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    get:
+      operationId: getWorkItemAttachmentDownloadTarget
+      summary: Get a fresh presigned GET target for an attachment object
+      responses:
+        "200":
+          description: Presigned download target
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AttachmentDownloadTarget"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: work-items:read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work item or attachment not found (work_item_not_found, attachment_not_found)
           content:
             application/json:
               schema:
@@ -4954,7 +5266,7 @@ components:
           type: string
     WorkItem:
       type: object
-      required: [id, repo_id, number, kind, title, body, state, author_id, labels, fields, linked_paths, created_at, updated_at]
+      required: [id, repo_id, number, kind, title, body, state, author_id, labels, fields, linked_paths, attachments, created_at, updated_at]
       properties:
         id:
           type: integer
@@ -4993,6 +5305,11 @@ components:
           type: array
           items:
             type: string
+        attachments:
+          type: array
+          description: Attachment metadata ordered by path ASC, id ASC with presigned download URLs when configured
+          items:
+            $ref: "#/components/schemas/WorkItemAttachment"
         relations:
           type: array
           items:
@@ -5008,6 +5325,87 @@ components:
           type: string
           format: date-time
         closed_at:
+          type: string
+          format: date-time
+    WorkItemAttachmentRequest:
+      type: object
+      additionalProperties: false
+      required: [path, content_type, sha256, size_bytes]
+      properties:
+        path:
+          type: string
+          description: Safe POSIX relative path <=255 chars; no traversal/control/backslash or executable/active extensions
+        content_type:
+          type: string
+          description: Canonical media type from the attachment allowlist; parameters stripped and lowercased
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        size_bytes:
+          type: integer
+          minimum: 1
+          maximum: 26214400
+          description: Positive object size up to 25 MiB (larger -> 413 attachment_too_large)
+    WorkItemAttachment:
+      type: object
+      required: [id, work_item_id, repo_id, project_id, path, content_type, size_bytes, sha256, uploaded_by, created_at]
+      properties:
+        id:
+          type: integer
+        work_item_id:
+          type: integer
+        repo_id:
+          type: integer
+        project_id:
+          type: integer
+        path:
+          type: string
+        content_type:
+          type: string
+        size_bytes:
+          type: integer
+        sha256:
+          type: string
+        uploaded_by:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        download_url:
+          type: string
+          description: Presigned GET URL (local relative or S3 direct) issued only to authorized readers
+        download_expires_at:
+          type: string
+          format: date-time
+    WorkItemAttachmentList:
+      type: object
+      required: [work_item_id, number, attachments]
+      properties:
+        work_item_id:
+          type: integer
+        number:
+          type: integer
+        attachments:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkItemAttachment"
+    AttachmentDownloadTarget:
+      type: object
+      required: [attachment_id, path, content_type, sha256, size_bytes, download_url, expires_at]
+      properties:
+        attachment_id:
+          type: integer
+        path:
+          type: string
+        content_type:
+          type: string
+        sha256:
+          type: string
+        size_bytes:
+          type: integer
+        download_url:
+          type: string
+        expires_at:
           type: string
           format: date-time
     WorkItemRelation:

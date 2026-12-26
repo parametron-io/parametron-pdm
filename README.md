@@ -53,7 +53,9 @@ transitions, authorized job cancel/retry with token invalidation, policy-driven
 stale-runner/expired-lease job recovery, hardened webhook egress/SSRF policy
 with verified SMTP TLS, versioned rotating notification/presign keyrings,
 deterministic audit JSONL export, redacted outbox/delivery operator
-observability APIs with audit links, and append-only audit events. The canonical design and ownership documents live in
+observability APIs with audit links, WorkItem attachments with bounded
+path/type/size validation, presigned object upload/download, quota/GC/backup
+integration and immutable metadata, and append-only audit events. The canonical design and ownership documents live in
 `parametron-docs`:
 
 - [PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md)
