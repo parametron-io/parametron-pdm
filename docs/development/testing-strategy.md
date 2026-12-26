@@ -165,6 +165,16 @@ real CAD runtime, an external database, or network access.
   `notification.failed` audit; hook coverage for issue.* events, pr.* events,
   repo.checkin/lock_acquired/transferred/force_unlocked/expired/metadata_changed/
   created, and `notification.dispatched` audit evidence.
+- External notification endpoint coverage: endpoint CRUD/slug/config/target
+  validation, duplicate/not-found errors, `notifications:manage` RBAC/outsider
+  rejection, AES-GCM encryption at rest and response/audit/log secret redaction,
+  config merge/secret rotation/clear/enabled toggles; outbox dispatch creating
+  webhook (signed deterministic headers, HMAC verification, diff-only payload,
+  recipient filtering) and email per-recipient deliveries for allowed users;
+  coalesced diff payloads; hidden `in-revision` visibility resulting in no
+  delivery; controlled-clock bounded retry/linear backoff/terminal failure,
+  sanitized error/audit metadata, disabled-endpoint non-delivery, and HTTP
+  management CRUD/RBAC/redaction flows.
 - `internal/pdm/httpapi` notification coverage: authenticated inbox list and
   filters/validation, read single/all marking, recipient isolation, and live
   SSE stream via httptest client receiving an `event: notification` frame after

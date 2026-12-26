@@ -67,11 +67,16 @@ func run(args []string) error {
 		return fmt.Errorf("load presign key: %w", err)
 	}
 	objects := objstore.NewLocal(filepath.Join(cfg.DataDir, "objects"))
-	pdmService := service.New(
+	notificationKey, err := objstore.LoadOrCreateKey(filepath.Join(cfg.DataDir, "notification.key"))
+	if err != nil {
+		return fmt.Errorf("load notification key: %w", err)
+	}
+	pdmService := service.NewWithNotificationKey(
 		pdmStore,
 		filepath.Join(cfg.DataDir, "git"),
 		objects,
 		objstore.NewPresigner(presignKey, objstore.DefaultPresignTTL),
+		notificationKey,
 	)
 	go runRecoveryLoop(ctx, pdmService)
 	go runNotificationLoop(ctx, pdmService)

@@ -308,6 +308,43 @@ Record queries support filters `commit_sha`, `job_id`, `package_id`, `family`,
 enforce repo/project visibility and RBAC/workflow narrowing; raw evidence stays
 opaque metadata/object content and is never converted into normalized facts.
 
+### External Notification Endpoints (Webhook / Email)
+
+Optional project-scoped endpoints route outbox notifications externally while
+in-app delivery stays the default. Endpoint config and secret are encrypted at
+rest (AES-256-GCM with `<data-dir>/notification.key`); responses never return
+secrets, only `has_secret` and decrypted non-secret config. Management requires
+`notifications:manage`.
+
+```bash
+# Create a signed webhook endpoint
+curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"slug":"ops-hook","target_type":"webhook","config":{"url":"https://hooks.example/notify","timeout_seconds":15},"secret":"shared-secret"}' \
+  http://127.0.0.1:8080/api/v1/projects/customer-a/webhooks
+
+# Create an email endpoint (SMTP transport config; password via secret)
+curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"slug":"mailer","target_type":"email","config":{"host":"smtp.example","port":587,"from":"pdm@example","username":"pdm","use_tls":true},"secret":"smtp-password"}' \
+  http://127.0.0.1:8080/api/v1/projects/customer-a/webhooks
+
+# List/get/update/delete (update merges config; secret omitted keeps, "" clears)
+curl -sS -H "$AUTH" "http://127.0.0.1:8080/api/v1/projects/customer-a/webhooks?limit=50"
+curl -sS -X PATCH -H "$AUTH" -H 'Content-Type: application/json' -d '{"enabled":false}' \
+  http://127.0.0.1:8080/api/v1/projects/customer-a/webhooks/ops-hook
+```
+
+Outbox dispatch queues one webhook delivery per event (diff-only payload with
+allowed recipient usernames) and one email delivery per allowed recipient, only
+for enabled endpoints and visibility/RBAC-allowed recipients. Webhook requests
+include `X-Parametron-Event`, `X-Parametron-Delivery`, `X-Parametron-Timestamp`,
+and HMAC `X-Parametron-Signature: sha256=<hex>` over
+`"<timestamp>.<raw-body>"` when a secret is set. Deliveries retry up to 3
+attempts with linear backoff `30s * attempt` (cap 5m), then record terminal
+failure audit; audit/log/errors contain no secret/config/URL values or email
+addresses. Webhook/email transports are injectable for tests
+(`SetNotificationWebhookTransport`, `SetNotificationEmailTransport`) so default
+tests use fakes/httptest without external network or SMTP.
+
 ### In-App Notifications, Outbox, and Live Stream
 
 Compiled `notifications/rules.yaml` routes fine-grained events to users/teams

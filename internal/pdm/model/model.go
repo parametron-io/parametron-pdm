@@ -93,6 +93,9 @@ var (
 	ErrSyncPlanNotPending          = NewError("sync_plan_not_pending", "sync plan is not in previewed state")
 	ErrSyncConfirmationRequired    = NewError("sync_confirmation_required", "explicit confirmation is required to apply a sync plan")
 	ErrSyncPlanNotFound            = NewError("sync_plan_not_found", "sync plan not found")
+	ErrInvalidWebhookEndpoint      = NewError("invalid_webhook_endpoint", "notification endpoint is invalid")
+	ErrWebhookEndpointExists       = NewError("webhook_endpoint_exists", "notification endpoint slug already exists")
+	ErrWebhookEndpointNotFound     = NewError("webhook_endpoint_not_found", "notification endpoint not found")
 )
 
 // ConfigRepoSlug is the reserved repository slug for a project's .parametron
@@ -505,6 +508,42 @@ type RecordPackageArtifactFile struct {
 	SizeBytes    int64  `json:"size_bytes"`
 	DownloadURL  string `json:"download_url,omitempty"`
 	CreatedAt    string `json:"created_at"`
+}
+
+// WebhookEndpoint is one project-scoped external notification endpoint.
+// Config is decrypted only for authorized service/API responses; encrypted
+// columns are never JSON-encoded.
+type WebhookEndpoint struct {
+	ID              int64          `json:"id"`
+	ProjectID       int64          `json:"project_id"`
+	Slug            string         `json:"slug"`
+	TargetType      string         `json:"target_type"`
+	Config          map[string]any `json:"config,omitempty"`
+	Enabled         bool           `json:"enabled"`
+	HasSecret       bool           `json:"has_secret"`
+	CreatedAt       string         `json:"created_at"`
+	UpdatedAt       string         `json:"updated_at"`
+	ConfigEncrypted string         `json:"-"`
+	SecretEncrypted string         `json:"-"`
+}
+
+// NotificationDelivery is one durable external delivery attempt row.
+type NotificationDelivery struct {
+	ID              int64   `json:"id"`
+	ProjectID       int64   `json:"project_id"`
+	OutboxID        int64   `json:"outbox_id"`
+	EndpointID      int64   `json:"endpoint_id"`
+	RecipientUserID *int64  `json:"recipient_user_id,omitempty"`
+	EventType       string  `json:"event_type"`
+	RuleName        string  `json:"rule_name"`
+	PayloadJSON     string  `json:"payload_json"`
+	Status          string  `json:"status"`
+	AttemptCount    int     `json:"attempt_count"`
+	NextAttemptAt   string  `json:"next_attempt_at"`
+	LastError       string  `json:"last_error,omitempty"`
+	DeliveredAt     *string `json:"delivered_at,omitempty"`
+	CreatedAt       string  `json:"created_at"`
+	UpdatedAt       string  `json:"updated_at"`
 }
 
 // Notification is one in-app notification delivered to a recipient user.

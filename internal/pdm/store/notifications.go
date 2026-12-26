@@ -166,6 +166,7 @@ type DispatchNotificationOutboxParams struct {
 	RuleName       string
 	CoalescedCount int
 	Notifications  []CreateNotificationParams
+	Deliveries     []CreateNotificationDeliveryParams
 	Now            time.Time
 }
 
@@ -222,6 +223,27 @@ func (s *Store) DispatchNotificationOutbox(ctx context.Context, params DispatchN
 			IsRead: false, CreatedAt: createdAt,
 		})
 	}
+	for _, delivery := range params.Deliveries {
+		if delivery.EndpointID <= 0 || strings.TrimSpace(delivery.EventType) == "" {
+			return nil, model.NewError("invalid_request", "delivery endpoint and event type are required")
+		}
+		if delivery.PayloadJSON == "" {
+			return nil, model.NewError("invalid_request", "delivery payload is required")
+		}
+		var recipientArg any
+		if delivery.RecipientUserID != nil && *delivery.RecipientUserID > 0 {
+			recipientArg = *delivery.RecipientUserID
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO notification_deliveries (project_id, outbox_id, endpoint_id, recipient_user_id, event_type, rule_name,
+			 payload_json, status, attempt_count, next_attempt_at, last_error, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, '', ?, ?)`,
+			delivery.ProjectID, delivery.OutboxID, delivery.EndpointID, recipientArg,
+			delivery.EventType, delivery.RuleName, delivery.PayloadJSON, createdAt, createdAt, createdAt,
+		); err != nil {
+			return nil, fmt.Errorf("insert notification delivery: %w", err)
+		}
+	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE notification_outbox SET status = 'dispatched', dispatched_at = ?, updated_at = ?
 		 WHERE id = ? AND status = 'pending'`,
@@ -240,6 +262,7 @@ func (s *Store) DispatchNotificationOutbox(ctx context.Context, params DispatchN
 			"rule":           params.RuleName,
 			"recipientCount": len(created),
 			"coalescedCount": params.CoalescedCount,
+			"deliveryCount":  len(params.Deliveries),
 		},
 		CreatedAt: now,
 	}); err != nil {

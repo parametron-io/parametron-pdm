@@ -390,10 +390,12 @@ type MarkNotificationsReadResult struct {
 
 // DispatchNotificationsResult reports one outbox dispatch pass.
 type DispatchNotificationsResult struct {
-	Due           int `json:"due"`
-	Dispatched    int `json:"dispatched"`
-	Notifications int `json:"notifications"`
-	Failed        int `json:"failed"`
+	Due              int `json:"due"`
+	Dispatched       int `json:"dispatched"`
+	Notifications    int `json:"notifications"`
+	Failed           int `json:"failed"`
+	Deliveries       int `json:"deliveries"`
+	DeliveryFailures int `json:"delivery_failures,omitempty"`
 }
 
 // DispatchNotifications processes due pending outbox rows in deterministic id
@@ -423,6 +425,12 @@ func (s *Service) DispatchNotifications(ctx context.Context, now time.Time, limi
 			s.notifications.publish(notification)
 		}
 	}
+	deliveryResult, err := s.dispatchDueNotificationDeliveries(ctx, now, 100)
+	if err != nil {
+		return result, err
+	}
+	result.Deliveries = deliveryResult.Deliveries
+	result.DeliveryFailures = deliveryResult.Failures
 	return result, nil
 }
 
@@ -513,10 +521,14 @@ func (s *Service) dispatchNotificationOutboxItem(ctx context.Context, item model
 			SummaryPayload: string(encodedSummary),
 		})
 	}
+	deliveries, err := s.buildOutboxDeliveries(ctx, payload, item.ID, project.Slug, repoSlug, summaryText, allowed, now)
+	if err != nil {
+		return nil, err
+	}
 	return s.store.DispatchNotificationOutbox(ctx, store.DispatchNotificationOutboxParams{
 		OutboxID: item.ID, ProjectID: payload.ProjectID, EventType: payload.EventType,
 		RuleName: payload.RuleName, CoalescedCount: payload.CoalescedCount,
-		Notifications: toCreate, Now: now,
+		Notifications: toCreate, Deliveries: deliveries, Now: now,
 	})
 }
 

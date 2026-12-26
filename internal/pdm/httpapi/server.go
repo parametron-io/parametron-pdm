@@ -117,6 +117,11 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("POST /api/v1/repos/{repo}/jobs", h.authenticate(http.HandlerFunc(h.createJob)))
 	mux.Handle("GET /api/v1/jobs/{id}", h.authenticate(http.HandlerFunc(h.getJob)))
 	mux.Handle("GET /api/v1/projects/{project}/audit-events", h.authenticate(http.HandlerFunc(h.listProjectAuditEvents)))
+	mux.Handle("GET /api/v1/projects/{project}/webhooks", h.authenticate(http.HandlerFunc(h.listWebhookEndpoints)))
+	mux.Handle("POST /api/v1/projects/{project}/webhooks", h.authenticate(http.HandlerFunc(h.createWebhookEndpoint)))
+	mux.Handle("GET /api/v1/projects/{project}/webhooks/{slug}", h.authenticate(http.HandlerFunc(h.getWebhookEndpoint)))
+	mux.Handle("PATCH /api/v1/projects/{project}/webhooks/{slug}", h.authenticate(http.HandlerFunc(h.patchWebhookEndpoint)))
+	mux.Handle("DELETE /api/v1/projects/{project}/webhooks/{slug}", h.authenticate(http.HandlerFunc(h.deleteWebhookEndpoint)))
 	mux.Handle("GET /api/v1/projects/{project}/views/{kind}", h.authenticate(http.HandlerFunc(h.getProjectView)))
 	mux.Handle("GET /api/v1/projects/{project}/views/{kind}/{view}", h.authenticate(http.HandlerFunc(h.getProjectView)))
 	mux.Handle("GET /api/v1/projects/{project}/records", h.authenticate(http.HandlerFunc(h.listProjectRecords)))
@@ -849,7 +854,7 @@ func statusForCode(code string) int {
 		"invalid_issue_type", "invalid_work_item_fields", "invalid_relation", "invalid_comment",
 		"invalid_pull_request", "invalid_review", "invalid_resolution", "invalid_repo_metadata",
 		"record_package_invalid", "config_repo_fork_prohibited", "not_a_fork", "sync_confirmation_required",
-		"invalid_view", "invalid_view_filter":
+		"invalid_view", "invalid_view_filter", "invalid_webhook_endpoint":
 		return http.StatusBadRequest
 	case "forbidden", "invalid_presigned_url", "fork_visibility_exceeds_source":
 		return http.StatusForbidden
@@ -857,7 +862,8 @@ func statusForCode(code string) int {
 		return http.StatusUnauthorized
 	case "not_found", "object_not_found", "config_repo_not_found", "team_not_found", "user_not_found", "branch_not_found",
 		"dependency_graph_not_found", "work_item_not_found", "relation_not_found",
-		"record_not_found", "record_package_not_found", "fork_source_not_found", "sync_plan_not_found":
+		"record_not_found", "record_package_not_found", "fork_source_not_found", "sync_plan_not_found",
+		"webhook_endpoint_not_found":
 		return http.StatusNotFound
 	case "project_exists", "repository_exists", "stale_base", "lock_conflict", "lock_not_held",
 		"idempotency_conflict", "request_hash_mismatch", "path_exists", "path_not_found",
@@ -867,7 +873,7 @@ func statusForCode(code string) int {
 		"merge_conflict", "approval_required", "config_repo_pr_required",
 		"workflow_guard_failed", "workflow_transition_not_allowed", "workflow_action_failed",
 		"record_package_conflict", "quota_exceeded", "sync_conflict", "sync_plan_stale",
-		"sync_up_to_date", "sync_plan_not_pending", "sync_base_invalid":
+		"sync_up_to_date", "sync_plan_not_pending", "sync_base_invalid", "webhook_endpoint_exists":
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError

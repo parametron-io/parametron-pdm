@@ -140,6 +140,16 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   `source:"workflow"`, `*.reviewer_assigned`). Workflow evaluation must never
   widen RBAC or visibility ceilings; PR events re-check config repo policy admin
   permissions. See [ADR 0014](../decisions/0014-workflow-engine.md).
+- **External notification endpoint boundary:** optional project-scoped
+  `webhook_endpoints` (webhook/email) store AES-256-GCM-encrypted config and
+  secret columns; management APIs require `notifications:manage`, never return
+  secrets, and audit only field names/safe metadata. Outbox dispatch queues
+  visibility/RBAC-filtered diff-only deliveries atomically with in-app
+  notifications; due deliveries retry with bounded linear backoff (3 attempts)
+  and terminal failure, audit sanitized delivered/failed metadata, sign
+  webhooks with `X-Parametron-Signature` HMAC over timestamp+body, and expose
+  injectable webhook/email transports for deterministic tests. See
+  [ADR 0021](../decisions/0021-external-notification-adapters.md).
 - **Notification boundary:** Notification rules come from compiled
   `notifications/rules.yaml`; recipients resolve to users/teams via
   `project_team_members`. Event producers enqueue best-effort diff-only outbox

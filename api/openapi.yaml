@@ -2242,6 +2242,201 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/projects/{project}/webhooks:
+    parameters:
+      - $ref: "#/components/parameters/project"
+    get:
+      operationId: listWebhookEndpoints
+      summary: List project external notification endpoints with bounded pagination
+      description: |
+        Requires project visibility and notifications:manage. Returns endpoints
+        ordered by ascending id with limit/offset pagination. Config is returned
+        decrypted without the secret; secret material is never returned,
+        audited, or logged. Unknown query parameters and invalid limits fail
+        with 400 invalid_request.
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Bounded webhook endpoint list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookEndpointListResponse"
+        "400":
+          description: Invalid query (invalid_request)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: notifications:manage permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      operationId: createWebhookEndpoint
+      summary: Create project-scoped webhook or email notification endpoint
+      description: |
+        Requires notifications:manage. Slug must be hyphenated lowercase;
+        target_type is webhook or email. Webhook config allows url (http/https,
+        required) and timeout_seconds (1..300); email config allows host
+        (required), from (required address), optional port (1..65535),
+        username, and use_tls. Config and secret are encrypted at rest
+        (AES-256-GCM); responses return config without secret and a has_secret
+        flag. Audit records metadata (never config/secret).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateWebhookEndpointRequest"
+      responses:
+        "201":
+          description: Created endpoint
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookEndpoint"
+        "400":
+          description: Invalid slug/config/secret/target type (invalid_webhook_endpoint, invalid_request)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: notifications:manage permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Endpoint slug already exists (webhook_endpoint_exists)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/projects/{project}/webhooks/{slug}:
+    parameters:
+      - $ref: "#/components/parameters/project"
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: getWebhookEndpoint
+      summary: Get one external notification endpoint (secret never returned)
+      responses:
+        "200":
+          description: Endpoint with decrypted non-secret config
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookEndpoint"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: notifications:manage permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Endpoint not found (webhook_endpoint_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    patch:
+      operationId: updateWebhookEndpoint
+      summary: Update endpoint config/secret/enabled state
+      description: |
+        Requires notifications:manage. Config patch merges keys into existing
+        config and re-validates; null removes a key. Secret patch rotates the
+        encrypted secret (empty string clears it, omitted keeps existing);
+        enabled toggles delivery eligibility. At least one field is required.
+        Audit records changed field names only; values and secrets are never
+        audited or returned.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateWebhookEndpointRequest"
+      responses:
+        "200":
+          description: Updated endpoint
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookEndpoint"
+        "400":
+          description: Invalid config/secret or empty patch (invalid_webhook_endpoint, invalid_request)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: notifications:manage permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Endpoint not found (webhook_endpoint_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: deleteWebhookEndpoint
+      summary: Delete one external notification endpoint
+      description: Deletes the endpoint and cascades queued delivery rows; audit records webhook_endpoint.deleted.
+      responses:
+        "200":
+          description: Deleted endpoint metadata (no secret)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookEndpoint"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: notifications:manage permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Endpoint not found (webhook_endpoint_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/projects/{project}/views/{kind}:
     parameters:
       - $ref: "#/components/parameters/project"
@@ -2974,6 +3169,79 @@ components:
           minimum: 0
           nullable: true
           description: Optional initial project storage quota; null/omitted means unlimited
+    WebhookEndpoint:
+      type: object
+      required: [id, project_id, slug, target_type, enabled, has_secret, created_at, updated_at]
+      properties:
+        id:
+          type: integer
+        project_id:
+          type: integer
+        slug:
+          type: string
+        target_type:
+          type: string
+          enum: [webhook, email]
+        config:
+          type: object
+          additionalProperties: true
+          description: Decrypted non-secret configuration (URL/host/from/port/timeout etc); secret is never returned
+        enabled:
+          type: boolean
+        has_secret:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    CreateWebhookEndpointRequest:
+      type: object
+      required: [slug, target_type, config]
+      additionalProperties: false
+      properties:
+        slug:
+          type: string
+        target_type:
+          type: string
+          enum: [webhook, email]
+        config:
+          type: object
+          additionalProperties: true
+        secret:
+          type: string
+          description: Optional shared secret/signing key or SMTP password encrypted at rest
+        enabled:
+          type: boolean
+          default: true
+    UpdateWebhookEndpointRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        config:
+          type: object
+          additionalProperties: true
+          description: Config keys merged into existing endpoint config; null removes a key
+        secret:
+          type: string
+          description: Rotates encrypted secret; empty string clears it; omitted keeps existing
+        enabled:
+          type: boolean
+    WebhookEndpointListResponse:
+      type: object
+      required: [endpoints, total, limit, offset]
+      properties:
+        endpoints:
+          type: array
+          items:
+            $ref: "#/components/schemas/WebhookEndpoint"
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
     ViewField:
       type: object
       required: [key, type]
