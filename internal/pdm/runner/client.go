@@ -48,7 +48,9 @@ type Registration struct {
 	LicenseSlots    int      `json:"license_slots"`
 	Status          string   `json:"status"`
 	LastHeartbeatAt string   `json:"last_heartbeat_at,omitempty"`
+	StateChangedAt  string   `json:"state_changed_at,omitempty"`
 	CreatedAt       string   `json:"created_at"`
+	RunnerToken     string   `json:"runner_token,omitempty"`
 }
 
 // WorkspaceFile is one file to download into the job workspace.

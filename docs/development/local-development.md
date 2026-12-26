@@ -180,6 +180,62 @@ s3_retries: 3
 s3_presign_ttl: "15m"
 ```
 
+Runner lifecycle settings (defaults shown):
+
+```yaml
+runner_legacy_token_enabled: true   # set false after migrating runners to per-runner credentials
+runner_stale_after: "90s"
+runner_offline_after: "5m"          # must be >= runner_stale_after
+job_lease_duration: "30m"
+stale_job_policy: "requeue"         # requeue | fail
+```
+
+Environment variables: `PDM_RUNNER_LEGACY_TOKEN_ENABLED`,
+`PDM_RUNNER_STALE_AFTER`, `PDM_RUNNER_OFFLINE_AFTER`,
+`PDM_JOB_LEASE_DURATION`, `PDM_STALE_JOB_POLICY`; flags use the matching
+`--runner-*` / `--job-lease-duration` / `--stale-job-policy` names. When
+legacy mode is disabled, `--runner-token`/`runner_token` may be omitted.
+
+### Runner Credentials, Migration, Cancel/Retry, and Stale Recovery
+
+- `POST /api/v1/runner/register` with the shared legacy token (while
+  `runner_legacy_token_enabled=true`) registers/updates the runner and returns
+  a one-time per-runner credential in `runner_token` (`pdp_runner_...`); only
+  its SHA-256 hash is stored in `runner_credentials`. The bundled Runner worker
+  automatically adopts `runner_token` for subsequent heartbeat/pick calls.
+  Existing clients that keep using the shared token remain compatible until
+  legacy mode is disabled.
+- Instance-admin API to enroll/manage runners:
+  `POST /api/v1/runners` (create offline runner + one-time credential),
+  `GET /api/v1/runners`, `GET /api/v1/runners/{id}`,
+  `GET /api/v1/runners/{id}/credentials`,
+  `POST /api/v1/runners/{id}/credentials/rotate` (revokes old credentials,
+  returns new raw token once),
+  `DELETE /api/v1/runners/{id}/credentials` (revoke all), and
+  `POST /api/v1/runners/{id}/revoke` (revoked runner cannot authenticate and its
+  running jobs recover under `stale_job_policy`).
+- Migration: (1) keep default hybrid mode, let legacy runners register and
+  capture/configure their `pdp_runner_` tokens (or rotate credentials via
+  admin API); (2) update runner configs/secret storage to per-runner tokens;
+  (3) verify heartbeat/pick with credential tokens; (4) set
+  `runner_legacy_token_enabled: false` and restart PDM. In strict mode the
+  shared token is rejected; use admin enrollment for new runners.
+- `POST /api/v1/jobs/{id}/cancel` cancels queued/running jobs (`repo:write`);
+  `POST /api/v1/jobs/{id}/retry` (alias `/requeue`) requeues failed/canceled
+  jobs. Both invalidate job tokens, clear job artifacts/artifact quota
+  reservations, increment `attempt_count` on retry, and audit
+  `job.canceled`/`job.requeued`. Terminal-state violations return
+  `409 invalid_job_state`.
+- Heartbeats older than `runner_stale_after`/`runner_offline_after` transition
+  runners to `stale`/`offline` (`runner.stale`/`runner.offline` audit; heartbeat
+  restores online with `runner.online`). Recovery passes (`RunRecovery`) recover
+  running jobs assigned to stale/offline/revoked/missing runners or with
+  expired job lease/token using `stale_job_policy`: `requeue` returns them to
+  queued with incremented attempts and `job.requeued` audit, `fail` marks them
+  failed with deterministic failure code and `job.failed` audit. Old runner
+  job tokens are invalid immediately (`401 invalid_job_token`).
+- See [ADR 0027](../decisions/0027-runner-credentials-and-job-lifecycle.md).
+
 Equivalent `PDM_*` env vars and flags exist (`PDM_OBJECT_STORE`,
 `PDM_S3_ENDPOINT`, `PDM_S3_BUCKET`, ..., `--object-store`, `--s3-endpoint`,
 `--s3-bucket`, `--s3-secret-access-key-file`, ...). Secret files follow the

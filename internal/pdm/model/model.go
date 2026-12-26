@@ -103,6 +103,11 @@ var (
 	ErrInvalidEmail                = NewError("invalid_email", "email is invalid")
 	ErrInvalidPassword             = NewError("invalid_password", "password is invalid")
 	ErrAPITokenNotFound            = NewError("api_token_not_found", "API token not found")
+	ErrInvalidRunnerToken          = NewError("invalid_runner_token", "invalid or revoked runner credential")
+	ErrRunnerExists                = NewError("runner_exists", "runner name already exists")
+	ErrRunnerRevoked               = NewError("runner_revoked", "runner has been revoked")
+	ErrRunnerNotOnline             = NewError("runner_not_online", "runner must be online; send a heartbeat first")
+	ErrRunnerCredentialNotFound    = NewError("runner_credential_not_found", "runner credential not found")
 )
 
 // ConfigRepoSlug is the reserved repository slug for a project's .parametron
@@ -359,8 +364,48 @@ type Runner struct {
 	LicenseSlots    int      `json:"license_slots"`
 	Status          string   `json:"status"`
 	LastHeartbeatAt string   `json:"last_heartbeat_at,omitempty"`
+	StateChangedAt  string   `json:"state_changed_at,omitempty"`
+	RevokedAt       *string  `json:"revoked_at,omitempty"`
 	CreatedAt       string   `json:"created_at"`
 	TokenHash       string   `json:"-"`
+	// RunnerToken is populated only on legacy registration responses when a
+	// new per-runner credential is issued; it is never stored in plaintext.
+	RunnerToken string `json:"runner_token,omitempty"`
+}
+
+const (
+	RunnerStatusOnline  = "online"
+	RunnerStatusStale   = "stale"
+	RunnerStatusOffline = "offline"
+	RunnerStatusRevoked = "revoked"
+)
+
+// RunnerCredential is metadata for one per-runner hashed credential.
+type RunnerCredential struct {
+	ID         int64   `json:"id"`
+	RunnerID   int64   `json:"runner_id"`
+	Label      string  `json:"label,omitempty"`
+	Prefix     string  `json:"prefix,omitempty"`
+	CreatedAt  string  `json:"created_at"`
+	ExpiresAt  *string `json:"expires_at,omitempty"`
+	RevokedAt  *string `json:"revoked_at,omitempty"`
+	LastUsedAt *string `json:"last_used_at,omitempty"`
+}
+
+// RunnerCredentialIssue is the one-time raw credential issue/rotation response.
+type RunnerCredentialIssue struct {
+	RunnerID   int64            `json:"runner_id"`
+	Credential RunnerCredential `json:"credential"`
+	Token      string           `json:"token"`
+	TokenType  string           `json:"token_type"`
+}
+
+// RunnerEnrollment is the admin enrollment response with a one-time credential.
+type RunnerEnrollment struct {
+	Runner     Runner           `json:"runner"`
+	Credential RunnerCredential `json:"credential"`
+	Token      string           `json:"token"`
+	TokenType  string           `json:"token_type"`
 }
 
 var runnerNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
@@ -443,6 +488,7 @@ type Job struct {
 	FinishedAt            *string         `json:"finished_at,omitempty"`
 	Artifacts             []Artifact      `json:"artifacts,omitempty"`
 	RecordPackageID       *int64          `json:"record_package_id,omitempty"`
+	AttemptCount          int             `json:"attempt_count"`
 }
 
 // Artifact is one job-scoped stored artifact row.

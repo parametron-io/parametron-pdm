@@ -47,7 +47,10 @@ configuration with single-node topology validation, bounded HTTP timeouts/CORS/
 rate-limit/body middleware, request correlation/structured access logs,
 liveness/readiness endpoints, bounded Prometheus metrics, graceful shutdown,
 local and S3/MinIO-compatible object storage adapters with direct presigned
-upload/download URLs, and append-only audit events. The canonical design and ownership documents live in
+upload/download URLs, per-runner credentials with legacy-token migration and
+revocation/rotation, deterministic runner stale/offline/revoked state
+transitions, authorized job cancel/retry with token invalidation, policy-driven
+stale-runner/expired-lease job recovery, and append-only audit events. The canonical design and ownership documents live in
 `parametron-docs`:
 
 - [PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md)

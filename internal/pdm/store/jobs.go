@@ -17,15 +17,19 @@ import (
 
 // RegisterRunnerParams carries runner registration metadata.
 type RegisterRunnerParams struct {
-	Name          string
-	TokenHash     string
-	ProjectID     *int64
-	OS            string
-	EngineVersion string
-	Adapters      []string
-	Capabilities  []string
-	LicenseSlots  int
-	Now           time.Time
+	Name              string
+	TokenHash         string
+	ProjectID         *int64
+	OS                string
+	EngineVersion     string
+	Adapters          []string
+	Capabilities      []string
+	LicenseSlots      int
+	KeepExistingToken bool
+	ActorID           int64
+	Origin            audit.Origin
+	IPAddress         string
+	Now               time.Time
 }
 
 // RegisterRunner upserts a runner by name and marks it online.
@@ -33,7 +37,7 @@ func (s *Store) RegisterRunner(ctx context.Context, params RegisterRunnerParams)
 	if err := model.ValidateRunnerName(params.Name); err != nil {
 		return model.Runner{}, err
 	}
-	if strings.TrimSpace(params.TokenHash) == "" {
+	if !params.KeepExistingToken && strings.TrimSpace(params.TokenHash) == "" {
 		return model.Runner{}, model.NewError("invalid_request", "runner token hash is required")
 	}
 	if strings.TrimSpace(params.OS) == "" {
@@ -90,25 +94,48 @@ func (s *Store) RegisterRunner(ctx context.Context, params RegisterRunnerParams)
 	}
 
 	var runnerID int64
-	var createdAt string
-	err = tx.QueryRowContext(ctx, `SELECT id, created_at FROM runners WHERE name = ?`, params.Name).Scan(&runnerID, &createdAt)
+	var existingState string
+	var existingRevoked sql.NullString
+	auditAction := "runner.registered"
+	err = tx.QueryRowContext(ctx, `SELECT id, state, revoked_at FROM runners WHERE name = ?`, params.Name).Scan(&runnerID, &existingState, &existingRevoked)
 	switch {
 	case err == nil:
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE runners SET project_id = ?, token_hash = ?, os = ?, engine_version = ?,
-			        adapters_json = ?, capabilities_json = ?, license_slots_json = ?, status = 'online', last_heartbeat_at = ?
-			 WHERE id = ?`,
-			projectArg, params.TokenHash, params.OS, params.EngineVersion,
-			string(adaptersJSON), string(capabilitiesJSON), string(licenseSlotsJSON), nowText, runnerID,
-		); err != nil {
-			return model.Runner{}, fmt.Errorf("update runner: %w", err)
+		auditAction = "runner.updated"
+		if existingState == model.RunnerStatusRevoked || existingRevoked.Valid {
+			return model.Runner{}, model.ErrRunnerRevoked
+		}
+		if params.KeepExistingToken {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE runners SET project_id = ?, os = ?, engine_version = ?,
+				        adapters_json = ?, capabilities_json = ?, license_slots_json = ?,
+				        status = 'online', state = 'online', last_heartbeat_at = ?,
+				        state_changed_at = CASE WHEN state != 'online' THEN ? ELSE state_changed_at END
+				 WHERE id = ?`,
+				projectArg, params.OS, params.EngineVersion,
+				string(adaptersJSON), string(capabilitiesJSON), string(licenseSlotsJSON), nowText, nowText, runnerID,
+			); err != nil {
+				return model.Runner{}, fmt.Errorf("update runner: %w", err)
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE runners SET project_id = ?, token_hash = ?, os = ?, engine_version = ?,
+				        adapters_json = ?, capabilities_json = ?, license_slots_json = ?,
+				        status = 'online', state = 'online', last_heartbeat_at = ?,
+				        state_changed_at = CASE WHEN state != 'online' THEN ? ELSE state_changed_at END
+				 WHERE id = ?`,
+				projectArg, params.TokenHash, params.OS, params.EngineVersion,
+				string(adaptersJSON), string(capabilitiesJSON), string(licenseSlotsJSON), nowText, nowText, runnerID,
+			); err != nil {
+				return model.Runner{}, fmt.Errorf("update runner: %w", err)
+			}
 		}
 	case errors.Is(err, sql.ErrNoRows):
 		result, err := tx.ExecContext(ctx,
-			`INSERT INTO runners (project_id, name, token_hash, os, engine_version, adapters_json, capabilities_json, license_slots_json, status, last_heartbeat_at, created_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?)`,
+			`INSERT INTO runners (project_id, name, token_hash, os, engine_version, adapters_json, capabilities_json, license_slots_json,
+			                     status, state, last_heartbeat_at, state_changed_at, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'online', 'online', ?, ?, ?)`,
 			projectArg, params.Name, params.TokenHash, params.OS, params.EngineVersion,
-			string(adaptersJSON), string(capabilitiesJSON), string(licenseSlotsJSON), nowText, nowText,
+			string(adaptersJSON), string(capabilitiesJSON), string(licenseSlotsJSON), nowText, nowText, nowText,
 		)
 		if err != nil {
 			return model.Runner{}, fmt.Errorf("insert runner: %w", err)
@@ -117,31 +144,47 @@ func (s *Store) RegisterRunner(ctx context.Context, params RegisterRunnerParams)
 		if err != nil {
 			return model.Runner{}, fmt.Errorf("resolve runner id: %w", err)
 		}
-		createdAt = nowText
 	default:
 		return model.Runner{}, fmt.Errorf("load runner by name: %w", err)
+	}
+	if existingState != "" && existingState != model.RunnerStatusOnline {
+		if err := audit.Record(ctx, tx, audit.Event{
+			Action: "runner.online", ActorCredential: fmt.Sprintf("runner:%d", runnerID),
+			ScopeType: audit.ScopeSystem, Origin: normalizeOrigin(params.Origin), IPAddress: params.IPAddress,
+			Metadata: map[string]any{
+				"runnerId": runnerID, "name": params.Name,
+				"previousState": existingState, "state": model.RunnerStatusOnline,
+			},
+			CreatedAt: now,
+		}); err != nil {
+			return model.Runner{}, err
+		}
+	}
+	if err := audit.Record(ctx, tx, audit.Event{
+		Action:    auditAction,
+		ActorID:   optionalActorID(params.ActorID),
+		ScopeType: audit.ScopeSystem,
+		Origin:    normalizeOrigin(params.Origin),
+		IPAddress: params.IPAddress,
+		Metadata: map[string]any{
+			"runnerId": runnerID, "name": params.Name, "engineVersion": params.EngineVersion,
+			"adapters": adapters, "capabilities": capabilities, "licenseSlots": params.LicenseSlots,
+		},
+		CreatedAt: now,
+	}); err != nil {
+		return model.Runner{}, err
+	}
+	runner, err := getRunner(ctx, tx, runnerID)
+	if err != nil {
+		return model.Runner{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return model.Runner{}, fmt.Errorf("commit runner registration: %w", err)
 	}
-
-	return model.Runner{
-		ID:              runnerID,
-		ProjectID:       params.ProjectID,
-		Name:            params.Name,
-		OS:              params.OS,
-		EngineVersion:   params.EngineVersion,
-		Adapters:        adapters,
-		Capabilities:    capabilities,
-		LicenseSlots:    params.LicenseSlots,
-		Status:          "online",
-		LastHeartbeatAt: nowText,
-		CreatedAt:       createdAt,
-		TokenHash:       params.TokenHash,
-	}, nil
+	return runner, nil
 }
 
-// HeartbeatRunner validates the runner token hash and updates the heartbeat.
+// HeartbeatRunner validates the legacy runner token hash and updates the heartbeat.
 func (s *Store) HeartbeatRunner(ctx context.Context, runnerID int64, tokenHash string, now time.Time) (model.Runner, error) {
 	if now.IsZero() {
 		now = timeNow()
@@ -156,21 +199,23 @@ func (s *Store) HeartbeatRunner(ctx context.Context, runnerID int64, tokenHash s
 	if err != nil {
 		return model.Runner{}, err
 	}
+	if runner.Status == model.RunnerStatusRevoked {
+		return model.Runner{}, model.ErrRunnerRevoked
+	}
 	if runner.TokenHash != tokenHash {
 		return model.Runner{}, model.ErrForbidden
 	}
-	nowText := formatTimestamp(now)
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE runners SET status = 'online', last_heartbeat_at = ? WHERE id = ?`, nowText, runnerID,
-	); err != nil {
-		return model.Runner{}, fmt.Errorf("update runner heartbeat: %w", err)
+	if err := recordRunnerHeartbeatTx(ctx, tx, runner, now, audit.OriginRunner, "", "runner:"+fmt.Sprint(runnerID)); err != nil {
+		return model.Runner{}, err
+	}
+	updated, err := getRunnerTx(ctx, tx, runnerID)
+	if err != nil {
+		return model.Runner{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return model.Runner{}, fmt.Errorf("commit runner heartbeat: %w", err)
 	}
-	runner.Status = "online"
-	runner.LastHeartbeatAt = nowText
-	return runner, nil
+	return updated, nil
 }
 
 // GetRunner loads one runner by id.
@@ -182,12 +227,11 @@ type rowQueryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+const runnerColumns = `id, project_id, name, token_hash, os, engine_version, adapters_json, capabilities_json, license_slots_json,
+	status, state, revoked_at, state_changed_at, last_heartbeat_at, created_at`
+
 func getRunner(ctx context.Context, db rowQueryer, runnerID int64) (model.Runner, error) {
-	row := db.QueryRowContext(ctx,
-		`SELECT id, project_id, name, token_hash, os, engine_version, adapters_json, capabilities_json, license_slots_json,
-		        status, last_heartbeat_at, created_at
-		 FROM runners WHERE id = ?`, runnerID,
-	)
+	row := db.QueryRowContext(ctx, `SELECT `+runnerColumns+` FROM runners WHERE id = ?`, runnerID)
 	return scanRunner(row)
 }
 
@@ -199,10 +243,12 @@ func scanRunner(row scanner) (model.Runner, error) {
 	var runner model.Runner
 	var projectID sql.NullInt64
 	var adaptersJSON, capabilitiesJSON, licenseSlotsJSON string
-	var lastHeartbeat sql.NullString
+	var lastHeartbeat, revokedAt, stateChangedAt sql.NullString
+	var legacyStatus, state string
 	err := row.Scan(
 		&runner.ID, &projectID, &runner.Name, &runner.TokenHash, &runner.OS, &runner.EngineVersion,
-		&adaptersJSON, &capabilitiesJSON, &licenseSlotsJSON, &runner.Status, &lastHeartbeat, &runner.CreatedAt,
+		&adaptersJSON, &capabilitiesJSON, &licenseSlotsJSON, &legacyStatus, &state,
+		&revokedAt, &stateChangedAt, &lastHeartbeat, &runner.CreatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -230,6 +276,17 @@ func scanRunner(row scanner) (model.Runner, error) {
 		return model.Runner{}, fmt.Errorf("decode runner license slots: %w", err)
 	}
 	runner.LicenseSlots = license.Limit
+	runner.Status = state
+	if runner.Status == "" {
+		runner.Status = legacyStatus
+	}
+	if revokedAt.Valid {
+		value := revokedAt.String
+		runner.RevokedAt = &value
+	}
+	if stateChangedAt.Valid {
+		runner.StateChangedAt = stateChangedAt.String
+	}
 	if lastHeartbeat.Valid {
 		runner.LastHeartbeatAt = lastHeartbeat.String
 	}
@@ -376,7 +433,7 @@ func getJob(ctx context.Context, db rowQueryer, jobID int64) (model.Job, error) 
 	row := db.QueryRowContext(ctx,
 		`SELECT id, repo_id, commit_sha, work_item_id, trigger_event, workflow_name, executor,
 		        required_engine_version, required_adapters_json, job_definition_json, required_capabilities_json, status, runner_id,
-		        normalized_record_json, failure_json, exit_code, created_at, started_at, finished_at
+		        normalized_record_json, failure_json, exit_code, created_at, started_at, finished_at, attempt_count
 		 FROM jobs WHERE id = ?`, jobID,
 	)
 	return scanJob(row)
@@ -391,7 +448,7 @@ func scanJob(row scanner) (model.Job, error) {
 	err := row.Scan(
 		&job.ID, &job.RepoID, &job.CommitSHA, &workItemID, &job.TriggerEvent, &job.WorkflowName, &job.Executor,
 		&job.RequiredEngineVersion, &requiredAdaptersJSON, &jobDefinitionJSON, &requiredCapabilitiesJSON, &status, &runnerID,
-		&normalizedRecord, &failureJSON, &exitCode, &job.CreatedAt, &startedAt, &finishedAt,
+		&normalizedRecord, &failureJSON, &exitCode, &job.CreatedAt, &startedAt, &finishedAt, &job.AttemptCount,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -455,7 +512,7 @@ func (s *Store) ListQueuedJobs(ctx context.Context) ([]model.Job, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, repo_id, commit_sha, work_item_id, trigger_event, workflow_name, executor,
 		        required_engine_version, required_adapters_json, job_definition_json, required_capabilities_json, status, runner_id,
-		        normalized_record_json, failure_json, exit_code, created_at, started_at, finished_at
+		        normalized_record_json, failure_json, exit_code, created_at, started_at, finished_at, attempt_count
 		 FROM jobs WHERE status = 'queued' ORDER BY created_at ASC, id ASC`,
 	)
 	if err != nil {

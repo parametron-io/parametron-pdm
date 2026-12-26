@@ -53,6 +53,7 @@ are maintained in `parametron-docs`:
 | Production user authentication, sessions, API tokens, and user administration | [ADR 0024](../decisions/0024-production-user-authentication.md) |
 | Production server configuration, topology, middleware hardening, and observability | [ADR 0025](../decisions/0025-production-server-configuration-and-observability.md) |
 | S3/MinIO-compatible object storage adapter and presigned URLs | [ADR 0026](../decisions/0026-s3-object-storage-adapter.md) |
+| Runner credentials, state transitions, and job cancel/retry/stale recovery | [ADR 0027](../decisions/0027-runner-credentials-and-job-lifecycle.md) |
 
 ## OpenAPI
 

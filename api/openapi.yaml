@@ -2380,12 +2380,354 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+  /api/v1/jobs/{id}/cancel:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    post:
+      operationId: cancelJob
+      summary: Cancel a queued or running job
+      description: Requires repo:write. Only queued/running jobs are cancelable; terminal jobs return 409 invalid_job_state. Invalidates job-scoped tokens, clears artifacts/quota reservations, and audits job.canceled.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JobActionRequest"
+      responses:
+        "200":
+          description: Canceled job
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:write permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Job state does not allow cancellation (invalid_job_state)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/jobs/{id}/retry:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    post:
+      operationId: retryJob
+      summary: Requeue a failed or canceled job
+      description: Requires repo:write. Only failed/canceled jobs can be requeued; queued/running/passed return 409 invalid_job_state. Clears lease/failure/result state, increments attempt_count, invalidates tokens, clears artifacts/quota reservations, and audits job.requeued.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JobActionRequest"
+      responses:
+        "200":
+          description: Requeued job
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:write permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Job state does not allow retry (invalid_job_state)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/jobs/{id}/requeue:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    post:
+      operationId: requeueJob
+      summary: Alias for retryJob
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JobActionRequest"
+      responses:
+        "200":
+          description: Requeued job
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:write permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Job state does not allow retry (invalid_job_state)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/runners:
+    get:
+      operationId: listRunners
+      summary: List runners after deterministic state reconciliation (instance admin)
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Bounded runner list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunnersResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Instance admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      operationId: enrollRunner
+      summary: Enroll a new offline runner and issue a one-time per-runner credential
+      description: Instance admin only. Used for strict-mode enrollment/migration. Returns the raw pdp_runner_ token once; only a SHA-256 hash is stored.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RunnerEnrollmentRequest"
+      responses:
+        "201":
+          description: Enrolled runner and one-time credential
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunnerEnrollment"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Instance admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Runner name already exists (runner_exists)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/runners/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    get:
+      operationId: getRunner
+      summary: Get one runner after deterministic state reconciliation (instance admin)
+      responses:
+        "200":
+          description: Runner
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Runner"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Instance admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/runners/{id}/credentials:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    get:
+      operationId: listRunnerCredentials
+      summary: List runner credential metadata without hashes/tokens
+      responses:
+        "200":
+          description: Runner credential metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunnerCredentialsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Instance admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: revokeRunnerCredentials
+      summary: Revoke all active credentials for a runner
+      responses:
+        "200":
+          description: Revoked credential count
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunnerCredentialRevokeResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Instance admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/runners/{id}/credentials/rotate:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    post:
+      operationId: rotateRunnerCredential
+      summary: Rotate per-runner credential (revoke active, issue new raw token once)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RunnerCredentialRotateRequest"
+      responses:
+        "200":
+          description: New per-runner credential (raw token returned once)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunnerCredentialIssue"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Instance admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Runner is revoked (runner_revoked)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/runners/{id}/revoke:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    post:
+      operationId: revokeRunner
+      summary: Revoke a runner, its credentials, and recover its running jobs
+      description: Instance admin only. Marks state revoked, clears legacy token hash, revokes active credentials, and applies stale_job_policy to running jobs assigned to the runner.
+      responses:
+        "200":
+          description: Revoked runner
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Runner"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Instance admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/v1/runner/register:
     post:
       operationId: registerRunner
       security:
         - runnerAuth: []
       summary: Register or update a Parametron-Native Runner worker
+      description: Legacy shared-token registration issues/rotates a per-runner credential returned once as runner_token (only hash stored); per-runner credential registration requires matching name/scope and preserves credentials. Strict mode rejects the shared token.
       requestBody:
         required: true
         content:
@@ -3342,7 +3684,7 @@ components:
     runnerAuth:
       type: http
       scheme: bearer
-      description: Configured runner protocol bearer token (`--runner-token` on PDM, `--token` on Runner)
+      description: Per-runner credential (pdp_runner_ token issued once by registration/enrollment/rotation; hashed at rest) or the shared legacy runner token while runner_legacy_token_enabled=true
   parameters:
     project:
       name: project
@@ -5001,6 +5343,9 @@ components:
         record_package_id:
           type: integer
           description: Accepted Engine record package id when package ingestion succeeded
+        attempt_count:
+          type: integer
+          description: Number of requeues/retries applied to this job
     Runner:
       type: object
       required: [id, name, os, engine_version, adapters, license_slots, status, created_at]
@@ -5029,13 +5374,142 @@ components:
           minimum: 1
         status:
           type: string
-          enum: [online, offline]
+          enum: [online, stale, offline, revoked]
         last_heartbeat_at:
           type: string
           format: date-time
+        state_changed_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        runner_token:
+          type: string
+          description: One-time per-runner credential returned only on legacy registration; never stored in plaintext or listed
         created_at:
           type: string
           format: date-time
+    RunnerCredential:
+      type: object
+      required: [id, runner_id, created_at]
+      properties:
+        id:
+          type: integer
+        runner_id:
+          type: integer
+        label:
+          type: string
+        prefix:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+    RunnerCredentialIssue:
+      type: object
+      required: [runner_id, credential, token, token_type]
+      properties:
+        runner_id:
+          type: integer
+        credential:
+          $ref: "#/components/schemas/RunnerCredential"
+        token:
+          type: string
+          description: Raw per-runner token returned once (pdp_runner_ prefix)
+        token_type:
+          type: string
+          enum: [Bearer]
+    RunnerEnrollment:
+      type: object
+      required: [runner, credential, token, token_type]
+      properties:
+        runner:
+          $ref: "#/components/schemas/Runner"
+        credential:
+          $ref: "#/components/schemas/RunnerCredential"
+        token:
+          type: string
+          description: Raw per-runner token returned once (pdp_runner_ prefix)
+        token_type:
+          type: string
+          enum: [Bearer]
+    RunnerEnrollmentRequest:
+      type: object
+      required: [name, os, engine_version, adapters, license_slots]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        os:
+          type: string
+        engine_version:
+          type: string
+        adapters:
+          type: array
+          items:
+            type: string
+        capabilities:
+          type: array
+          items:
+            type: string
+        license_slots:
+          type: integer
+          minimum: 1
+        scope:
+          type: string
+        label:
+          type: string
+    RunnerCredentialRotateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        label:
+          type: string
+    RunnersResponse:
+      type: object
+      required: [runners, total, limit, offset]
+      properties:
+        runners:
+          type: array
+          items:
+            $ref: "#/components/schemas/Runner"
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+    RunnerCredentialsResponse:
+      type: object
+      required: [credentials]
+      properties:
+        credentials:
+          type: array
+          items:
+            $ref: "#/components/schemas/RunnerCredential"
+    RunnerCredentialRevokeResponse:
+      type: object
+      required: [runner_id, revoked_count]
+      properties:
+        runner_id:
+          type: integer
+        revoked_count:
+          type: integer
+    JobActionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
     RunnerRegistrationRequest:
       type: object
       required: [name, os, engine_version, adapters, license_slots]

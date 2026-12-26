@@ -70,11 +70,22 @@ func parseRunnerScope(scope string) (*int64, error) {
 	return nil, model.NewError("invalid_scope", "scope must be global or project:<id>")
 }
 
-// RegisterRunner upserts the runner registration keyed by runner token hash.
+func sameRunnerProject(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+// RegisterRunner registers or updates a runner. Active per-runner credentials
+// are accepted; legacy shared-token mode remains explicitly available and
+// issues/rotates a per-runner credential returned once in runner_token.
 func (s *Service) RegisterRunner(ctx context.Context, runnerToken string, input RunnerRegistrationInput) (model.Runner, error) {
 	if strings.TrimSpace(runnerToken) == "" {
 		return model.Runner{}, model.NewError("invalid_request", "runner token is required")
 	}
+	now := time.Now().UTC()
+	tokenHash := hashSecret(runnerToken)
 	projectID, err := parseRunnerScope(input.Scope)
 	if err != nil {
 		return model.Runner{}, err
@@ -86,25 +97,80 @@ func (s *Service) RegisterRunner(ctx context.Context, runnerToken string, input 
 	if len(capabilities) == 0 {
 		capabilities = []string{"engine"}
 	}
-	return s.store.RegisterRunner(ctx, store.RegisterRunnerParams{
-		Name:          input.Name,
-		TokenHash:     hashSecret(runnerToken),
-		ProjectID:     projectID,
-		OS:            input.OS,
-		EngineVersion: input.EngineVersion,
-		Adapters:      input.Adapters,
-		Capabilities:  capabilities,
-		LicenseSlots:  input.LicenseSlots,
-		Now:           time.Now().UTC(),
+	credentialRunner, _, credentialErr := s.store.ResolveRunnerCredential(ctx, tokenHash, now)
+	if credentialErr == nil {
+		if strings.TrimSpace(input.Name) != credentialRunner.Name {
+			return model.Runner{}, model.NewError("runner_identity_mismatch", "runner name does not match credential")
+		}
+		if !sameRunnerProject(projectID, credentialRunner.ProjectID) {
+			return model.Runner{}, model.NewError("runner_scope_mismatch", "runner scope does not match credential")
+		}
+		runner, err := s.store.RegisterRunner(ctx, store.RegisterRunnerParams{
+			Name:      credentialRunner.Name,
+			ProjectID: credentialRunner.ProjectID,
+			OS:        input.OS, EngineVersion: input.EngineVersion,
+			Adapters: input.Adapters, Capabilities: capabilities, LicenseSlots: input.LicenseSlots,
+			KeepExistingToken: true, Origin: audit.OriginRunner, Now: now,
+		})
+		if err != nil {
+			if model.Code(err) != "" {
+				return model.Runner{}, err
+			}
+			return model.Runner{}, model.NewError("storage_failed", "update runner registration failed")
+		}
+		return runner, nil
+	}
+	if model.Code(credentialErr) != "not_found" {
+		if model.Code(credentialErr) != "" {
+			return model.Runner{}, credentialErr
+		}
+		return model.Runner{}, model.NewError("storage_failed", "resolve runner credential failed")
+	}
+	if !s.runnerLegacyTokenEnabled {
+		return model.Runner{}, model.ErrInvalidRunnerToken
+	}
+	runner, err := s.store.RegisterRunner(ctx, store.RegisterRunnerParams{
+		Name: input.Name, TokenHash: tokenHash, ProjectID: projectID,
+		OS: input.OS, EngineVersion: input.EngineVersion,
+		Adapters: input.Adapters, Capabilities: capabilities, LicenseSlots: input.LicenseSlots,
+		KeepExistingToken: false, Origin: audit.OriginRunner, Now: now,
 	})
+	if err != nil {
+		if model.Code(err) != "" {
+			return model.Runner{}, err
+		}
+		return model.Runner{}, model.NewError("storage_failed", "register runner failed")
+	}
+	issue, err := s.issueRunnerCredential(ctx, runner.ID, "registration", "runner.credential_issued", true, 0, audit.OriginRunner, "", now)
+	if err != nil {
+		return model.Runner{}, err
+	}
+	runner.RunnerToken = issue.Token
+	return runner, nil
 }
 
-// HeartbeatRunner validates the runner token and updates the heartbeat.
+// HeartbeatRunner authenticates the runner via per-runner credential or legacy
+// token hash and updates the heartbeat/state with transition audit.
 func (s *Service) HeartbeatRunner(ctx context.Context, runnerID int64, runnerToken string) (model.Runner, error) {
 	if strings.TrimSpace(runnerToken) == "" {
 		return model.Runner{}, model.NewError("invalid_request", "runner token is required")
 	}
-	return s.store.HeartbeatRunner(ctx, runnerID, hashSecret(runnerToken), time.Now().UTC())
+	now := time.Now().UTC()
+	auth, err := s.resolveRunnerAuth(ctx, runnerID, runnerToken, now)
+	if err != nil {
+		return model.Runner{}, err
+	}
+	if auth.Legacy {
+		return s.store.HeartbeatRunner(ctx, runnerID, hashSecret(runnerToken), now)
+	}
+	runner, err := s.store.UpdateRunnerHeartbeat(ctx, runnerID, now, audit.OriginRunner, "", fmt.Sprintf("runner:%d/credential:%d", runnerID, auth.CredentialID))
+	if err != nil {
+		if model.Code(err) != "" {
+			return model.Runner{}, err
+		}
+		return model.Runner{}, model.NewError("storage_failed", "update runner heartbeat failed")
+	}
+	return runner, nil
 }
 
 // WorkspaceFile describes one file to materialize into a job workspace.
@@ -144,12 +210,16 @@ type PickResult struct {
 // engine version, adapter capability, and license-slot limits, and issues a
 // short-lived job-scoped token.
 func (s *Service) PickJob(ctx context.Context, runnerID int64, runnerToken string, meta RequestMeta) (PickResult, error) {
-	runner, err := s.store.GetRunner(ctx, runnerID)
+	auth, err := s.resolveRunnerAuth(ctx, runnerID, runnerToken, time.Now().UTC())
 	if err != nil {
 		return PickResult{}, err
 	}
-	if runner.TokenHash != hashSecret(runnerToken) {
-		return PickResult{}, model.ErrForbidden
+	runner := auth.Runner
+	if runner.Status == model.RunnerStatusRevoked {
+		return PickResult{}, model.ErrRunnerRevoked
+	}
+	if runner.Status != model.RunnerStatusOnline {
+		return PickResult{}, model.ErrRunnerNotOnline
 	}
 
 	select {
@@ -237,7 +307,7 @@ func (s *Service) PickJob(ctx context.Context, runnerID int64, runnerToken strin
 		if err != nil {
 			return PickResult{}, model.NewError("storage_failed", "generate job token failed")
 		}
-		tokenExpires := now.Add(JobTokenTTL)
+		tokenExpires := now.Add(s.effectiveJobLease())
 		assigned, err := s.store.AssignJobToRunner(ctx, store.AssignJobParams{
 			JobID:          job.ID,
 			RunnerID:       runner.ID,

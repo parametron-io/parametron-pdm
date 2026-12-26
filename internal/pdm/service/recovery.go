@@ -13,6 +13,7 @@ import (
 	"parametron/internal/pdm/gitstore"
 	"parametron/internal/pdm/model"
 	"parametron/internal/pdm/objstore"
+	"parametron/internal/pdm/store"
 )
 
 // RecoveryOptions controls one recovery pass.
@@ -41,6 +42,10 @@ type RecoveryResult struct {
 	IntentsCommitted     int `json:"intents_committed"`
 	IntentsFailed        int `json:"intents_failed"`
 	OrphanObjectsDeleted int `json:"orphan_objects_deleted"`
+	RunnersMarkedStale   int `json:"runners_marked_stale"`
+	RunnersMarkedOffline int `json:"runners_marked_offline"`
+	JobsRequeued         int `json:"jobs_requeued"`
+	JobsFailed           int `json:"jobs_failed"`
 }
 
 // RunRecovery releases expired locks, resolves stale prepared check-in intents
@@ -49,6 +54,30 @@ type RecoveryResult struct {
 func (s *Service) RunRecovery(ctx context.Context, opts RecoveryOptions) (RecoveryResult, error) {
 	opts = opts.normalized()
 	result := RecoveryResult{}
+
+	staleAfter, offlineAfter, stalePolicy := s.effectiveRunnerPolicies()
+	transitions, err := s.store.ReconcileRunnerStates(ctx, store.ReconcileRunnerParams{
+		Now: opts.Now, StaleAfter: staleAfter, OfflineAfter: offlineAfter,
+	})
+	if err != nil {
+		return result, model.NewError("storage_failed", "reconcile runner states failed")
+	}
+	for _, transition := range transitions {
+		switch transition.NewState {
+		case model.RunnerStatusStale:
+			result.RunnersMarkedStale++
+		case model.RunnerStatusOffline:
+			result.RunnersMarkedOffline++
+		}
+	}
+	recovered, err := s.store.RecoverStaleJobs(ctx, store.RecoverStaleJobsParams{
+		Now: opts.Now, LeaseDuration: s.effectiveJobLease(), Policy: stalePolicy,
+	})
+	if err != nil {
+		return result, model.NewError("storage_failed", "recover stale runner jobs failed")
+	}
+	result.JobsRequeued = recovered.RequeuedJobs
+	result.JobsFailed = recovered.FailedJobs
 
 	expired, err := s.store.ReleaseExpiredLocksWithDetails(ctx, opts.Now)
 	if err != nil {

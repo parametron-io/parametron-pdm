@@ -99,6 +99,9 @@ func run(args []string) error {
 	if err := pdmService.EnsureBootstrapCredential(ctx, cfg.BootstrapToken, bootstrapUser); err != nil {
 		return fmt.Errorf("initialize bootstrap credential: %w", err)
 	}
+	if err := pdmService.ConfigureRunnerLifecycle(cfg.RunnerLegacyTokenEnabled, cfg.RunnerStaleAfter, cfg.RunnerOfflineAfter, cfg.JobLeaseDuration, cfg.StaleJobPolicy); err != nil {
+		return fmt.Errorf("configure runner lifecycle: %w", err)
+	}
 	go runRecoveryLoop(ctx, pdmService)
 	go runNotificationLoop(ctx, pdmService)
 
@@ -120,17 +123,18 @@ func run(args []string) error {
 		return nil
 	}
 	handler := httpapi.NewHandler(httpapi.Config{
-		DB:                  db,
-		Service:             pdmService,
-		BootstrapToken:      cfg.BootstrapToken,
-		RunnerToken:         cfg.RunnerToken,
-		BootstrapUser:       bootstrapUser,
-		Logger:              slog.Default(),
-		Readiness:           readiness,
-		MaxRequestBodyBytes: cfg.MaxRequestBodyBytes,
-		RateLimitPerMinute:  cfg.RateLimitPerMinute,
-		RateLimitBurst:      cfg.RateLimitBurst,
-		CORSAllowedOrigins:  cfg.CORSAllowedOrigins,
+		DB:                       db,
+		Service:                  pdmService,
+		BootstrapToken:           cfg.BootstrapToken,
+		RunnerToken:              cfg.RunnerToken,
+		BootstrapUser:            bootstrapUser,
+		Logger:                   slog.Default(),
+		Readiness:                readiness,
+		MaxRequestBodyBytes:      cfg.MaxRequestBodyBytes,
+		RateLimitPerMinute:       cfg.RateLimitPerMinute,
+		RateLimitBurst:           cfg.RateLimitBurst,
+		CORSAllowedOrigins:       cfg.CORSAllowedOrigins,
+		DisableRunnerLegacyToken: !cfg.RunnerLegacyTokenEnabled,
 	})
 	server := newHTTPServer(cfg, handler)
 	listener, err := net.Listen("tcp", cfg.Addr)
@@ -149,6 +153,11 @@ func run(args []string) error {
 		"rateLimitPerMinute", cfg.RateLimitPerMinute,
 		"corsOrigins", len(cfg.CORSAllowedOrigins),
 		"objectStore", cfg.ObjectStoreBackend,
+		"runnerLegacyToken", cfg.RunnerLegacyTokenEnabled,
+		"runnerStaleAfter", cfg.RunnerStaleAfter.String(),
+		"runnerOfflineAfter", cfg.RunnerOfflineAfter.String(),
+		"jobLeaseDuration", cfg.JobLeaseDuration.String(),
+		"staleJobPolicy", cfg.StaleJobPolicy,
 	)
 	return serveHTTPServer(ctx, server, listener, cfg.ShutdownTimeout, slog.Default())
 }
@@ -243,12 +252,17 @@ func runRecoveryLoop(ctx context.Context, svc *service.Service) {
 				slog.Warn("recovery pass failed", "error", err)
 				continue
 			}
-			if result.ExpiredLocks > 0 || result.IntentsCommitted > 0 || result.IntentsFailed > 0 || result.OrphanObjectsDeleted > 0 {
+			if result.ExpiredLocks > 0 || result.IntentsCommitted > 0 || result.IntentsFailed > 0 || result.OrphanObjectsDeleted > 0 ||
+				result.RunnersMarkedStale > 0 || result.RunnersMarkedOffline > 0 || result.JobsRequeued > 0 || result.JobsFailed > 0 {
 				slog.Info("recovery pass",
 					"expiredLocks", result.ExpiredLocks,
 					"intentsCommitted", result.IntentsCommitted,
 					"intentsFailed", result.IntentsFailed,
 					"orphanObjectsDeleted", result.OrphanObjectsDeleted,
+					"runnersMarkedStale", result.RunnersMarkedStale,
+					"runnersMarkedOffline", result.RunnersMarkedOffline,
+					"jobsRequeued", result.JobsRequeued,
+					"jobsFailed", result.JobsFailed,
 				)
 			}
 		}

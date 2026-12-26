@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"parametron/internal/pdm/audit"
 	"parametron/internal/pdm/model"
@@ -49,6 +50,9 @@ type Config struct {
 	// CORSAllowedOrigins enables exact CORS origin allowlisting (or explicit "*").
 	// Requests carrying an unlisted Origin are rejected with 403.
 	CORSAllowedOrigins []string
+	// DisableRunnerLegacyToken rejects the shared legacy runner token; only
+	// per-runner credentials are accepted on runner endpoints.
+	DisableRunnerLegacyToken bool
 }
 
 // Handler exposes the PDM HTTP API: the single product-facing API entry point
@@ -67,6 +71,7 @@ type Handler struct {
 	allowedOrigins      map[string]struct{}
 	allowAllOrigins     bool
 	metrics             *httpMetrics
+	disableRunnerLegacy bool
 }
 
 type actorContextKey struct{}
@@ -108,6 +113,7 @@ func NewHandler(cfg Config) http.Handler {
 		allowedOrigins:      allowedOrigins,
 		allowAllOrigins:     allowAllOrigins,
 		metrics:             newHTTPMetrics(),
+		disableRunnerLegacy: cfg.DisableRunnerLegacyToken,
 	}
 
 	mux := http.NewServeMux()
@@ -183,6 +189,16 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("DELETE /api/v1/repos/{repo}/locks/{group}", h.authenticate(http.HandlerFunc(h.releaseLockGroup)))
 	mux.Handle("POST /api/v1/repos/{repo}/jobs", h.authenticate(http.HandlerFunc(h.createJob)))
 	mux.Handle("GET /api/v1/jobs/{id}", h.authenticate(http.HandlerFunc(h.getJob)))
+	mux.Handle("POST /api/v1/jobs/{id}/cancel", h.authenticate(http.HandlerFunc(h.cancelJob)))
+	mux.Handle("POST /api/v1/jobs/{id}/retry", h.authenticate(http.HandlerFunc(h.retryJob)))
+	mux.Handle("POST /api/v1/jobs/{id}/requeue", h.authenticate(http.HandlerFunc(h.retryJob)))
+	mux.Handle("GET /api/v1/runners", h.authenticate(http.HandlerFunc(h.listRunners)))
+	mux.Handle("POST /api/v1/runners", h.authenticate(http.HandlerFunc(h.enrollRunner)))
+	mux.Handle("GET /api/v1/runners/{id}", h.authenticate(http.HandlerFunc(h.getRunner)))
+	mux.Handle("POST /api/v1/runners/{id}/credentials/rotate", h.authenticate(http.HandlerFunc(h.rotateRunnerCredential)))
+	mux.Handle("GET /api/v1/runners/{id}/credentials", h.authenticate(http.HandlerFunc(h.listRunnerCredentials)))
+	mux.Handle("DELETE /api/v1/runners/{id}/credentials", h.authenticate(http.HandlerFunc(h.revokeRunnerCredentials)))
+	mux.Handle("POST /api/v1/runners/{id}/revoke", h.authenticate(http.HandlerFunc(h.revokeRunner)))
 	mux.Handle("GET /api/v1/projects/{project}/audit-events", h.authenticate(http.HandlerFunc(h.listProjectAuditEvents)))
 	mux.Handle("GET /api/v1/projects/{project}/webhooks", h.authenticate(http.HandlerFunc(h.listWebhookEndpoints)))
 	mux.Handle("POST /api/v1/projects/{project}/webhooks", h.authenticate(http.HandlerFunc(h.createWebhookEndpoint)))
@@ -231,13 +247,25 @@ func NewHandler(cfg Config) http.Handler {
 func (h *Handler) authenticateRunner(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, ok := bearerToken(r.Header.Get("Authorization"))
-		if !ok || len(h.runnerToken) == 0 ||
-			subtle.ConstantTimeCompare([]byte(token), h.runnerToken) != 1 {
+		if !ok {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid runner token")
 			return
 		}
-		next.ServeHTTP(w, r)
+		if !h.disableRunnerLegacy && len(h.runnerToken) > 0 &&
+			subtle.ConstantTimeCompare([]byte(token), h.runnerToken) == 1 {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if h.service != nil {
+			_, valid, err := h.service.AuthenticateRunnerCredential(r.Context(), token, time.Now().UTC())
+			if err == nil && valid {
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid runner token")
 	})
 }
 
@@ -965,20 +993,21 @@ func statusForCode(code string) int {
 		"record_package_invalid", "config_repo_fork_prohibited", "not_a_fork", "sync_confirmation_required",
 		"invalid_view", "invalid_view_filter", "invalid_webhook_endpoint",
 		"invalid_job_definition", "invalid_capabilities",
+		"runner_identity_mismatch", "runner_scope_mismatch",
 		"invalid_username", "invalid_email", "invalid_password":
 		return http.StatusBadRequest
-	case "forbidden", "invalid_presigned_url", "fork_visibility_exceeds_source", "cors_origin_not_allowed":
+	case "forbidden", "invalid_presigned_url", "fork_visibility_exceeds_source", "cors_origin_not_allowed", "runner_revoked":
 		return http.StatusForbidden
 	case "request_too_large":
 		return http.StatusRequestEntityTooLarge
 	case "rate_limited":
 		return http.StatusTooManyRequests
-	case "invalid_job_token", "invalid_credentials":
+	case "invalid_job_token", "invalid_runner_token", "invalid_credentials":
 		return http.StatusUnauthorized
 	case "not_found", "object_not_found", "config_repo_not_found", "team_not_found", "user_not_found", "branch_not_found",
 		"dependency_graph_not_found", "work_item_not_found", "relation_not_found",
 		"record_not_found", "record_package_not_found", "fork_source_not_found", "sync_plan_not_found",
-		"webhook_endpoint_not_found", "api_token_not_found":
+		"webhook_endpoint_not_found", "api_token_not_found", "runner_credential_not_found":
 		return http.StatusNotFound
 	case "project_exists", "repository_exists", "stale_base", "lock_conflict", "lock_not_held",
 		"idempotency_conflict", "request_hash_mismatch", "path_exists", "path_not_found",
@@ -989,7 +1018,7 @@ func statusForCode(code string) int {
 		"workflow_guard_failed", "workflow_transition_not_allowed", "workflow_action_failed",
 		"record_package_conflict", "quota_exceeded", "sync_conflict", "sync_plan_stale",
 		"sync_up_to_date", "sync_plan_not_pending", "sync_base_invalid", "webhook_endpoint_exists",
-		"user_exists":
+		"user_exists", "runner_exists", "runner_not_online":
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError

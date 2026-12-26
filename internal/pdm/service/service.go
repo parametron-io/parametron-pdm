@@ -34,6 +34,12 @@ type Service struct {
 	notificationKey  []byte
 	webhookTransport WebhookTransport
 	emailTransport   EmailTransport
+
+	runnerLegacyTokenEnabled bool
+	runnerStaleAfter         time.Duration
+	runnerOfflineAfter       time.Duration
+	jobLeaseDuration         time.Duration
+	staleJobPolicy           string
 }
 
 // New builds a Service over the store, git root, object storage, and presigner
@@ -65,17 +71,22 @@ func NewWithObjectURLSigner(st *store.Store, gitRoot string, objects objstore.St
 		urlSigner = presigner
 	}
 	return &Service{
-		store:            st,
-		gitRoot:          gitRoot,
-		objects:          objects,
-		presigner:        presigner,
-		urlSigner:        urlSigner,
-		locks:            newBranchLocker(),
-		pickSemaphore:    make(chan struct{}, 4),
-		notifications:    newNotificationHub(),
-		notificationKey:  key,
-		webhookTransport: newDefaultWebhookTransport(),
-		emailTransport:   newDefaultEmailTransport(),
+		store:                    st,
+		gitRoot:                  gitRoot,
+		objects:                  objects,
+		presigner:                presigner,
+		urlSigner:                urlSigner,
+		locks:                    newBranchLocker(),
+		pickSemaphore:            make(chan struct{}, 4),
+		notifications:            newNotificationHub(),
+		notificationKey:          key,
+		webhookTransport:         newDefaultWebhookTransport(),
+		emailTransport:           newDefaultEmailTransport(),
+		runnerLegacyTokenEnabled: true,
+		runnerStaleAfter:         defaultRunnerStaleAfter,
+		runnerOfflineAfter:       defaultRunnerOfflineAfter,
+		jobLeaseDuration:         JobTokenTTL,
+		staleJobPolicy:           string(store.StaleJobPolicyRequeue),
 	}
 }
 

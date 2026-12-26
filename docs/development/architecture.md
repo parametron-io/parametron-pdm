@@ -223,11 +223,23 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   (newest-first, filters/pagination), `POST /api/v1/notifications/read`, and
   `GET /api/v1/notifications/stream` (Server-Sent Events). See
   [ADR 0015](../decisions/0015-notification-engine.md).
-- **Runner protocol boundary:** Runners authenticate with the configured runner
-  token and never receive bootstrap credentials or direct bare-Git access.
-  Job-scoped tokens are short-lived and hashed at rest; Engine receives no PDM
-  credentials or job state. See
-  [ADR 0007](../decisions/0007-runner-protocol-and-job-lifecycle.md).
+- **Runner protocol boundary:** Runners authenticate with per-runner hashed
+  credentials (`pdp_runner_`, rotatable/revocable by instance admins) or, only
+  while explicitly enabled for migration, the shared legacy runner token;
+  runner registration in legacy mode issues a per-runner credential or admin
+  enrollment creates an offline runner + credential for strict mode. Runners
+  never receive bootstrap credentials or direct bare-Git access. Heartbeat age
+  deterministically transitions runner state
+  `online`/`stale`/`offline`/`revoked` with audit; only online runners pick
+  jobs. Job-scoped tokens/leases are short-lived, hashed at rest, and
+  invalidated on terminal completion, cancel, retry/requeue, and stale/lease
+  recovery; recovery passes recover running jobs of stale/offline/revoked
+  runners or expired leases under explicit `requeue`/`fail` policy with
+  attempt counters and audit. Manual job cancel/retry require `repo:write` and
+  enforce deterministic queued/running vs failed/canceled state rules. Engine
+  receives no PDM credentials or job state. See
+  [ADR 0007](../decisions/0007-runner-protocol-and-job-lifecycle.md) and
+  [ADR 0027](../decisions/0027-runner-credentials-and-job-lifecycle.md).
 - **Engine record-package ingestion boundary:** PDM accepts Engine normalized
   record packages only as job-scoped Engine CLI outputs collected by Runner
   through job completion; raw evidence stays separate from normalized records,
