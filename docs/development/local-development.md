@@ -177,6 +177,37 @@ the oldest eligible queued job (scope, engine version, adapter capability, and
 license-slot checks) and returns a short-lived job-scoped token used for
 artifact upload targets and completion.
 
+### Hybrid Backup and Restore
+
+Operator CLI covers SQLite + object storage + bare Git + optional local key
+files with a deterministic manifest (`manifest.json`) and integrity
+verification. Prefer quiescing or stopping writes during backup for a strict
+cross-component snapshot.
+
+```bash
+# Create (destination must be outside data-dir and missing/empty)
+parametron-pdm backup create --data-dir ./data --out /var/backups/pdm/2026-12-26
+
+# Verify manifest/database/migrations/objects/git fsck+refs/keys
+parametron-pdm backup verify --backup /var/backups/pdm/2026-12-26
+
+# Restore into a fresh data directory (non-empty target requires --force)
+parametron-pdm restore --backup /var/backups/pdm/2026-12-26 --data-dir ./data-restored
+parametron-pdm restore --backup /var/backups/pdm/2026-12-26 --data-dir ./data-restored --force
+```
+
+Backup is read-only on the source data directory and writes
+`<backup-dir>.audit.jsonl` receipts. Restore verifies completely, builds a
+verified staging tree, refuses unsafe/non-empty targets unless `--force` (which
+atomically swaps the previous target aside), leaves failed targets untouched
+for restartable retries, appends `restore.completed` to restored DB audit and
+sidecar receipts, and logs `restore.failed` receipts beside the target. Secret
+key files (`notification.key`, `presign.key`) are included when present and
+restored mode 0600; protect backups accordingly. Remote object storage is
+supported through the Go API `backup.CreateOptions.Objects` /
+`backup.RestoreOptions.ObjectStore`; no HTTP endpoints are added. See
+[Backup/Restore Runbook](backup-restore-runbook.md) and ADR 0023.
+
 ### Generic Shell / Container Job Definitions
 
 Repositories declare jobs in compiled `templates/ci.yaml` alongside the

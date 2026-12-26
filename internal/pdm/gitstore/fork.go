@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -156,6 +157,42 @@ func validateTagName(name string) error {
 	}
 	if !tagObjectPattern.MatchString(name) {
 		return errors.New("invalid tag name")
+	}
+	return nil
+}
+
+// GitRef is one deterministic Git ref and target object id.
+type GitRef struct {
+	Name   string `json:"name"`
+	Object string `json:"object"`
+}
+
+// ListRefs returns all Git refs ordered by refname.
+func ListRefs(ctx context.Context, repoDir string) ([]GitRef, error) {
+	result, err := runGit(ctx, repoDir, nil, nil, "for-each-ref", "--format=%(refname)%00%(objectname)")
+	if err != nil {
+		return nil, err
+	}
+	refs := make([]GitRef, 0)
+	for _, line := range strings.Split(string(result.stdout), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "\x00", 2)
+		if len(parts) != 2 || !strings.HasPrefix(parts[0], "refs/") || !gitObjectIDPattern.MatchString(parts[1]) {
+			return nil, fmt.Errorf("unexpected git ref output %q", line)
+		}
+		refs = append(refs, GitRef{Name: parts[0], Object: parts[1]})
+	}
+	sort.Slice(refs, func(i, j int) bool { return refs[i].Name < refs[j].Name })
+	return refs, nil
+}
+
+// FSCK runs full Git object/ref integrity checking on a bare repository.
+func FSCK(ctx context.Context, repoDir string) error {
+	if _, err := runGit(ctx, repoDir, nil, nil, "fsck", "--full", "--no-progress"); err != nil {
+		return err
 	}
 	return nil
 }

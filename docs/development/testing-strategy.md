@@ -201,6 +201,15 @@ real CAD runtime, an external database, or network access.
   invalid filter/view/level errors, hidden in-revision/cross-team visibility,
   config-repo exclusion, project RBAC/outsider/401/403 flows, and HTTP query/
   path view routes.
+- Backup/restore coverage: deterministic repeated backup manifests, full
+  Phase 3 state round-trip (record packages/raw links/artifact links, quota,
+  fork/sync plans, webhook endpoints/outbox/deliveries, jobs/artifacts/runners,
+  keys, encrypted endpoint decrypt after restore), object abstraction injection,
+  target safety/non-empty refusal/force swap/idempotence/restartability, audit
+  sidecars + restored DB audit, CLI JSON flows, and injected corruption/
+  missing/truncated manifest, database, object, Git directory/file, key,
+  schema migration, and DB object-reference failures with stable codes and
+  untouched targets.
 - Generic executor coverage: compiled template validation for valid/invalid
   shell/container definitions (command/script exclusivity, confined working
   directories, reserved/invalid env keys, artifact pattern escape, container
