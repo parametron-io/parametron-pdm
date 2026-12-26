@@ -200,10 +200,19 @@ type LockPolicy struct {
 
 // JobTemplateEntry is one job in templates/ci.yaml.
 type JobTemplateEntry struct {
-	Name                  string   `yaml:"name" json:"name"`
-	Workflow              string   `yaml:"workflow" json:"workflow"`
-	RequiredEngineVersion string   `yaml:"required_engine_version,omitempty" json:"required_engine_version,omitempty"`
-	RequiredAdapters      []string `yaml:"required_adapters,omitempty" json:"required_adapters,omitempty"`
+	Name                  string            `yaml:"name" json:"name"`
+	Workflow              string            `yaml:"workflow" json:"workflow"`
+	Executor              string            `yaml:"executor,omitempty" json:"executor,omitempty"`
+	WorkingDirectory      string            `yaml:"working_directory,omitempty" json:"working_directory,omitempty"`
+	Command               []string          `yaml:"command,omitempty" json:"command,omitempty"`
+	Script                string            `yaml:"script,omitempty" json:"script,omitempty"`
+	Image                 string            `yaml:"image,omitempty" json:"image,omitempty"`
+	Environment           map[string]string `yaml:"environment,omitempty" json:"environment,omitempty"`
+	Artifacts             []string          `yaml:"artifacts,omitempty" json:"artifacts,omitempty"`
+	RequiredEngineVersion string            `yaml:"required_engine_version,omitempty" json:"required_engine_version,omitempty"`
+	RequiredAdapters      []string          `yaml:"required_adapters,omitempty" json:"required_adapters,omitempty"`
+	RequiredCapabilities  []string          `yaml:"required_capabilities,omitempty" json:"required_capabilities,omitempty"`
+	TimeoutSeconds        int               `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
 }
 
 // JobTemplate is the templates/ci.yaml schema.

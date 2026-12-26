@@ -2,6 +2,7 @@ package policy
 
 import (
 	"fmt"
+	pathpkg "path"
 	"regexp"
 	"sort"
 	"strings"
@@ -10,11 +11,12 @@ import (
 )
 
 var (
-	slugPattern          = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
-	fieldKeyPattern      = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
-	permissionPattern    = regexp.MustCompile(`^[a-z][a-z0-9-]*:[a-z][a-z0-9_-]*$`)
-	userNamePattern      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-	markdownTemplateFile = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*\.md$`)
+	slugPattern           = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+	environmentKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	fieldKeyPattern       = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+	permissionPattern     = regexp.MustCompile(`^[a-z][a-z0-9-]*:[a-z][a-z0-9_-]*$`)
+	userNamePattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	markdownTemplateFile  = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*\.md$`)
 )
 
 var allowedFieldTypes = map[string]struct{}{
@@ -786,6 +788,111 @@ func validateExcludePattern(pattern string) error {
 	return nil
 }
 
+func validJobExecutor(executor string) bool {
+	return executor == "engine" || executor == "shell" || executor == "container"
+}
+
+func validateJobWorkingDirectory(file, path, value string, diags *[]Diagnostic) {
+	if value == "" || value == "." {
+		return
+	}
+	if strings.HasPrefix(value, "/") || strings.Contains(value, "\\") || strings.ContainsRune(value, 0) {
+		addDiag(diags, "invalid_value", file, path+".working_directory", "working_directory must be a relative confined directory")
+		return
+	}
+	cleaned := pathpkg.Clean(value)
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		addDiag(diags, "invalid_value", file, path+".working_directory", "working_directory must not escape the workspace")
+	}
+}
+
+func validateJobCommandOrScript(file, path string, command []string, script string, diags *[]Diagnostic) {
+	if len(command) == 0 && strings.TrimSpace(script) == "" {
+		addDiag(diags, "invalid_value", file, path+".command", "job requires a non-empty command or script")
+		return
+	}
+	if len(command) > 0 && strings.TrimSpace(script) != "" {
+		addDiag(diags, "invalid_value", file, path+".script", "command and script are mutually exclusive")
+	}
+	if len(command) > 0 {
+		if strings.TrimSpace(command[0]) == "" {
+			addDiag(diags, "invalid_value", file, path+".command[0]", "command executable must not be empty")
+		}
+		for i, arg := range command {
+			if strings.ContainsRune(arg, 0) {
+				addDiag(diags, "invalid_value", file, fmt.Sprintf("%s.command[%d]", path, i), "command argument must not contain NUL")
+			}
+		}
+	}
+	if strings.ContainsRune(script, 0) {
+		addDiag(diags, "invalid_value", file, path+".script", "script must not contain NUL")
+	}
+	if len(script) > 65536 {
+		addDiag(diags, "invalid_value", file, path+".script", "script must be at most 65536 characters")
+	}
+}
+
+func validateJobEnvironment(file, path string, environment map[string]string, diags *[]Diagnostic) {
+	keys := make([]string, 0, len(environment))
+	for key := range environment {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		entryPath := path + ".environment." + key
+		if !environmentKeyPattern.MatchString(key) {
+			addDiag(diags, "invalid_pattern", file, entryPath, "environment key must be a valid shell variable name")
+			continue
+		}
+		upper := strings.ToUpper(key)
+		if upper == "PATH" || upper == "HOME" || upper == "TMPDIR" || upper == "LANG" ||
+			strings.HasPrefix(upper, "PDM_") || strings.HasPrefix(upper, "PARAMETRON_") {
+			addDiag(diags, "invalid_value", file, entryPath, "environment key is reserved by the runner boundary")
+		}
+		value := environment[key]
+		if strings.ContainsRune(value, 0) || len(value) > 4096 {
+			addDiag(diags, "invalid_value", file, entryPath, "environment value must be NUL-free and at most 4096 characters")
+		}
+	}
+}
+
+func validateJobArtifactPatterns(file, path string, artifacts []string, diags *[]Diagnostic) {
+	seen := map[string]struct{}{}
+	for i, pattern := range artifacts {
+		entryPath := fmt.Sprintf("%s.artifacts[%d]", path, i)
+		if strings.TrimSpace(pattern) == "" || strings.HasPrefix(pattern, "/") ||
+			strings.Contains(pattern, "\\") || strings.ContainsRune(pattern, 0) {
+			addDiag(diags, "invalid_value", file, entryPath, "artifact pattern must be a relative workspace path or glob")
+			continue
+		}
+		cleaned := pathpkg.Clean(pattern)
+		if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+			addDiag(diags, "invalid_value", file, entryPath, "artifact pattern must not escape the workspace")
+			continue
+		}
+		if _, exists := seen[cleaned]; exists {
+			addDiag(diags, "duplicate_value", file, entryPath, fmt.Sprintf("duplicate artifact pattern %q", pattern))
+			continue
+		}
+		seen[cleaned] = struct{}{}
+	}
+}
+
+func validateJobCapabilities(file, path string, capabilities []string, diags *[]Diagnostic) {
+	seen := map[string]struct{}{}
+	for i, capability := range capabilities {
+		entryPath := fmt.Sprintf("%s.required_capabilities[%d]", path, i)
+		if !slugPattern.MatchString(capability) {
+			addDiag(diags, "invalid_pattern", file, entryPath, "capability must match ^[a-z0-9]+(?:-[a-z0-9]+)*$")
+			continue
+		}
+		if _, exists := seen[capability]; exists {
+			addDiag(diags, "duplicate_value", file, entryPath, fmt.Sprintf("duplicate capability %q", capability))
+		}
+		seen[capability] = struct{}{}
+	}
+}
+
 func validateJobTemplate(template *JobTemplate, diags *[]Diagnostic) bool {
 	file := "templates/ci.yaml"
 	if !validateEnvelope(file, template.APIVersion, template.Kind, "JobTemplate", diags) {
@@ -804,8 +911,64 @@ func validateJobTemplate(template *JobTemplate, diags *[]Diagnostic) bool {
 			addDiag(diags, "duplicate_value", file, path+".name", fmt.Sprintf("duplicate job name %q", job.Name))
 		}
 		names[job.Name] = struct{}{}
-		if job.Workflow != "engine" {
-			addDiag(diags, "invalid_value", file, path+".workflow", "only the engine workflow is supported")
+		if job.Workflow != "" && !validJobExecutor(job.Workflow) {
+			addDiag(diags, "invalid_value", file, path+".workflow", "workflow must be one of engine, shell, container")
+		}
+		if job.Executor != "" && !validJobExecutor(job.Executor) {
+			addDiag(diags, "invalid_value", file, path+".executor", "executor must be one of engine, shell, container")
+		}
+		if job.Workflow != "" && job.Executor != "" && job.Workflow != job.Executor {
+			addDiag(diags, "invalid_value", file, path+".executor", "executor must match workflow when both are declared")
+		}
+		executor := job.Executor
+		if executor == "" {
+			executor = job.Workflow
+		}
+		if executor == "" && job.Workflow == "" {
+			addDiag(diags, "missing_required", file, path+".workflow", "workflow or executor is required")
+		}
+		if validJobExecutor(executor) {
+			switch executor {
+			case "engine":
+				if job.WorkingDirectory != "" && job.WorkingDirectory != "." {
+					addDiag(diags, "invalid_value", file, path+".working_directory", "working_directory is only supported for shell and container executors")
+				}
+				if len(job.Command) > 0 {
+					addDiag(diags, "invalid_value", file, path+".command", "command is only supported for shell and container executors")
+				}
+				if strings.TrimSpace(job.Script) != "" {
+					addDiag(diags, "invalid_value", file, path+".script", "script is only supported for shell and container executors")
+				}
+				if strings.TrimSpace(job.Image) != "" {
+					addDiag(diags, "invalid_value", file, path+".image", "image is only supported for the container executor")
+				}
+				if len(job.Environment) > 0 {
+					addDiag(diags, "invalid_value", file, path+".environment", "environment is only supported for shell and container executors")
+				}
+				if len(job.Artifacts) > 0 {
+					addDiag(diags, "invalid_value", file, path+".artifacts", "artifacts are only supported for shell and container executors")
+				}
+			case "shell", "container":
+				if executor == "shell" && strings.TrimSpace(job.Image) != "" {
+					addDiag(diags, "invalid_value", file, path+".image", "image is only supported for the container executor")
+				}
+				if executor == "container" {
+					image := strings.TrimSpace(job.Image)
+					if image == "" {
+						addDiag(diags, "missing_required", file, path+".image", "container job requires a non-empty image")
+					} else if len(image) > 512 || strings.ContainsAny(image, " 	\r\n\x00") {
+						addDiag(diags, "invalid_value", file, path+".image", "container image must be a single non-empty reference")
+					}
+				}
+				validateJobWorkingDirectory(file, path, job.WorkingDirectory, diags)
+				validateJobCommandOrScript(file, path, job.Command, job.Script, diags)
+				validateJobEnvironment(file, path, job.Environment, diags)
+				validateJobArtifactPatterns(file, path, job.Artifacts, diags)
+			}
+		}
+		validateJobCapabilities(file, path, job.RequiredCapabilities, diags)
+		if job.TimeoutSeconds < 0 || job.TimeoutSeconds > 3600 {
+			addDiag(diags, "invalid_value", file, path+".timeout_seconds", "timeout_seconds must be between 0 and 3600")
 		}
 		adapters := map[string]struct{}{}
 		for j, adapter := range job.RequiredAdapters {

@@ -46,6 +46,7 @@ are maintained in `parametron-docs`:
 | Hard fork provenance and two-stage intentional sync | [ADR 0019](../decisions/0019-hard-fork-and-sync.md) |
 | Deterministic two-level Project Manager views | [ADR 0020](../decisions/0020-project-manager-views.md) |
 | Optional external notification adapters (webhook/email) | [ADR 0021](../decisions/0021-external-notification-adapters.md) |
+| Generic shell/container runner executors and job definitions | [ADR 0022](../decisions/0022-generic-runner-executors.md) |
 
 ## OpenAPI
 

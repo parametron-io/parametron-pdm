@@ -50,8 +50,8 @@ func TestMigrateCreatesCoreSchemaAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&applied); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if applied != 14 {
-		t.Fatalf("schema_migrations count = %d, want 14", applied)
+	if applied != 15 {
+		t.Fatalf("schema_migrations count = %d, want 15", applied)
 	}
 }
 

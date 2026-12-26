@@ -140,6 +140,20 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   `source:"workflow"`, `*.reviewer_assigned`). Workflow evaluation must never
   widen RBAC or visibility ceilings; PR events re-check config repo policy admin
   permissions. See [ADR 0014](../decisions/0014-workflow-engine.md).
+- **Generic executor boundary:** compiled `templates/ci.yaml` may declare
+  `engine`, `shell`, or `container` job definitions with deterministic
+  requirements (executor capability always required plus explicit
+  `required_capabilities`, engine version, adapters, project scope, license
+  slots). Runner registration carries explicit capabilities; workers dispatch
+  engine/shell/container executors. Shell workspaces materialize through
+  job-scoped tokens, resolve confined relative working directories, build an
+  allowlisted environment (never PDM/runner credentials or bare-Git access),
+  run in process groups with timeout/cancellation, capture bounded logs, and
+  upload declared checksummed artifacts through quota-enforced targets.
+  Container jobs use an injectable runtime adapter (default command runtime
+  `docker run --rm --network=none ...` with no host env/secrets); default tests
+  use fake runtimes, Engine CLI behavior is unchanged. See
+  [ADR 0022](../decisions/0022-generic-runner-executors.md).
 - **External notification endpoint boundary:** optional project-scoped
   `webhook_endpoints` (webhook/email) store AES-256-GCM-encrypted config and
   secret columns; management APIs require `notifications:manage`, never return

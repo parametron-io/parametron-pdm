@@ -23,6 +23,7 @@ type RegisterRunnerParams struct {
 	OS            string
 	EngineVersion string
 	Adapters      []string
+	Capabilities  []string
 	LicenseSlots  int
 	Now           time.Time
 }
@@ -46,6 +47,14 @@ func (s *Store) RegisterRunner(ctx context.Context, params RegisterRunnerParams)
 	}
 	adapters := normalizeAdapterList(params.Adapters)
 	adaptersJSON, err := json.Marshal(adapters)
+	if err != nil {
+		return model.Runner{}, err
+	}
+	capabilities := normalizeAdapterList(params.Capabilities)
+	if len(capabilities) == 0 {
+		capabilities = []string{"engine"}
+	}
+	capabilitiesJSON, err := json.Marshal(capabilities)
 	if err != nil {
 		return model.Runner{}, err
 	}
@@ -87,19 +96,19 @@ func (s *Store) RegisterRunner(ctx context.Context, params RegisterRunnerParams)
 	case err == nil:
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE runners SET project_id = ?, token_hash = ?, os = ?, engine_version = ?,
-			        adapters_json = ?, license_slots_json = ?, status = 'online', last_heartbeat_at = ?
+			        adapters_json = ?, capabilities_json = ?, license_slots_json = ?, status = 'online', last_heartbeat_at = ?
 			 WHERE id = ?`,
 			projectArg, params.TokenHash, params.OS, params.EngineVersion,
-			string(adaptersJSON), string(licenseSlotsJSON), nowText, runnerID,
+			string(adaptersJSON), string(capabilitiesJSON), string(licenseSlotsJSON), nowText, runnerID,
 		); err != nil {
 			return model.Runner{}, fmt.Errorf("update runner: %w", err)
 		}
 	case errors.Is(err, sql.ErrNoRows):
 		result, err := tx.ExecContext(ctx,
-			`INSERT INTO runners (project_id, name, token_hash, os, engine_version, adapters_json, license_slots_json, status, last_heartbeat_at, created_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, 'online', ?, ?)`,
+			`INSERT INTO runners (project_id, name, token_hash, os, engine_version, adapters_json, capabilities_json, license_slots_json, status, last_heartbeat_at, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?)`,
 			projectArg, params.Name, params.TokenHash, params.OS, params.EngineVersion,
-			string(adaptersJSON), string(licenseSlotsJSON), nowText, nowText,
+			string(adaptersJSON), string(capabilitiesJSON), string(licenseSlotsJSON), nowText, nowText,
 		)
 		if err != nil {
 			return model.Runner{}, fmt.Errorf("insert runner: %w", err)
@@ -123,6 +132,7 @@ func (s *Store) RegisterRunner(ctx context.Context, params RegisterRunnerParams)
 		OS:              params.OS,
 		EngineVersion:   params.EngineVersion,
 		Adapters:        adapters,
+		Capabilities:    capabilities,
 		LicenseSlots:    params.LicenseSlots,
 		Status:          "online",
 		LastHeartbeatAt: nowText,
@@ -174,7 +184,7 @@ type rowQueryer interface {
 
 func getRunner(ctx context.Context, db rowQueryer, runnerID int64) (model.Runner, error) {
 	row := db.QueryRowContext(ctx,
-		`SELECT id, project_id, name, token_hash, os, engine_version, adapters_json, license_slots_json,
+		`SELECT id, project_id, name, token_hash, os, engine_version, adapters_json, capabilities_json, license_slots_json,
 		        status, last_heartbeat_at, created_at
 		 FROM runners WHERE id = ?`, runnerID,
 	)
@@ -188,11 +198,11 @@ func getRunnerTx(ctx context.Context, tx *sql.Tx, runnerID int64) (model.Runner,
 func scanRunner(row scanner) (model.Runner, error) {
 	var runner model.Runner
 	var projectID sql.NullInt64
-	var adaptersJSON, licenseSlotsJSON string
+	var adaptersJSON, capabilitiesJSON, licenseSlotsJSON string
 	var lastHeartbeat sql.NullString
 	err := row.Scan(
 		&runner.ID, &projectID, &runner.Name, &runner.TokenHash, &runner.OS, &runner.EngineVersion,
-		&adaptersJSON, &licenseSlotsJSON, &runner.Status, &lastHeartbeat, &runner.CreatedAt,
+		&adaptersJSON, &capabilitiesJSON, &licenseSlotsJSON, &runner.Status, &lastHeartbeat, &runner.CreatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -206,6 +216,12 @@ func scanRunner(row scanner) (model.Runner, error) {
 	}
 	if err := json.Unmarshal([]byte(adaptersJSON), &runner.Adapters); err != nil {
 		return model.Runner{}, fmt.Errorf("decode runner adapters: %w", err)
+	}
+	if err := json.Unmarshal([]byte(capabilitiesJSON), &runner.Capabilities); err != nil {
+		return model.Runner{}, fmt.Errorf("decode runner capabilities: %w", err)
+	}
+	if runner.Capabilities == nil {
+		runner.Capabilities = []string{}
 	}
 	var license struct {
 		Limit int `json:"limit"`
@@ -228,8 +244,11 @@ type CreateJobParams struct {
 	WorkItemID            *int64
 	TriggerEvent          string
 	WorkflowName          string
+	Executor              string
 	RequiredEngineVersion string
 	RequiredAdapters      []string
+	RequiredCapabilities  []string
+	JobDefinition         *model.JobDefinition
 	ActorID               int64
 	Origin                audit.Origin
 	IPAddress             string
@@ -250,6 +269,32 @@ func (s *Store) CreateJob(ctx context.Context, params CreateJobParams) (model.Jo
 	if err != nil {
 		return model.Job{}, err
 	}
+	executor := strings.TrimSpace(params.Executor)
+	if executor == "" {
+		executor = "engine"
+	}
+	if executor != "engine" && executor != "shell" && executor != "container" {
+		return model.Job{}, model.ErrInvalidJobDefinition
+	}
+	requiredCapabilities := normalizeAdapterList(params.RequiredCapabilities)
+	if len(requiredCapabilities) == 0 {
+		requiredCapabilities = []string{executor}
+	}
+	capabilitiesJSON, err := json.Marshal(requiredCapabilities)
+	if err != nil {
+		return model.Job{}, err
+	}
+	definition := params.JobDefinition
+	if definition == nil {
+		definition = &model.JobDefinition{Executor: executor}
+	}
+	if definition.Executor == "" {
+		definition.Executor = executor
+	}
+	definitionJSON, err := json.Marshal(definition)
+	if err != nil {
+		return model.Job{}, err
+	}
 	now := params.Now
 	if now.IsZero() {
 		now = timeNow()
@@ -267,11 +312,11 @@ func (s *Store) CreateJob(ctx context.Context, params CreateJobParams) (model.Jo
 		workItemArg = *params.WorkItemID
 	}
 	result, err := tx.ExecContext(ctx,
-		`INSERT INTO jobs (repo_id, commit_sha, work_item_id, trigger_event, workflow_name,
-		        required_engine_version, required_adapters_json, status, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)`,
-		params.RepoID, params.CommitSHA, workItemArg, params.TriggerEvent, params.WorkflowName,
-		params.RequiredEngineVersion, string(adaptersJSON), createdAt,
+		`INSERT INTO jobs (repo_id, commit_sha, work_item_id, trigger_event, workflow_name, executor,
+		        required_engine_version, required_adapters_json, job_definition_json, required_capabilities_json, status, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)`,
+		params.RepoID, params.CommitSHA, workItemArg, params.TriggerEvent, params.WorkflowName, executor,
+		params.RequiredEngineVersion, string(adaptersJSON), string(definitionJSON), string(capabilitiesJSON), createdAt,
 	)
 	if err != nil {
 		return model.Job{}, fmt.Errorf("insert job: %w", err)
@@ -288,11 +333,14 @@ func (s *Store) CreateJob(ctx context.Context, params CreateJobParams) (model.Jo
 		Origin:    params.Origin,
 		IPAddress: params.IPAddress,
 		Metadata: map[string]any{
-			"jobId":        id,
-			"commitSha":    params.CommitSHA,
-			"branch":       params.Branch,
-			"workflowName": params.WorkflowName,
-			"triggerEvent": params.TriggerEvent,
+			"jobId":                id,
+			"commitSha":            params.CommitSHA,
+			"branch":               params.Branch,
+			"workflowName":         params.WorkflowName,
+			"executor":             executor,
+			"jobDefinition":        definition.Name,
+			"requiredCapabilities": requiredCapabilities,
+			"triggerEvent":         params.TriggerEvent,
 		},
 		CreatedAt: now,
 	}); err != nil {
@@ -309,8 +357,11 @@ func (s *Store) CreateJob(ctx context.Context, params CreateJobParams) (model.Jo
 		WorkItemID:            params.WorkItemID,
 		TriggerEvent:          params.TriggerEvent,
 		WorkflowName:          params.WorkflowName,
+		Executor:              executor,
 		RequiredEngineVersion: params.RequiredEngineVersion,
 		RequiredAdapters:      requiredAdapters,
+		RequiredCapabilities:  requiredCapabilities,
+		JobDefinition:         definition,
 		Status:                model.JobQueued,
 		CreatedAt:             createdAt,
 	}, nil
@@ -323,8 +374,8 @@ func (s *Store) GetJob(ctx context.Context, jobID int64) (model.Job, error) {
 
 func getJob(ctx context.Context, db rowQueryer, jobID int64) (model.Job, error) {
 	row := db.QueryRowContext(ctx,
-		`SELECT id, repo_id, commit_sha, work_item_id, trigger_event, workflow_name,
-		        required_engine_version, required_adapters_json, status, runner_id,
+		`SELECT id, repo_id, commit_sha, work_item_id, trigger_event, workflow_name, executor,
+		        required_engine_version, required_adapters_json, job_definition_json, required_capabilities_json, status, runner_id,
 		        normalized_record_json, failure_json, exit_code, created_at, started_at, finished_at
 		 FROM jobs WHERE id = ?`, jobID,
 	)
@@ -334,12 +385,12 @@ func getJob(ctx context.Context, db rowQueryer, jobID int64) (model.Job, error) 
 func scanJob(row scanner) (model.Job, error) {
 	var job model.Job
 	var workItemID, runnerID, exitCode sql.NullInt64
-	var requiredAdaptersJSON string
+	var requiredAdaptersJSON, jobDefinitionJSON, requiredCapabilitiesJSON string
 	var normalizedRecord, failureJSON, startedAt, finishedAt sql.NullString
 	var status string
 	err := row.Scan(
-		&job.ID, &job.RepoID, &job.CommitSHA, &workItemID, &job.TriggerEvent, &job.WorkflowName,
-		&job.RequiredEngineVersion, &requiredAdaptersJSON, &status, &runnerID,
+		&job.ID, &job.RepoID, &job.CommitSHA, &workItemID, &job.TriggerEvent, &job.WorkflowName, &job.Executor,
+		&job.RequiredEngineVersion, &requiredAdaptersJSON, &jobDefinitionJSON, &requiredCapabilitiesJSON, &status, &runnerID,
 		&normalizedRecord, &failureJSON, &exitCode, &job.CreatedAt, &startedAt, &finishedAt,
 	)
 	if err != nil {
@@ -359,6 +410,20 @@ func scanJob(row scanner) (model.Job, error) {
 	if err := json.Unmarshal([]byte(requiredAdaptersJSON), &job.RequiredAdapters); err != nil {
 		return model.Job{}, fmt.Errorf("decode job required adapters: %w", err)
 	}
+	if err := json.Unmarshal([]byte(requiredCapabilitiesJSON), &job.RequiredCapabilities); err != nil {
+		return model.Job{}, fmt.Errorf("decode job required capabilities: %w", err)
+	}
+	if job.Executor == "" {
+		job.Executor = "engine"
+	}
+	var definition model.JobDefinition
+	if err := json.Unmarshal([]byte(jobDefinitionJSON), &definition); err != nil {
+		return model.Job{}, fmt.Errorf("decode job definition: %w", err)
+	}
+	if definition.Executor == "" {
+		definition.Executor = job.Executor
+	}
+	job.JobDefinition = &definition
 	job.Status = model.JobStatus(status)
 	if normalizedRecord.Valid {
 		job.NormalizedRecord = json.RawMessage(normalizedRecord.String)
@@ -388,8 +453,8 @@ func scanJob(row scanner) (model.Job, error) {
 // ListQueuedJobs returns queued jobs in deterministic creation order.
 func (s *Store) ListQueuedJobs(ctx context.Context) ([]model.Job, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, repo_id, commit_sha, work_item_id, trigger_event, workflow_name,
-		        required_engine_version, required_adapters_json, status, runner_id,
+		`SELECT id, repo_id, commit_sha, work_item_id, trigger_event, workflow_name, executor,
+		        required_engine_version, required_adapters_json, job_definition_json, required_capabilities_json, status, runner_id,
 		        normalized_record_json, failure_json, exit_code, created_at, started_at, finished_at
 		 FROM jobs WHERE status = 'queued' ORDER BY created_at ASC, id ASC`,
 	)
@@ -490,6 +555,7 @@ func (s *Store) AssignJobToRunner(ctx context.Context, params AssignJobParams) (
 			"runnerId":     params.RunnerID,
 			"commitSha":    job.CommitSHA,
 			"workflowName": job.WorkflowName,
+			"executor":     job.Executor,
 		},
 		CreatedAt: now,
 	}); err != nil {
@@ -683,6 +749,7 @@ func (s *Store) CompleteJob(ctx context.Context, params CompleteJobParams) error
 		"status":        string(params.Status),
 		"artifactCount": len(params.Artifacts),
 		"workflowName":  job.WorkflowName,
+		"executor":      job.Executor,
 		"commitSha":     job.CommitSHA,
 	}
 	if params.ExitCode != nil {

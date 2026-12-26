@@ -12,9 +12,12 @@ import (
 // Worker registers a runner with PDM, heartbeats, polls for jobs, and runs the
 // Engine CLI executor.
 type Worker struct {
-	Config   Config
-	Client   *Client
-	Executor *EngineExecutor
+	Config            Config
+	Client            *Client
+	Executor          *EngineExecutor
+	ShellExecutor     *ShellExecutor
+	ContainerExecutor *ContainerExecutor
+	ContainerRuntime  ContainerRuntime
 }
 
 // NewWorker builds a Worker from config.
@@ -24,21 +27,33 @@ func NewWorker(cfg Config) *Worker {
 		Token:   cfg.Token,
 		HTTP:    &http.Client{},
 	}
+	interpreter := cfg.ShellInterpreter
+	if strings.TrimSpace(interpreter) == "" {
+		interpreter = DefaultShellInterpreter
+	}
+	containerRuntime := cfg.ContainerRuntime
+	if strings.TrimSpace(containerRuntime) == "" {
+		containerRuntime = DefaultContainerRuntime
+	}
 	return &Worker{
-		Config:   cfg,
-		Client:   client,
-		Executor: &EngineExecutor{EngineBin: cfg.EngineBin, Client: client},
+		Config:            cfg,
+		Client:            client,
+		Executor:          &EngineExecutor{EngineBin: cfg.EngineBin, Client: client},
+		ShellExecutor:     &ShellExecutor{Client: client, Interpreter: interpreter},
+		ContainerExecutor: &ContainerExecutor{Client: client, Runtime: CommandContainerRuntime{RuntimeBin: containerRuntime}},
 	}
 }
 
 // Run registers the runner and processes jobs until the context is canceled or
 // one cycle completes in once mode.
 func (w *Worker) Run(ctx context.Context) error {
+	capabilities := w.effectiveCapabilities()
 	registration, err := w.Client.Register(ctx, RegistrationRequest{
 		Name:          w.Config.Name,
 		OS:            w.Config.OS,
 		EngineVersion: w.Config.EngineVersion,
 		Adapters:      w.Config.Adapters,
+		Capabilities:  capabilities,
 		LicenseSlots:  w.Config.LicenseSlots,
 		Scope:         w.Config.Scope,
 	})
@@ -85,6 +100,33 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 }
 
+func (w *Worker) effectiveCapabilities() []string {
+	capabilities := append([]string{}, w.Config.Capabilities...)
+	if len(capabilities) == 0 {
+		capabilities = []string{"engine", "shell"}
+	}
+	hasContainer := false
+	for _, capability := range capabilities {
+		if capability == "container" {
+			hasContainer = true
+			break
+		}
+	}
+	// Injecting a container runtime (worker.ContainerRuntime) or replacing the
+	// executor runtime with a non-default adapter makes container execution
+	// explicitly available for that worker instance.
+	containerInjected := w.ContainerRuntime != nil
+	if !containerInjected && w.ContainerExecutor != nil && w.ContainerExecutor.Runtime != nil {
+		if _, defaultRuntime := w.ContainerExecutor.Runtime.(CommandContainerRuntime); !defaultRuntime {
+			containerInjected = true
+		}
+	}
+	if containerInjected && !hasContainer {
+		capabilities = append(capabilities, "container")
+	}
+	return capabilities
+}
+
 func (w *Worker) pollOnce(ctx context.Context, runnerID int64) {
 	job, err := w.Client.Pick(ctx, runnerID)
 	if err != nil {
@@ -104,7 +146,7 @@ func (w *Worker) pollOnce(ctx context.Context, runnerID int64) {
 }
 
 func (w *Worker) processJob(ctx context.Context, job *PickedJob) error {
-	completion := w.Executor.RunJob(ctx, job, w.Config.WorkDir, w.Config.JobTimeout)
+	completion := w.executeJob(ctx, job)
 
 	var completeCtx context.Context
 	var cancel context.CancelFunc
@@ -117,6 +159,49 @@ func (w *Worker) processJob(ctx context.Context, job *PickedJob) error {
 	if err := w.Client.Complete(completeCtx, job.ID, job.JobToken, completion); err != nil {
 		return fmt.Errorf("complete job %d: %w", job.ID, err)
 	}
-	slog.Info("runner job completed", "job_id", job.ID, "status", completion.Status)
+	slog.Info("runner job completed", "job_id", job.ID, "status", completion.Status, "executor", job.Executor)
 	return nil
+}
+
+func (w *Worker) executeJob(ctx context.Context, job *PickedJob) Completion {
+	executor := strings.TrimSpace(job.Executor)
+	if executor == "" {
+		executor = strings.TrimSpace(job.JobDefinition.Executor)
+	}
+	if executor == "" {
+		executor = "engine"
+	}
+	switch executor {
+	case "engine":
+		engine := w.Executor
+		if engine == nil {
+			engine = &EngineExecutor{EngineBin: w.Config.EngineBin, Client: w.Client}
+		}
+		return engine.RunJob(ctx, job, w.Config.WorkDir, w.Config.JobTimeout)
+	case "shell":
+		shell := w.ShellExecutor
+		if shell == nil {
+			interpreter := w.Config.ShellInterpreter
+			if strings.TrimSpace(interpreter) == "" {
+				interpreter = DefaultShellInterpreter
+			}
+			shell = &ShellExecutor{Client: w.Client, Interpreter: interpreter}
+		}
+		return shell.RunJob(ctx, job, w.Config.WorkDir, w.Config.JobTimeout)
+	case "container":
+		container := w.ContainerExecutor
+		if w.ContainerRuntime != nil {
+			container = &ContainerExecutor{Client: w.Client, Runtime: w.ContainerRuntime}
+		}
+		if container == nil {
+			runtime := w.Config.ContainerRuntime
+			if strings.TrimSpace(runtime) == "" {
+				runtime = DefaultContainerRuntime
+			}
+			container = &ContainerExecutor{Client: w.Client, Runtime: CommandContainerRuntime{RuntimeBin: runtime}}
+		}
+		return container.RunJob(ctx, job, w.Config.WorkDir, w.Config.JobTimeout)
+	default:
+		return failureCompletion(1, "unsupported_executor", "unsupported job executor: "+executor, "")
+	}
 }

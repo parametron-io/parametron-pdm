@@ -159,7 +159,7 @@ func TestValidationRejectsInvalidYAMLAndDuplicateKeys(t *testing.T) {
 
 func TestValidationRejectsInvalidTemplatesAndMarkdown(t *testing.T) {
 	files := defaultFiles(t)
-	files["templates/ci.yaml"] = []byte("apiVersion: parametron.pdm/v1\nkind: JobTemplate\njobs:\n  - name: bad name\n    workflow: shell\n")
+	files["templates/ci.yaml"] = []byte("apiVersion: parametron.pdm/v1\nkind: JobTemplate\njobs:\n  - name: bad name\n    workflow: unknown\n")
 	files["templates/pr.md"] = []byte("  \n")
 	files["templates/issue/BadName.md"] = []byte("x")
 	result := Validate(files)
@@ -223,4 +223,78 @@ func hasDiagnostic(result ValidationResult, code, file, path string) bool {
 		}
 	}
 	return false
+}
+
+func TestValidationAcceptsGenericJobTemplates(t *testing.T) {
+	files := defaultFiles(t)
+	files["templates/ci.yaml"] = []byte(`apiVersion: parametron.pdm/v1
+kind: JobTemplate
+jobs:
+  - name: default
+    workflow: engine
+    required_engine_version: ""
+    required_adapters: [freecad]
+  - name: shell-lint
+    workflow: shell
+    working_directory: src
+    script: |
+      echo lint
+    environment:
+      MODE: strict
+    artifacts:
+      - out/lint.txt
+    required_capabilities: [shell-lint]
+    timeout_seconds: 120
+  - name: container-build
+    workflow: container
+    image: ghcr.io/example/build:1.0
+    command: ["/bin/sh", "-c", "echo build"]
+    artifacts: ["out/build.txt"]
+    required_capabilities: [container-build]
+`)
+	result := Validate(files)
+	if len(result.Diagnostics) != 0 {
+		t.Fatalf("valid generic job templates produced diagnostics: %+v", result.Diagnostics)
+	}
+	compiled, compileResult := Compile(files)
+	if !compileResult.Valid {
+		t.Fatalf("compile failed: %+v", compileResult.Diagnostics)
+	}
+	if len(compiled.Templates.CI.Jobs) != 3 || compiled.Templates.CI.Jobs[1].Name != "shell-lint" ||
+		compiled.Templates.CI.Jobs[2].Image != "ghcr.io/example/build:1.0" {
+		t.Fatalf("compiled generic job templates = %+v", compiled.Templates.CI.Jobs)
+	}
+}
+
+func TestValidationRejectsInvalidGenericJobTemplates(t *testing.T) {
+	cases := []struct {
+		name string
+		job  string
+		code string
+		path string
+	}{
+		{"shell missing command/script", "  - name: shell-job\n    workflow: shell\n", "invalid_value", "jobs[0].command"},
+		{"shell both command and script", "  - name: shell-job\n    workflow: shell\n    command: [echo]\n    script: echo\n", "invalid_value", "jobs[0].script"},
+		{"shell working dir escape", "  - name: shell-job\n    workflow: shell\n    command: [echo]\n    working_directory: ../outside\n", "invalid_value", "jobs[0].working_directory"},
+		{"shell reserved env", "  - name: shell-job\n    workflow: shell\n    command: [echo]\n    environment:\n      PDM_TOKEN: bad\n", "invalid_value", "jobs[0].environment.PDM_TOKEN"},
+		{"shell invalid env key", "  - name: shell-job\n    workflow: shell\n    command: [echo]\n    environment:\n      BAD-KEY: bad\n", "invalid_pattern", "jobs[0].environment.BAD-KEY"},
+		{"shell artifact escape", "  - name: shell-job\n    workflow: shell\n    command: [echo]\n    artifacts: [../secret]\n", "invalid_value", "jobs[0].artifacts[0]"},
+		{"shell image invalid", "  - name: shell-job\n    workflow: shell\n    command: [echo]\n    image: alpine\n", "invalid_value", "jobs[0].image"},
+		{"container missing image", "  - name: container-job\n    workflow: container\n    command: [echo]\n", "missing_required", "jobs[0].image"},
+		{"executor mismatch", "  - name: shell-job\n    workflow: shell\n    executor: container\n    command: [echo]\n", "invalid_value", "jobs[0].executor"},
+		{"unknown executor", "  - name: bad-job\n    workflow: lambda\n", "invalid_value", "jobs[0].workflow"},
+		{"invalid timeout", "  - name: shell-job\n    workflow: shell\n    command: [echo]\n    timeout_seconds: 4000\n", "invalid_value", "jobs[0].timeout_seconds"},
+		{"invalid capability", "  - name: shell-job\n    workflow: shell\n    command: [echo]\n    required_capabilities: [Bad Cap]\n", "invalid_pattern", "jobs[0].required_capabilities[0]"},
+		{"engine with command", "  - name: default\n    workflow: engine\n    command: [echo]\n", "invalid_value", "jobs[0].command"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			files := defaultFiles(t)
+			files["templates/ci.yaml"] = []byte("apiVersion: parametron.pdm/v1\nkind: JobTemplate\njobs:\n" + tc.job)
+			result := Validate(files)
+			if !hasDiagnostic(result, tc.code, "templates/ci.yaml", tc.path) {
+				t.Fatalf("expected diagnostic %s at %s, got %+v", tc.code, tc.path, result.Diagnostics)
+			}
+		})
+	}
 }

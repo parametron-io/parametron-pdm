@@ -201,6 +201,17 @@ real CAD runtime, an external database, or network access.
   invalid filter/view/level errors, hidden in-revision/cross-team visibility,
   config-repo exclusion, project RBAC/outsider/401/403 flows, and HTTP query/
   path view routes.
+- Generic executor coverage: compiled template validation for valid/invalid
+  shell/container definitions (command/script exclusivity, confined working
+  directories, reserved/invalid env keys, artifact pattern escape, container
+  image requirement, executor mismatch, timeout/capability validation);
+  job definition resolution and persisted requirements; runner capability/
+  version/adapter/scope/license eligibility; shell worker success with
+  confined environment/working directory and checksummed artifact upload,
+  nonzero exit/timeout/cancellation process-group kill; container worker with
+  injected fake runtime artifact/log/environment boundary and failure/timeout/
+  cancel classification; completion quota rejection/retry and executor audit
+  metadata; runner config capability/executor flags.
 - Hard fork/sync coverage: fork provenance fields/tag, copied Git refs/objects
   and lfs/artifact/record-package dependencies with artifact link remapping,
   source independence after fork, quota/visibility/RBAC/config-fork/duplicate
