@@ -259,15 +259,13 @@ func diffTreeStatuses(ctx context.Context, repoDir, base, commit string) ([][2]s
 	if !gitObjectIDPattern.MatchString(commit) {
 		return nil, fmt.Errorf("invalid commit id %q", commit)
 	}
-	if base != "" {
-		if !gitObjectIDPattern.MatchString(base) {
-			return nil, fmt.Errorf("invalid base commit id %q", base)
-		}
-	}
 	args := []string{"diff-tree", "--no-commit-id", "--name-status", "-r", "-z", "--no-renames"}
 	if base == "" {
 		args = append(args, "--root", commit)
 	} else {
+		if !gitObjectIDPattern.MatchString(base) {
+			return nil, fmt.Errorf("invalid base commit id %q", base)
+		}
 		args = append(args, base, commit)
 	}
 	result, err := runGit(ctx, repoDir, nil, nil, args...)
@@ -358,11 +356,6 @@ func CommitFileDiffText(ctx context.Context, repoDir, base, commit, path string)
 	if !gitObjectIDPattern.MatchString(commit) {
 		return "", fmt.Errorf("invalid commit id %q", commit)
 	}
-	if base != "" {
-		if !gitObjectIDPattern.MatchString(base) {
-			return "", fmt.Errorf("invalid base commit id %q", base)
-		}
-	}
 	if err := validateBrowsePath(path); err != nil {
 		return "", err
 	}
@@ -373,6 +366,9 @@ func CommitFileDiffText(ctx context.Context, repoDir, base, commit, path string)
 	if base == "" {
 		args = append(args, "--root", commit, "--", ":(literal)"+path)
 	} else {
+		if !gitObjectIDPattern.MatchString(base) {
+			return "", fmt.Errorf("invalid base commit id %q", base)
+		}
 		args = append(args, base, commit, "--", ":(literal)"+path)
 	}
 	result, err := runGit(ctx, repoDir, nil, nil, args...)
