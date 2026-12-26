@@ -1,0 +1,52 @@
+name: Production validation stages
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 1"
+  pull_request:
+    types:
+      - labeled
+
+permissions:
+  contents: read
+
+jobs:
+  stage:
+    name: Validation stage (${{ matrix.stage }})
+    if: github.event_name != 'pull_request' || github.event.label.name == 'production-validation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        stage:
+          - load
+          - failure
+          - upgrade
+
+    steps:
+      - name: Check out PDM repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+
+      - name: Run bounded ${{ matrix.stage }} validation
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/validation-workspace"
+          nix develop --command python3 scripts/run_production_validation.py \
+            --stage "${{ matrix.stage }}" \
+            --workspace "$GITHUB_WORKSPACE/validation-workspace" \
+            --report "$GITHUB_WORKSPACE/validation-workspace/production-validation-report.json" \
+            --timeout 900
+
+      - name: Upload validation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdm-production-validation-${{ matrix.stage }}
+          path: validation-workspace/production-validation-report.json
+          if-no-files-found: warn

@@ -71,3 +71,6 @@ Thumbs.db
 
 # Local release gate evidence workspace
 /release-gate-workspace/
+
+# Local production validation evidence workspace
+/validation-workspace/
