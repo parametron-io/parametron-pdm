@@ -46,6 +46,25 @@ real CAD runtime, an external database, or network access.
   immutability, digest/corruption rejection, paginated List, retries/timeouts/
   cancellation/error mapping, path-style/virtual-host URL construction, TLS,
   and deterministic presigned PUT/GET flows.
+- Opt-in bounded production validation coverage:
+  `TestLoadSoakValidation` (`PARAMETRON_LOAD_SOAK=1`) covers concurrent
+  work-item numbering/SQLite queue serialization, concurrent checkout/check-in
+  with stale-base disjoint rebase and lock release, notification/webhook retry
+  backoff/redaction/terminal delivery, SSE multi-client fanout to distinct
+  API-token users, and license-slot bounded runner job concurrency;
+  `TestFailureInjectionValidation` (`PARAMETRON_FAILURE_INJECTION=1`) covers
+  runner stale/offline crash recovery with token invalidation and audit,
+  expired locks/stale intents/orphan GC, corrupt object/database backup
+  failures, read-only destination write failure, stale backup staging cleanup,
+  and interrupted/corrupt restore failure with untouched target and successful
+  retry; `TestUpgradeBackupKeyRotationValidation`
+  (`PARAMETRON_UPGRADE_VALIDATION=1`) covers legacy 0001 and pre-final 0018
+  migration chains to current schema, un-migrated backup schema-mismatch
+  refusal, migrated legacy snapshot backup/verify/restore, legacy/rotated
+  keyring continuity, restored DB/Git integrity, and restore audit. The
+  wrapper `scripts/run_production_validation.py` runs documented stages in
+  `.github/workflows/production-validation.yml`; default suite skips these
+  targets and remains hermetic.
 - Real Engine+FreeCAD release gate coverage:
   `internal/pdm/e2e/release_gate_test.go` skips by default and fails explicitly
   when `PARAMETRON_RELEASE_GATE=1` prerequisites are missing; when enabled it

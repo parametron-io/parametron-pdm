@@ -62,7 +62,9 @@ confirmed project/repository rename/display/visibility updates, archive
 read-only states, soft-delete retention with active-work/force safety checks,
 config-repository protection and fork/sync provenance preservation, an
 explicit opt-in real Engine+FreeCAD cross-repository release gate with
-CLI backup/restore validation, and append-only audit events. The canonical design and ownership documents live in
+CLI backup/restore validation, opt-in bounded load/soak, failure-injection,
+and migration/backup/key-rotation validation stages, and append-only audit
+events. The canonical design and ownership documents live in
 `parametron-docs`:
 
 - [PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md)
@@ -92,6 +94,7 @@ Implementation decisions for this repository are recorded in
 | `internal/pdm/httpapi/` | Product-facing HTTP API handlers |
 | `testdata/hello-cad/` | Committed Hello CAD fixture project and controlled runtime |
 | `scripts/run_real_release_gate.py` | Opt-in real Engine+FreeCAD cross-repository release gate wrapper |
+| `scripts/run_production_validation.py` | Opt-in bounded load/soak, failure-injection, and upgrade validation stage runner |
 | `api/openapi.yaml` | OpenAPI surface description |
 | `docs/` | Repository-local development docs and decision records |
 

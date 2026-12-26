@@ -126,6 +126,23 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   mutation emits durable `issue.*` audit/domain events in the same transaction
   for downstream workflow/notification integration. See
   [ADR 0012](../decisions/0012-workitem-core-issues.md).
+- **Production validation boundary:** opt-in bounded tests keep the default
+  suite hermetic via explicit gate variables: `PARAMETRON_LOAD_SOAK=1` and
+  `PARAMETRON_FAILURE_INJECTION=1` in `internal/pdm/e2e` exercise bounded
+  concurrency (checkout/check-in, SQLite numbering/queue, SSE multi-client,
+  notification/webhook retries, runner/license-slot job concurrency) and
+  deterministic failure injection (runner crash/stale/offline recovery,
+  expired locks/stale intents/orphan GC, corrupt object/database, interrupted
+  backup/restore and write failures); `PARAMETRON_UPGRADE_VALIDATION=1` in
+  `internal/pdm/backup` validates legacy 0001/pre-final migration chains,
+  upgraded-snapshot backup/verify/restore, keyring rotation continuity, and
+  current backup schema-mismatch refusal. `scripts/run_production_validation.py`
+  runs the documented stages as CI matrix jobs in
+  `.github/workflows/production-validation.yml` (manual dispatch, weekly
+  schedule, `production-validation` labeled PRs), validating pass markers and
+  writing explicit reports; default `test-suite.yml` remains hermetic. See
+  [ADR 0034](../decisions/0034-bounded-opt-in-production-validation-stages.md)
+  and [Production Validation Targets](production-validation.md).
 - **Real Engine+FreeCAD release gate boundary:**
   `internal/pdm/e2e/release_gate_test.go` is an opt-in (`PARAMETRON_RELEASE_GATE=1`)
   hermetic-by-default gate exercising the real product path through PDM HTTP

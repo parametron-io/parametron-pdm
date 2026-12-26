@@ -204,6 +204,30 @@ Webhook config allows `url` and `timeout_seconds` (1..300); email config allows
 `smtp_insecure_transport_denied`, etc. Failing destinations never block in-app
 notification delivery.
 
+### Bounded Production Validation Stages (Opt-in)
+
+Default tests remain fast/hermetic; bounded load/soak, failure-injection, and
+upgrade/backup validation are explicit opt-in targets:
+
+```bash
+nix develop --command python3 scripts/run_production_validation.py \
+  --stage all \
+  --workspace /tmp/parametron-pdm-production-validation \
+  --report /tmp/parametron-pdm-production-validation/production-validation-report.json
+```
+
+Stages: `load` (`PARAMETRON_LOAD_SOAK=1`), `failure`
+(`PARAMETRON_FAILURE_INJECTION=1`), `upgrade`
+(`PARAMETRON_UPGRADE_VALIDATION=1`). Bounded load knobs
+(`PARAMETRON_LOAD_WORKERS`, `PARAMETRON_LOAD_ITERATIONS`,
+`PARAMETRON_LOAD_JOBS`, `PARAMETRON_LOAD_SSE_CLIENTS`) have documented defaults
+and ranges; direct `go test` commands and CI stage wiring are in
+[Production Validation Targets](production-validation.md). The wrapper
+requires Nix, verifies the expected test actually passed (never silently
+skips), writes an explicit JSON report, and exits non-zero on failure. The CI
+workflow runs the stages on manual dispatch, weekly schedule, or a PR labeled
+`production-validation`; default `test-suite.yml` stays hermetic.
+
 ### Real Engine + FreeCAD Release Gate (Opt-in)
 
 The default test suite is hermetic; the cross-repository real gate is explicit:
