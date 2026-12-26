@@ -1444,6 +1444,450 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/tree:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+    get:
+      operationId: listRepositoryTree
+      summary: Read-only repository tree listing with path confinement and pagination
+      description: |
+        Requires visible repository + repo:read (config repos keep policy:admin
+        rule; hidden in-revision teams/outsiders forbidden). branch (default
+        default branch) and commit (full lowercase 40/64-hex id) are mutually
+        exclusive. Without recursive lists direct children as files and
+        reconstructed directories sorted by path ASC; recursive lists flat
+        files under path. limit 1..500 default 200; offset >=0. Unborn default
+        branch returns empty entries with commit_sha empty. Never acquires
+        locks, mutates Git, or emits audit.
+      parameters:
+        - name: branch
+          in: query
+          schema:
+            type: string
+        - name: commit
+          in: query
+          schema:
+            type: string
+        - name: path
+          in: query
+          schema:
+            type: string
+        - name: recursive
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 200
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Deterministic repository tree page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepoTreeResult"
+        "400":
+          description: Invalid path/query/commit or conflicting branch+commit (invalid_path, invalid_commit, invalid_request, invalid_branch_name)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:read permission required or repository hidden (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Repository, branch, or commit not found (not_found, branch_not_found, commit_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/files/{path}:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - name: path
+        in: path
+        required: true
+        description: Repository-relative file path (may contain slash-separated segments; validated against traversal/control/backslash confinement)
+        schema:
+          type: string
+    get:
+      operationId: getRepositoryFile
+      summary: Read-only file metadata with presigned object download URL
+      description: |
+        Requires visible repository + repo:read. branch and commit are mutually
+        exclusive. Metadata comes from the bare Git commit tree; binary LFS
+        pointer files resolve to real content-addressed object sha256/size with
+        binary=true and require the object to exist in object storage. Returns
+        a presigned GET download URL (local relative or S3 SigV4). Missing
+        blob/directory returns 404 file_not_found; invalid path 400 invalid_path.
+      parameters:
+        - name: branch
+          in: query
+          schema:
+            type: string
+        - name: commit
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: File metadata and presigned download URL
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepoFileMetadata"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:read required or repository hidden (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: File/branch/commit/repository not found (file_not_found, branch_not_found, commit_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/file-download:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+    get:
+      operationId: getRepositoryFileDownloadTarget
+      summary: Get a fresh presigned GET target for one repository file
+      parameters:
+        - name: branch
+          in: query
+          schema:
+            type: string
+        - name: commit
+          in: query
+          schema:
+            type: string
+        - name: path
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Presigned file download target
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepoFileDownloadTarget"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:read required or repository hidden (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: File/branch/commit/repository not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/commits:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+    get:
+      operationId: listRepositoryCommits
+      summary: Read-only deterministic newest-first commit history
+      description: |
+        Requires visible repository + repo:read. branch and commit are mutually
+        exclusive; commit may start history at an explicit full commit id.
+        Newest-first topological order; limit 1..200 default 50; offset >=0.
+        Includes parents, author/committer metadata/timestamps, subject, and
+        message. Unborn default branch returns empty commits. No Git mutation.
+      parameters:
+        - name: branch
+          in: query
+          schema:
+            type: string
+        - name: commit
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Deterministic commit history page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepoCommitList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:read required or repository hidden (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Repository/branch/commit not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/commits/{sha}:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - name: sha
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: "^[0-9a-f]{40}(?:[0-9a-f]{24})?$"
+    get:
+      operationId: getRepositoryCommit
+      summary: Get commit parents and metadata by full commit id
+      responses:
+        "200":
+          description: Commit metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepoCommit"
+        "400":
+          description: Invalid commit id (invalid_commit)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:read required or repository hidden (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Commit not found (commit_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/commits/{sha}/changes:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - name: sha
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: listRepositoryCommitChanges
+      summary: List changed paths for one commit against base or first parent
+      description: |
+        Requires visible repository + repo:read. Base defaults to first parent
+        (root commits compare against empty tree); explicit base must be an
+        existing full commit id. Changes are path-ascending with added/
+        modified/deleted type, binary flag, and old/new sha256/size bytes.
+        limit 1..200 default 50; offset >=0; exact path filter.
+      parameters:
+        - name: base
+          in: query
+          schema:
+            type: string
+        - name: path
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Changed paths page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepoCommitChanges"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:read required or repository hidden (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Repository/commit/base not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/commits/{sha}/diff:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - name: sha
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: getRepositoryCommitDiff
+      summary: Text/binary-aware diff for one commit against base or first parent
+      description: |
+        Requires visible repository + repo:read. Text files return bounded
+        unified Git patches (64 KiB truncation flagged with truncated=true);
+        binary files return binary=true plus binary_summary and no raw binary
+        bytes/pointer diff. Supports exact path filter and limit 1..200 default
+        50/offset pagination.
+      parameters:
+        - name: base
+          in: query
+          schema:
+            type: string
+        - name: path
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Diff page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepoDiffResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:read required or repository hidden (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Repository/commit/base not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/diff:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+    get:
+      operationId: compareRepositoryCommits
+      summary: Compare two full commit ids with text/binary-aware diff
+      parameters:
+        - name: base
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: head
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: path
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Compare diff page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepoDiffResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: repo:read required or repository hidden (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Repository/base/head commit not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/repos/{repo}/work-items:
     parameters:
       - $ref: "#/components/parameters/repoId"
@@ -5264,6 +5708,228 @@ components:
           type: string
         message:
           type: string
+    RepoTreeEntry:
+      type: object
+      required: [path, name, type]
+      properties:
+        path:
+          type: string
+        name:
+          type: string
+        type:
+          type: string
+          enum: [file, directory]
+        sha256:
+          type: string
+        size_bytes:
+          type: integer
+          nullable: true
+    RepoTreeResult:
+      type: object
+      required: [repo_id, commit_sha, path, recursive, entries, total, limit, offset]
+      properties:
+        repo_id:
+          type: integer
+        branch:
+          type: string
+        commit_sha:
+          type: string
+        path:
+          type: string
+        recursive:
+          type: boolean
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/RepoTreeEntry"
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+    RepoFileMetadata:
+      type: object
+      required: [repo_id, commit_sha, path, sha256, size_bytes, binary]
+      properties:
+        repo_id:
+          type: integer
+        branch:
+          type: string
+        commit_sha:
+          type: string
+        path:
+          type: string
+        sha256:
+          type: string
+        size_bytes:
+          type: integer
+        binary:
+          type: boolean
+        download_url:
+          type: string
+        download_expires_at:
+          type: string
+          format: date-time
+    RepoFileDownloadTarget:
+      type: object
+      required: [repo_id, commit_sha, path, sha256, size_bytes, binary, download_url, expires_at]
+      properties:
+        repo_id:
+          type: integer
+        branch:
+          type: string
+        commit_sha:
+          type: string
+        path:
+          type: string
+        sha256:
+          type: string
+        size_bytes:
+          type: integer
+        binary:
+          type: boolean
+        download_url:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+    RepoCommit:
+      type: object
+      required: [sha, tree_sha, parents, author_name, author_email, authored_at, committer_name, committer_email, committed_at, subject, message]
+      properties:
+        sha:
+          type: string
+        tree_sha:
+          type: string
+        parents:
+          type: array
+          items:
+            type: string
+        author_name:
+          type: string
+        author_email:
+          type: string
+        authored_at:
+          type: string
+          format: date-time
+        committer_name:
+          type: string
+        committer_email:
+          type: string
+        committed_at:
+          type: string
+          format: date-time
+        subject:
+          type: string
+        message:
+          type: string
+    RepoCommitList:
+      type: object
+      required: [repo_id, start_commit_sha, commits, total, limit, offset]
+      properties:
+        repo_id:
+          type: integer
+        branch:
+          type: string
+        start_commit_sha:
+          type: string
+        commits:
+          type: array
+          items:
+            $ref: "#/components/schemas/RepoCommit"
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+    RepoChangedPath:
+      type: object
+      required: [path, change_type, binary, old_size_bytes, new_size_bytes]
+      properties:
+        path:
+          type: string
+        change_type:
+          type: string
+          enum: [added, modified, deleted]
+        binary:
+          type: boolean
+        old_sha256:
+          type: string
+        new_sha256:
+          type: string
+        old_size_bytes:
+          type: integer
+        new_size_bytes:
+          type: integer
+    RepoCommitChanges:
+      type: object
+      required: [repo_id, commit_sha, changes, total, limit, offset]
+      properties:
+        repo_id:
+          type: integer
+        commit_sha:
+          type: string
+        base_sha:
+          type: string
+        changes:
+          type: array
+          items:
+            $ref: "#/components/schemas/RepoChangedPath"
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+    RepoFileDiff:
+      type: object
+      required: [path, change_type, binary, old_size_bytes, new_size_bytes]
+      properties:
+        path:
+          type: string
+        change_type:
+          type: string
+          enum: [added, modified, deleted]
+        binary:
+          type: boolean
+        old_sha256:
+          type: string
+        new_sha256:
+          type: string
+        old_size_bytes:
+          type: integer
+        new_size_bytes:
+          type: integer
+        diff:
+          type: string
+          description: Bounded unified Git patch for text files (omitted for binary files)
+        truncated:
+          type: boolean
+        binary_summary:
+          type: string
+          description: Binary summary (binary file added/deleted or binary files differ); no binary content/pointer diff
+    RepoDiffResult:
+      type: object
+      required: [repo_id, commit_sha, files, total, limit, offset]
+      properties:
+        repo_id:
+          type: integer
+        commit_sha:
+          type: string
+        base_sha:
+          type: string
+        files:
+          type: array
+          items:
+            $ref: "#/components/schemas/RepoFileDiff"
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
     WorkItem:
       type: object
       required: [id, repo_id, number, kind, title, body, state, author_id, labels, fields, linked_paths, attachments, created_at, updated_at]
