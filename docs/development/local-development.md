@@ -204,6 +204,54 @@ Webhook config allows `url` and `timeout_seconds` (1..300); email config allows
 `smtp_insecure_transport_denied`, etc. Failing destinations never block in-app
 notification delivery.
 
+### Audit Export and Delivery Observability
+
+Audit JSON export (existing `events` array plus `total`/`limit`/`offset`) and
+streaming JSONL download:
+
+```bash
+# JSONL stream (deterministic ascending id; attachment download)
+curl -i -H "$AUTH" \
+  "http://127.0.0.1:8080/api/v1/projects/customer-a/audit-events?format=jsonl"
+# Same via export alias, with action/scope filters and pagination
+curl -i -H "Authorization: Bearer $BOOTSTRAP" \
+  "http://127.0.0.1:8080/api/v1/projects/customer-a/audit-events/export?action=repo.checkin&scope=repo&scope_id=2&limit=500&offset=0"
+```
+
+Query filters: `action`, `scope`/`scope_type` (`all|project|repo`, never
+`system`), `scope_id`, `limit` (1..1000; omitted preserves unbounded legacy
+behavior), `offset`, `format` (`json|jsonl`). JSONL responses use
+`Content-Type: application/x-ndjson; charset=utf-8`,
+`Content-Disposition: attachment; filename="parametron-pdm-audit-<project>.jsonl"`,
+`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`; authorization
+remains `policy:admin` on a visible project. Audit events stay append-only
+(retained indefinitely; no update/delete path).
+
+Outbox and external delivery status APIs (visible project +
+`notifications:manage` or `policy:admin`; bounded `limit` 1..200, default 50,
+stable ascending id order):
+
+```bash
+# Outbox observation: status=pending|dispatched|failed, event_type, endpoint_id
+curl -H "Authorization: Bearer $BOOTSTRAP" \
+  "http://127.0.0.1:8080/api/v1/projects/customer-a/notification-outbox?status=failed&limit=50&offset=0"
+
+# Delivery observation: status=pending|delivered|failed, event_type, endpoint/endpoint_slug,
+# endpoint_id, outbox_id, recipient_user_id
+curl -H "Authorization: Bearer $BOOTSTRAP" \
+  "http://127.0.0.1:8080/api/v1/projects/customer-a/notification-deliveries?status=failed&endpoint=primary-hook"
+```
+
+Aliases `/notifications/outbox` and `/notifications/deliveries` accept the same
+filters. Responses include redacted payloads (`[REDACTED]`/`[REDACTED_URL]`,
+bounded depth/size), safe `failure_code`/`last_error` only, endpoint slug/type
+without config/secret values, delivery `status`/`terminal`/`attempt_count`/
+`max_attempts`/`next_attempt_at`/`delivered_at`, and linked `audit_event_id`/
+`audit_action`. Outbox rows retain pending/dispatched/failed history; deliveries
+retain until endpoint deletion (cascade) or operator database maintenance; no
+purge API is provided. See
+[ADR 0029](../decisions/0029-audit-export-and-delivery-observability.md).
+
 ### Local Key Rotation (`notification.key` / `presign.key`)
 
 Key files accept the legacy 32-byte hex format and a versioned JSON keyring

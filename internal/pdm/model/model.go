@@ -676,6 +676,72 @@ type NotificationOutboxItem struct {
 	DispatchedAt  *string `json:"dispatched_at,omitempty"`
 }
 
+// NotificationOutboxObservation is one operator-visible outbox row with
+// redacted payload and linked audit metadata.
+type NotificationOutboxObservation struct {
+	ID            int64          `json:"id"`
+	ProjectID     int64          `json:"project_id"`
+	EventType     string         `json:"event_type"`
+	DedupKey      string         `json:"dedup_key,omitempty"`
+	Status        string         `json:"status"`
+	RetryCount    int            `json:"retry_count"`
+	DeliveryCount int            `json:"delivery_count"`
+	FailureCode   string         `json:"failure_code,omitempty"`
+	LastError     string         `json:"last_error,omitempty"`
+	DebounceUntil string         `json:"debounce_until"`
+	DispatchedAt  *string        `json:"dispatched_at,omitempty"`
+	CreatedAt     string         `json:"created_at"`
+	UpdatedAt     string         `json:"updated_at"`
+	Payload       map[string]any `json:"payload"`
+	PayloadJSON   string         `json:"-"`
+	AuditEventID  *int64         `json:"audit_event_id,omitempty"`
+	AuditAction   string         `json:"audit_action,omitempty"`
+}
+
+// NotificationOutboxObservationList is a bounded outbox observability page.
+type NotificationOutboxObservationList struct {
+	Outbox []NotificationOutboxObservation `json:"outbox"`
+	Total  int                             `json:"total"`
+	Limit  int                             `json:"limit"`
+	Offset int                             `json:"offset"`
+}
+
+// NotificationDeliveryObservation is one operator-visible delivery row with
+// attempt/terminal/retry metadata, redacted payload/error, and audit link.
+type NotificationDeliveryObservation struct {
+	ID                 int64          `json:"id"`
+	ProjectID          int64          `json:"project_id"`
+	OutboxID           int64          `json:"outbox_id"`
+	EndpointID         int64          `json:"endpoint_id"`
+	EndpointSlug       string         `json:"endpoint_slug"`
+	EndpointTargetType string         `json:"endpoint_target_type"`
+	RecipientUserID    *int64         `json:"recipient_user_id,omitempty"`
+	EventType          string         `json:"event_type"`
+	RuleName           string         `json:"rule_name,omitempty"`
+	Status             string         `json:"status"`
+	Terminal           bool           `json:"terminal"`
+	AttemptCount       int            `json:"attempt_count"`
+	MaxAttempts        int            `json:"max_attempts"`
+	NextAttemptAt      string         `json:"next_attempt_at"`
+	FailureCode        string         `json:"failure_code,omitempty"`
+	LastError          string         `json:"last_error,omitempty"`
+	DeliveredAt        *string        `json:"delivered_at,omitempty"`
+	CreatedAt          string         `json:"created_at"`
+	UpdatedAt          string         `json:"updated_at"`
+	Payload            map[string]any `json:"payload"`
+	PayloadJSON        string         `json:"-"`
+	AuditEventID       *int64         `json:"audit_event_id,omitempty"`
+	AuditAction        string         `json:"audit_action,omitempty"`
+}
+
+// NotificationDeliveryObservationList is a bounded delivery observability page.
+type NotificationDeliveryObservationList struct {
+	Deliveries []NotificationDeliveryObservation `json:"deliveries"`
+	Total      int                               `json:"total"`
+	Limit      int                               `json:"limit"`
+	Offset     int                               `json:"offset"`
+}
+
 // AuditEvent is one append-only audit event returned by the project audit API.
 type AuditEvent struct {
 	ID              int64           `json:"id"`

@@ -200,6 +200,11 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("DELETE /api/v1/runners/{id}/credentials", h.authenticate(http.HandlerFunc(h.revokeRunnerCredentials)))
 	mux.Handle("POST /api/v1/runners/{id}/revoke", h.authenticate(http.HandlerFunc(h.revokeRunner)))
 	mux.Handle("GET /api/v1/projects/{project}/audit-events", h.authenticate(http.HandlerFunc(h.listProjectAuditEvents)))
+	mux.Handle("GET /api/v1/projects/{project}/audit-events/export", h.authenticate(http.HandlerFunc(h.exportProjectAuditEvents)))
+	mux.Handle("GET /api/v1/projects/{project}/notification-outbox", h.authenticate(http.HandlerFunc(h.listProjectNotificationOutbox)))
+	mux.Handle("GET /api/v1/projects/{project}/notification-deliveries", h.authenticate(http.HandlerFunc(h.listProjectNotificationDeliveries)))
+	mux.Handle("GET /api/v1/projects/{project}/notifications/outbox", h.authenticate(http.HandlerFunc(h.listProjectNotificationOutbox)))
+	mux.Handle("GET /api/v1/projects/{project}/notifications/deliveries", h.authenticate(http.HandlerFunc(h.listProjectNotificationDeliveries)))
 	mux.Handle("GET /api/v1/projects/{project}/webhooks", h.authenticate(http.HandlerFunc(h.listWebhookEndpoints)))
 	mux.Handle("POST /api/v1/projects/{project}/webhooks", h.authenticate(http.HandlerFunc(h.createWebhookEndpoint)))
 	mux.Handle("GET /api/v1/projects/{project}/webhooks/{slug}", h.authenticate(http.HandlerFunc(h.getWebhookEndpoint)))
@@ -807,22 +812,6 @@ func (h *Handler) getJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, job)
-}
-
-type auditEventsResponse struct {
-	Events []model.AuditEvent `json:"events"`
-}
-
-func (h *Handler) listProjectAuditEvents(w http.ResponseWriter, r *http.Request) {
-	events, err := h.service.ListProjectAuditEvents(r.Context(), requestActor(r), r.PathValue("project"), r.URL.Query().Get("action"))
-	if err != nil {
-		writeServiceError(w, err)
-		return
-	}
-	if events == nil {
-		events = []model.AuditEvent{}
-	}
-	writeJSON(w, http.StatusOK, auditEventsResponse{Events: events})
 }
 
 func (h *Handler) registerRunner(w http.ResponseWriter, r *http.Request) {
