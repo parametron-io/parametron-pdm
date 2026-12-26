@@ -21,6 +21,7 @@ are maintained in `parametron-docs`:
 
 | Topic | File |
 | --- | --- |
+| Production deployment, configuration, security, monitoring, backup scheduling, upgrades, and incident recovery | [Production Operations Runbook](production-operations-runbook.md) |
 | Phase 1 Hello CAD end-to-end proof and exit evidence | [Hello CAD End-to-End Proof](hello-cad-e2e.md) |
 | Repository architecture and subsystem invariants | [Architecture and Invariants](architecture.md) |
 | Local build, run, and storage layout | [Local Development](local-development.md) |

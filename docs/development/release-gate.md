@@ -1,5 +1,8 @@
 # Real Engine + FreeCAD PDM Release Gate
 
+> Part of [Release validation](production-operations-runbook.md#release-validation)
+> in the Production Operations Runbook.
+
 This is the explicit opt-in cross-repository release gate for the complete
 Parametron product path:
 

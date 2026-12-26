@@ -3,6 +3,11 @@
 This document covers building, running, and developing `parametron-pdm`
 locally.
 
+> Production deployment, configuration, security, monitoring, backup
+> scheduling, upgrades, rollback, and incident recovery are covered by the
+> [Production Operations Runbook](production-operations-runbook.md). This
+> document focuses on local development and endpoint workflows.
+
 ## Prerequisites
 
 - Go 1.26+ (provided by the Nix devShell)

@@ -133,5 +133,6 @@ concerns or later Phase 4 tasks.
 - [PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md)
 - [PDM Repository Architecture and Invariants](../development/architecture.md)
 - [Local Development](../development/local-development.md)
+- [Production Operations Runbook](../development/production-operations-runbook.md)
 - [Backup and Restore Runbook](../development/backup-restore-runbook.md)
 - [ADR 0024: Production User Authentication](0024-production-user-authentication.md)
