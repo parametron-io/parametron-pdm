@@ -19,10 +19,17 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   the PDM data directory. Never place bare Git repositories in object storage.
   See [ADR 0002](../decisions/0002-bare-git-and-object-storage.md).
 - **Object storage is immutable:** large CAD binaries and artifacts are
-  content-addressed by SHA-256 and never mutated in place. Implement storage
-  behind an `ObjectStorage` interface with a local adapter first; add
-  S3/MinIO without changing API contracts. See
-  [ADR 0002](../decisions/0002-bare-git-and-object-storage.md).
+  content-addressed by SHA-256 and never mutated in place. Storage sits behind
+  `objstore.Store`/`HealthChecker`/`URLSigner`; local filesystem is the default
+  and an S3/MinIO-compatible adapter uses content-addressed keys
+  `<aa>/<sha256>`, SigV4 signed requests/presigned PUT/GET URLs, bounded
+  retries/timeouts, digest verification, and deterministic error mapping.
+  Local mode keeps `/api/v1/objects/{sha256}` relative presigned URLs; S3 mode
+  emits direct presigned URLs in the same `upload_url`/`download_url` fields.
+  Quota/GC/backup/restore work through the adapter abstraction; operator
+  migration moves objects only via documented portable backup/restore steps.
+  See [ADR 0002](../decisions/0002-bare-git-and-object-storage.md) and
+  [ADR 0026](../decisions/0026-s3-object-storage-adapter.md).
 - **Locks live in the database:** lock records are global across the repository
   (no `branch` column) and stored in `file_locks`, never in Git.
 - **Check-in is write-ahead:** follow Prepare (DB) -> Git commit -> Finalize

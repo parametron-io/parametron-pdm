@@ -26,6 +26,7 @@ are maintained in `parametron-docs`:
 | Local build, run, and storage layout | [Local Development](local-development.md) |
 | Test layers and verification commands | [Testing Strategy](testing-strategy.md) |
 | Hybrid backup/restore operator runbook | [Backup and Restore Runbook](backup-restore-runbook.md) |
+| S3 object storage adapter configuration and local/remote migration | [Object Storage Adapter and Migration](object-storage-migration.md) |
 | SQLite storage and migration decisions | [ADR 0001](../decisions/0001-sqlite-storage.md) |
 | Bare Git and object storage separation | [ADR 0002](../decisions/0002-bare-git-and-object-storage.md) |
 | Check-in commit serialization and branch ref race handling | [ADR 0003](../decisions/0003-checkin-commit-serialization.md) |
@@ -51,6 +52,7 @@ are maintained in `parametron-docs`:
 | Hybrid backup and restore for SQLite, object storage, and bare Git | [ADR 0023](../decisions/0023-hybrid-backup-restore.md) |
 | Production user authentication, sessions, API tokens, and user administration | [ADR 0024](../decisions/0024-production-user-authentication.md) |
 | Production server configuration, topology, middleware hardening, and observability | [ADR 0025](../decisions/0025-production-server-configuration-and-observability.md) |
+| S3/MinIO-compatible object storage adapter and presigned URLs | [ADR 0026](../decisions/0026-s3-object-storage-adapter.md) |
 
 ## OpenAPI
 

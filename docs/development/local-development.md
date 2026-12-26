@@ -156,9 +156,42 @@ The default data directory layout is:
 <data-dir>/
   pdm.db            SQLite database (metadata, locks, intents, audits)
   git/              bare Git repositories (<repo-id>.git)
-  objects/          content-addressed object storage (<aa>/<sha256>)
-  presign.key       local HMAC key for presigned object URLs (0600, generated)
+  objects/          content-addressed local object storage (<aa>/<sha256>)
+  presign.key       local HMAC key for local PDM presigned URLs (0600, generated)
+  notification.key  notification endpoint encryption key (0600, generated)
 ```
+
+### S3/MinIO-Compatible Object Storage (Optional)
+
+`object_store` defaults to `local`. To use S3/MinIO-compatible object storage
+for content-addressed objects without changing API shapes, configure:
+
+```yaml
+object_store: "s3"
+s3_endpoint: "https://minio.example.internal:9000"  # or host:port + s3_use_tls
+s3_bucket: "parametron-pdm-objects"
+s3_region: "us-east-1"
+s3_access_key_id: "pdm-access-key"
+s3_secret_access_key_file: "/run/secrets/pdm-s3-secret"
+s3_path_style: true
+s3_use_tls: true
+s3_timeout: "30s"
+s3_retries: 3
+s3_presign_ttl: "15m"
+```
+
+Equivalent `PDM_*` env vars and flags exist (`PDM_OBJECT_STORE`,
+`PDM_S3_ENDPOINT`, `PDM_S3_BUCKET`, ..., `--object-store`, `--s3-endpoint`,
+`--s3-bucket`, `--s3-secret-access-key-file`, ...). Secret files follow the
+same single-token regular-file rules as other PDM secrets; direct and file
+secrets cannot both be set in one source. In S3 mode `upload_url` and
+`download_url` fields are direct SigV4 presigned URLs against the bucket;
+local `/api/v1/objects/{sha256}` endpoints remain the local-mode flow. SQLite
+and bare Git stay local under `<data-dir>`; local `objects/` is optional in
+S3 mode and `/readyz` checks the bucket. Backup/restore CLI accepts the same
+S3 flags and env defaults so operators can back up from or restore into S3.
+See [Object Storage Adapter and Migration](object-storage-migration.md) and
+[ADR 0026](../decisions/0026-s3-object-storage-adapter.md).
 
 ## Workspace Flow (Checkout / Check-in)
 

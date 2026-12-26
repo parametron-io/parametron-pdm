@@ -2185,6 +2185,7 @@ paths:
     post:
       operationId: createObjectUploadTarget
       summary: Create a presigned PUT target for content-addressed object upload
+      description: Returns a relative /api/v1/objects/{sha256}?expires=...&signature=... URL in local object-store mode, or a direct S3/MinIO SigV4 presigned PUT URL when object_store=s3. API shape is unchanged.
       requestBody:
         required: true
         content:
@@ -2249,7 +2250,8 @@ paths:
     put:
       operationId: putObject
       security: []
-      summary: Upload content through a presigned PUT URL
+      summary: Upload content through a local-mode presigned PUT URL
+      description: Local object-store mode endpoint. In s3 mode, upload_url points directly at the S3-compatible bucket with a SigV4 presigned PUT URL instead of this PDM endpoint.
       parameters:
         - name: expires
           in: query
@@ -2290,7 +2292,8 @@ paths:
     get:
       operationId: getObject
       security: []
-      summary: Download content through a presigned GET URL
+      summary: Download content through a local-mode presigned GET URL
+      description: Local object-store mode endpoint. In s3 mode, download_url fields point directly at the S3-compatible bucket with a SigV4 presigned GET URL instead of this PDM endpoint.
       parameters:
         - name: expires
           in: query
@@ -4826,6 +4829,7 @@ components:
           type: integer
         upload_url:
           type: string
+          description: PDM relative presigned URL in local mode, or direct S3 SigV4 presigned PUT URL in s3 mode
         expires_at:
           type: string
           format: date-time

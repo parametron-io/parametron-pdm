@@ -342,12 +342,15 @@ func (s *Service) CreateRunnerArtifactUploadTarget(
 	}); err != nil {
 		return UploadTarget{}, wrapQuotaStorageError(err)
 	}
-	expires, signature := s.presigner.Sign("PUT", digest, now)
+	uploadURL, expiresAt, err := s.signedObjectURL("PUT", digest, now)
+	if err != nil {
+		return UploadTarget{}, model.NewError("storage_failed", "artifact upload URL signing failed")
+	}
 	return UploadTarget{
 		SHA256:         digest,
 		SizeBytes:      sizeBytes,
-		UploadURL:      fmt.Sprintf("/api/v1/objects/%s?expires=%d&signature=%s", digest, expires, signature),
-		ExpiresAt:      time.Unix(expires, 0).UTC().Format(time.RFC3339),
+		UploadURL:      uploadURL,
+		ExpiresAt:      expiresAt.UTC().Format(time.RFC3339),
 		AlreadyPresent: alreadyPresent,
 	}, nil
 }

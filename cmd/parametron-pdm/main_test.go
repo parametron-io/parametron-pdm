@@ -2,15 +2,21 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"parametron/internal/pdm/config"
+	"parametron/internal/pdm/objstore"
+	"parametron/internal/pdm/objstore/s3test"
 )
 
 func TestNewHTTPServerConfiguresTimeouts(t *testing.T) {
@@ -27,6 +33,46 @@ func TestNewHTTPServerConfiguresTimeouts(t *testing.T) {
 		server.ReadHeaderTimeout != cfg.ReadHeaderTimeout || server.ReadTimeout != cfg.ReadTimeout ||
 		server.WriteTimeout != cfg.WriteTimeout || server.IdleTimeout != cfg.IdleTimeout {
 		t.Fatalf("newHTTPServer did not apply config: %+v", server)
+	}
+}
+
+func TestNewObjectStoreBuildsLocalAndS3Adapters(t *testing.T) {
+	dir := t.TempDir()
+	localDir := filepath.Join(dir, "objects")
+	if err := os.MkdirAll(localDir, 0o755); err != nil {
+		t.Fatalf("mkdir objects: %v", err)
+	}
+	localStore, localSigner, err := newObjectStore(config.Config{ObjectStoreBackend: "local"}, localDir)
+	if err != nil || localStore == nil || localSigner != nil {
+		t.Fatalf("local newObjectStore = %v signer=%v err=%v", localStore, localSigner, err)
+	}
+	if checker, ok := localStore.(objstore.HealthChecker); !ok || checker.Check(context.Background()) != nil {
+		t.Fatalf("local object store health check failed")
+	}
+
+	fake := s3test.New()
+	defer fake.Close()
+	cfg := config.Config{
+		ObjectStoreBackend: "s3", S3Endpoint: fake.URL(), S3Bucket: "pdm-objects",
+		S3Region: "us-east-1", S3AccessKeyID: "test-access", S3SecretAccessKey: "test-secret",
+		S3PathStyle: true, S3UseTLS: false, S3Timeout: 5 * time.Second, S3Retries: 0,
+		S3PresignTTL: 5 * time.Minute,
+	}
+	s3Store, s3Signer, err := newObjectStore(cfg, localDir)
+	if err != nil || s3Store == nil || s3Signer == nil {
+		t.Fatalf("s3 newObjectStore = %v signer=%v err=%v", s3Store, s3Signer, err)
+	}
+	if checker, ok := s3Store.(objstore.HealthChecker); !ok || checker.Check(context.Background()) != nil {
+		t.Fatalf("s3 object store health check failed")
+	}
+	sum := sha256.Sum256([]byte("main object"))
+	digest := hex.EncodeToString(sum[:])
+	url, _, err := s3Signer.PresignedURL("GET", digest, time.Now().UTC())
+	if err != nil || !strings.HasPrefix(url, fake.URL()+"/pdm-objects/") || !strings.Contains(url, "X-Amz-Signature=") {
+		t.Fatalf("s3 presigned URL = %q err=%v", url, err)
+	}
+	if _, _, err := newObjectStore(config.Config{ObjectStoreBackend: "unknown"}, localDir); err == nil {
+		t.Fatal("expected unsupported backend error")
 	}
 }
 
