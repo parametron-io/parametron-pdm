@@ -29,6 +29,12 @@ const (
 	MaxRequestBodyBytesLimit   = 64 << 20
 	DefaultRateLimitPerMinute  = 0
 	DefaultRateLimitBurst      = 60
+	DefaultObjectStoreBackend  = "local"
+	DefaultS3Region            = "us-east-1"
+	DefaultS3Timeout           = 30 * time.Second
+	DefaultS3Retries           = 3
+	DefaultS3PresignTTL        = 15 * time.Minute
+	S3PresignTTLLimit          = 7 * 24 * time.Hour
 
 	// BootstrapUsername and BootstrapEmail define the fixed Phase 1 bootstrap
 	// identity. The bootstrap identity is created idempotently at server start.
@@ -40,47 +46,75 @@ const (
 
 // Config holds the PDM server startup configuration.
 type Config struct {
-	ConfigFile          string
-	Addr                string
-	DataDir             string
-	DeploymentMode      string
-	BootstrapToken      string
-	BootstrapTokenFile  string
-	RunnerToken         string
-	RunnerTokenFile     string
-	PresignKeyFile      string
-	NotificationKeyFile string
-	ReadHeaderTimeout   time.Duration
-	ReadTimeout         time.Duration
-	WriteTimeout        time.Duration
-	IdleTimeout         time.Duration
-	ShutdownTimeout     time.Duration
-	MaxRequestBodyBytes int64
-	RateLimitPerMinute  int
-	RateLimitBurst      int
-	CORSAllowedOrigins  []string
-	Help                bool
+	ConfigFile            string
+	Addr                  string
+	DataDir               string
+	DeploymentMode        string
+	BootstrapToken        string
+	BootstrapTokenFile    string
+	RunnerToken           string
+	RunnerTokenFile       string
+	PresignKeyFile        string
+	NotificationKeyFile   string
+	ReadHeaderTimeout     time.Duration
+	ReadTimeout           time.Duration
+	WriteTimeout          time.Duration
+	IdleTimeout           time.Duration
+	ShutdownTimeout       time.Duration
+	MaxRequestBodyBytes   int64
+	RateLimitPerMinute    int
+	RateLimitBurst        int
+	CORSAllowedOrigins    []string
+	ObjectStoreBackend    string
+	S3Endpoint            string
+	S3Bucket              string
+	S3Region              string
+	S3AccessKeyID         string
+	S3SecretAccessKey     string
+	S3SecretAccessKeyFile string
+	S3SessionToken        string
+	S3SessionTokenFile    string
+	S3PathStyle           bool
+	S3UseTLS              bool
+	S3Timeout             time.Duration
+	S3Retries             int
+	S3PresignTTL          time.Duration
+	Help                  bool
 }
 
 type fileConfig struct {
-	Addr                *string  `yaml:"addr"`
-	DataDir             *string  `yaml:"data_dir"`
-	DeploymentMode      *string  `yaml:"deployment_mode"`
-	BootstrapToken      *string  `yaml:"bootstrap_token"`
-	BootstrapTokenFile  *string  `yaml:"bootstrap_token_file"`
-	RunnerToken         *string  `yaml:"runner_token"`
-	RunnerTokenFile     *string  `yaml:"runner_token_file"`
-	PresignKeyFile      *string  `yaml:"presign_key_file"`
-	NotificationKeyFile *string  `yaml:"notification_key_file"`
-	ReadHeaderTimeout   *string  `yaml:"read_header_timeout"`
-	ReadTimeout         *string  `yaml:"read_timeout"`
-	WriteTimeout        *string  `yaml:"write_timeout"`
-	IdleTimeout         *string  `yaml:"idle_timeout"`
-	ShutdownTimeout     *string  `yaml:"shutdown_timeout"`
-	MaxRequestBodyBytes *int64   `yaml:"max_request_body_bytes"`
-	RateLimitPerMinute  *int     `yaml:"rate_limit_per_minute"`
-	RateLimitBurst      *int     `yaml:"rate_limit_burst"`
-	CORSAllowedOrigins  []string `yaml:"cors_allowed_origins"`
+	Addr                  *string  `yaml:"addr"`
+	DataDir               *string  `yaml:"data_dir"`
+	DeploymentMode        *string  `yaml:"deployment_mode"`
+	BootstrapToken        *string  `yaml:"bootstrap_token"`
+	BootstrapTokenFile    *string  `yaml:"bootstrap_token_file"`
+	RunnerToken           *string  `yaml:"runner_token"`
+	RunnerTokenFile       *string  `yaml:"runner_token_file"`
+	PresignKeyFile        *string  `yaml:"presign_key_file"`
+	NotificationKeyFile   *string  `yaml:"notification_key_file"`
+	ReadHeaderTimeout     *string  `yaml:"read_header_timeout"`
+	ReadTimeout           *string  `yaml:"read_timeout"`
+	WriteTimeout          *string  `yaml:"write_timeout"`
+	IdleTimeout           *string  `yaml:"idle_timeout"`
+	ShutdownTimeout       *string  `yaml:"shutdown_timeout"`
+	MaxRequestBodyBytes   *int64   `yaml:"max_request_body_bytes"`
+	RateLimitPerMinute    *int     `yaml:"rate_limit_per_minute"`
+	RateLimitBurst        *int     `yaml:"rate_limit_burst"`
+	CORSAllowedOrigins    []string `yaml:"cors_allowed_origins"`
+	ObjectStoreBackend    *string  `yaml:"object_store"`
+	S3Endpoint            *string  `yaml:"s3_endpoint"`
+	S3Bucket              *string  `yaml:"s3_bucket"`
+	S3Region              *string  `yaml:"s3_region"`
+	S3AccessKeyID         *string  `yaml:"s3_access_key_id"`
+	S3SecretAccessKey     *string  `yaml:"s3_secret_access_key"`
+	S3SecretAccessKeyFile *string  `yaml:"s3_secret_access_key_file"`
+	S3SessionToken        *string  `yaml:"s3_session_token"`
+	S3SessionTokenFile    *string  `yaml:"s3_session_token_file"`
+	S3PathStyle           *bool    `yaml:"s3_path_style"`
+	S3UseTLS              *bool    `yaml:"s3_use_tls"`
+	S3Timeout             *string  `yaml:"s3_timeout"`
+	S3Retries             *int     `yaml:"s3_retries"`
+	S3PresignTTL          *string  `yaml:"s3_presign_ttl"`
 }
 
 func defaultConfig() Config {
@@ -97,6 +131,13 @@ func defaultConfig() Config {
 		RateLimitPerMinute:  DefaultRateLimitPerMinute,
 		RateLimitBurst:      DefaultRateLimitBurst,
 		CORSAllowedOrigins:  []string{},
+		ObjectStoreBackend:  DefaultObjectStoreBackend,
+		S3Region:            DefaultS3Region,
+		S3PathStyle:         true,
+		S3UseTLS:            true,
+		S3Timeout:           DefaultS3Timeout,
+		S3Retries:           DefaultS3Retries,
+		S3PresignTTL:        DefaultS3PresignTTL,
 	}
 }
 
@@ -126,6 +167,20 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	flags.IntVar(&flagCfg.RateLimitBurst, "rate-limit-burst", flagCfg.RateLimitBurst, "Per-client-IP rate-limit token bucket burst")
 	corsDefault := ""
 	flags.StringVar(&corsDefault, "cors-allowed-origins", "", "Comma-separated allowed CORS origins (exact origins or *)")
+	flags.StringVar(&flagCfg.ObjectStoreBackend, "object-store", flagCfg.ObjectStoreBackend, "Object storage backend (local|s3)")
+	flags.StringVar(&flagCfg.S3Endpoint, "s3-endpoint", "", "S3-compatible endpoint URL or host:port")
+	flags.StringVar(&flagCfg.S3Bucket, "s3-bucket", "", "S3-compatible bucket name")
+	flags.StringVar(&flagCfg.S3Region, "s3-region", flagCfg.S3Region, "S3-compatible signing region")
+	flags.StringVar(&flagCfg.S3AccessKeyID, "s3-access-key-id", "", "S3 access key id (prefer secret references for secret keys)")
+	flags.StringVar(&flagCfg.S3SecretAccessKey, "s3-secret-access-key", "", "S3 secret access key (prefer --s3-secret-access-key-file or env)")
+	flags.StringVar(&flagCfg.S3SecretAccessKeyFile, "s3-secret-access-key-file", "", "File containing the S3 secret access key")
+	flags.StringVar(&flagCfg.S3SessionToken, "s3-session-token", "", "S3 session token (prefer --s3-session-token-file or env)")
+	flags.StringVar(&flagCfg.S3SessionTokenFile, "s3-session-token-file", "", "File containing the S3 session token")
+	flags.BoolVar(&flagCfg.S3PathStyle, "s3-path-style", flagCfg.S3PathStyle, "Use path-style S3 addressing")
+	flags.BoolVar(&flagCfg.S3UseTLS, "s3-use-tls", flagCfg.S3UseTLS, "Use TLS when S3 endpoint has no scheme")
+	flags.DurationVar(&flagCfg.S3Timeout, "s3-timeout", flagCfg.S3Timeout, "S3 per-request timeout")
+	flags.IntVar(&flagCfg.S3Retries, "s3-retries", flagCfg.S3Retries, "S3 retry attempts for transient failures")
+	flags.DurationVar(&flagCfg.S3PresignTTL, "s3-presign-ttl", flagCfg.S3PresignTTL, "S3 presigned URL lifetime")
 	flags.BoolVar(&flagCfg.Help, "help", false, "Print help and exit")
 
 	if err := flags.Parse(args); err != nil {
@@ -242,6 +297,50 @@ func applyFileConfig(cfg *Config, file fileConfig) {
 	if file.CORSAllowedOrigins != nil {
 		cfg.CORSAllowedOrigins = append([]string{}, file.CORSAllowedOrigins...)
 	}
+	if file.ObjectStoreBackend != nil {
+		cfg.ObjectStoreBackend = strings.TrimSpace(*file.ObjectStoreBackend)
+	}
+	for _, entry := range []struct {
+		raw    *string
+		target *string
+	}{
+		{file.S3Endpoint, &cfg.S3Endpoint},
+		{file.S3Bucket, &cfg.S3Bucket},
+		{file.S3Region, &cfg.S3Region},
+		{file.S3AccessKeyID, &cfg.S3AccessKeyID},
+		{file.S3SecretAccessKey, &cfg.S3SecretAccessKey},
+		{file.S3SecretAccessKeyFile, &cfg.S3SecretAccessKeyFile},
+		{file.S3SessionToken, &cfg.S3SessionToken},
+		{file.S3SessionTokenFile, &cfg.S3SessionTokenFile},
+	} {
+		if entry.raw != nil {
+			*entry.target = strings.TrimSpace(*entry.raw)
+		}
+	}
+	if file.S3PathStyle != nil {
+		cfg.S3PathStyle = *file.S3PathStyle
+	}
+	if file.S3UseTLS != nil {
+		cfg.S3UseTLS = *file.S3UseTLS
+	}
+	for _, entry := range []struct {
+		raw    *string
+		target *time.Duration
+	}{
+		{file.S3Timeout, &cfg.S3Timeout},
+		{file.S3PresignTTL, &cfg.S3PresignTTL},
+	} {
+		if entry.raw != nil {
+			if parsed, err := time.ParseDuration(strings.TrimSpace(*entry.raw)); err == nil {
+				*entry.target = parsed
+			} else {
+				*entry.target = -1
+			}
+		}
+	}
+	if file.S3Retries != nil {
+		cfg.S3Retries = *file.S3Retries
+	}
 }
 
 func envString(lookup func(string) (string, bool), key string) (string, bool) {
@@ -315,6 +414,63 @@ func applyEnvConfig(cfg *Config, lookup func(string) (string, bool)) error {
 	}
 	if value, ok := envString(lookup, "PDM_CORS_ALLOWED_ORIGINS"); ok {
 		cfg.CORSAllowedOrigins = splitOrigins(value)
+	}
+	if value, ok := envString(lookup, "PDM_OBJECT_STORE"); ok {
+		cfg.ObjectStoreBackend = value
+	}
+	for _, entry := range []struct {
+		env    string
+		target *string
+	}{
+		{"PDM_S3_ENDPOINT", &cfg.S3Endpoint},
+		{"PDM_S3_BUCKET", &cfg.S3Bucket},
+		{"PDM_S3_REGION", &cfg.S3Region},
+		{"PDM_S3_ACCESS_KEY_ID", &cfg.S3AccessKeyID},
+	} {
+		if value, ok := envString(lookup, entry.env); ok {
+			*entry.target = value
+		}
+	}
+	if err := applySecretEnv(lookup, "PDM_S3_SECRET_ACCESS_KEY", "PDM_S3_SECRET_ACCESS_KEY_FILE", &cfg.S3SecretAccessKey, &cfg.S3SecretAccessKeyFile); err != nil {
+		return err
+	}
+	if err := applySecretEnv(lookup, "PDM_S3_SESSION_TOKEN", "PDM_S3_SESSION_TOKEN_FILE", &cfg.S3SessionToken, &cfg.S3SessionTokenFile); err != nil {
+		return err
+	}
+	if value, ok := envString(lookup, "PDM_S3_PATH_STYLE"); ok {
+		parsed, err := strconv.ParseBool(value)
+		if err != nil {
+			return errors.New("PDM_S3_PATH_STYLE must be a boolean")
+		}
+		cfg.S3PathStyle = parsed
+	}
+	if value, ok := envString(lookup, "PDM_S3_USE_TLS"); ok {
+		parsed, err := strconv.ParseBool(value)
+		if err != nil {
+			return errors.New("PDM_S3_USE_TLS must be a boolean")
+		}
+		cfg.S3UseTLS = parsed
+	}
+	if value, ok := envString(lookup, "PDM_S3_TIMEOUT"); ok {
+		parsed, err := time.ParseDuration(value)
+		if err != nil {
+			return errors.New("PDM_S3_TIMEOUT must be a valid duration")
+		}
+		cfg.S3Timeout = parsed
+	}
+	if value, ok := envString(lookup, "PDM_S3_RETRIES"); ok {
+		parsed, err := strconv.Atoi(value)
+		if err != nil {
+			return errors.New("PDM_S3_RETRIES must be an integer")
+		}
+		cfg.S3Retries = parsed
+	}
+	if value, ok := envString(lookup, "PDM_S3_PRESIGN_TTL"); ok {
+		parsed, err := time.ParseDuration(value)
+		if err != nil {
+			return errors.New("PDM_S3_PRESIGN_TTL must be a valid duration")
+		}
+		cfg.S3PresignTTL = parsed
 	}
 	return nil
 }
@@ -397,6 +553,50 @@ func applyFlagOverrides(cfg *Config, flagCfg Config, visited map[string]bool, co
 	}
 	if visited["cors-allowed-origins"] {
 		cfg.CORSAllowedOrigins = splitOrigins(corsRaw)
+	}
+	setString("object-store", &cfg.ObjectStoreBackend, flagCfg.ObjectStoreBackend)
+	setString("s3-endpoint", &cfg.S3Endpoint, flagCfg.S3Endpoint)
+	setString("s3-bucket", &cfg.S3Bucket, flagCfg.S3Bucket)
+	setString("s3-region", &cfg.S3Region, flagCfg.S3Region)
+	setString("s3-access-key-id", &cfg.S3AccessKeyID, flagCfg.S3AccessKeyID)
+	if visited["s3-secret-access-key"] || visited["s3-secret-access-key-file"] {
+		if visited["s3-secret-access-key"] && visited["s3-secret-access-key-file"] {
+			return errors.New("--s3-secret-access-key and --s3-secret-access-key-file cannot both be set")
+		}
+		cfg.S3SecretAccessKey = ""
+		cfg.S3SecretAccessKeyFile = ""
+		if visited["s3-secret-access-key"] {
+			cfg.S3SecretAccessKey = flagCfg.S3SecretAccessKey
+		} else {
+			cfg.S3SecretAccessKeyFile = strings.TrimSpace(flagCfg.S3SecretAccessKeyFile)
+		}
+	}
+	if visited["s3-session-token"] || visited["s3-session-token-file"] {
+		if visited["s3-session-token"] && visited["s3-session-token-file"] {
+			return errors.New("--s3-session-token and --s3-session-token-file cannot both be set")
+		}
+		cfg.S3SessionToken = ""
+		cfg.S3SessionTokenFile = ""
+		if visited["s3-session-token"] {
+			cfg.S3SessionToken = flagCfg.S3SessionToken
+		} else {
+			cfg.S3SessionTokenFile = strings.TrimSpace(flagCfg.S3SessionTokenFile)
+		}
+	}
+	if visited["s3-path-style"] {
+		cfg.S3PathStyle = flagCfg.S3PathStyle
+	}
+	if visited["s3-use-tls"] {
+		cfg.S3UseTLS = flagCfg.S3UseTLS
+	}
+	if visited["s3-timeout"] {
+		cfg.S3Timeout = flagCfg.S3Timeout
+	}
+	if visited["s3-retries"] {
+		cfg.S3Retries = flagCfg.S3Retries
+	}
+	if visited["s3-presign-ttl"] {
+		cfg.S3PresignTTL = flagCfg.S3PresignTTL
 	}
 	return nil
 }
@@ -515,7 +715,99 @@ func resolveConfig(cfg *Config) error {
 		normalizedOrigins = append(normalizedOrigins, normalized)
 	}
 	cfg.CORSAllowedOrigins = normalizedOrigins
+	cfg.ObjectStoreBackend = strings.ToLower(strings.TrimSpace(cfg.ObjectStoreBackend))
+	if cfg.ObjectStoreBackend == "" {
+		cfg.ObjectStoreBackend = DefaultObjectStoreBackend
+	}
+	switch cfg.ObjectStoreBackend {
+	case "local":
+	case "s3":
+		cfg.S3Endpoint = strings.TrimSpace(cfg.S3Endpoint)
+		cfg.S3Bucket = strings.TrimSpace(cfg.S3Bucket)
+		cfg.S3Region = strings.TrimSpace(cfg.S3Region)
+		if cfg.S3Region == "" {
+			cfg.S3Region = DefaultS3Region
+		}
+		cfg.S3AccessKeyID = strings.TrimSpace(cfg.S3AccessKeyID)
+		if cfg.S3Endpoint == "" {
+			return errors.New("s3-endpoint is required when object-store is s3")
+		}
+		if cfg.S3Bucket == "" {
+			return errors.New("s3-bucket is required when object-store is s3")
+		}
+		if cfg.S3AccessKeyID == "" {
+			return errors.New("s3-access-key-id is required when object-store is s3")
+		}
+		if cfg.S3SecretAccessKey != "" && cfg.S3SecretAccessKeyFile != "" {
+			return errors.New("configure either s3-secret-access-key or s3-secret-access-key-file, not both")
+		}
+		if cfg.S3SecretAccessKeyFile != "" {
+			secret, err := readSecretFile(cfg.S3SecretAccessKeyFile, "s3-secret-access-key-file")
+			if err != nil {
+				return err
+			}
+			cfg.S3SecretAccessKey = secret
+		}
+		if strings.TrimSpace(cfg.S3SecretAccessKey) == "" {
+			return errors.New("s3-secret-access-key or s3-secret-access-key-file must not be empty")
+		}
+		if cfg.S3SessionToken != "" && cfg.S3SessionTokenFile != "" {
+			return errors.New("configure either s3-session-token or s3-session-token-file, not both")
+		}
+		if cfg.S3SessionTokenFile != "" {
+			token, err := readSecretFile(cfg.S3SessionTokenFile, "s3-session-token-file")
+			if err != nil {
+				return err
+			}
+			cfg.S3SessionToken = token
+		}
+		endpoint := cfg.S3Endpoint
+		if !strings.Contains(endpoint, "://") {
+			scheme := "https"
+			if !cfg.S3UseTLS {
+				scheme = "http"
+			}
+			endpoint = scheme + "://" + endpoint
+		}
+		parsed, err := url.Parse(endpoint)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" ||
+			parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Path != "" && parsed.Path != "/") {
+			return errors.New("s3-endpoint must be an http(s) URL or host:port without path/query")
+		}
+		cfg.S3UseTLS = parsed.Scheme == "https"
+		cfg.S3Endpoint = parsed.Scheme + "://" + parsed.Host
+		if cfg.S3Timeout <= 0 {
+			return errors.New("s3-timeout must be positive")
+		}
+		if cfg.S3Retries < 0 {
+			return errors.New("s3-retries must be non-negative")
+		}
+		if cfg.S3PresignTTL <= 0 || cfg.S3PresignTTL > S3PresignTTLLimit {
+			return errors.New("s3-presign-ttl must be positive and no more than 7 days")
+		}
+		if !s3BucketNameValid(cfg.S3Bucket) {
+			return errors.New("s3-bucket is invalid")
+		}
+	default:
+		return errors.New("object-store must be local or s3")
+	}
 	return nil
+}
+
+func s3BucketNameValid(bucket string) bool {
+	if len(bucket) == 0 || len(bucket) > 63 {
+		return false
+	}
+	for i, char := range bucket {
+		if (char >= 'a' && char <= 'z') || (char >= '0' && char <= '9') || char == '.' || char == '-' || char == '_' {
+			continue
+		}
+		if i == 0 && char >= 'A' && char <= 'Z' {
+			continue
+		}
+		return false
+	}
+	return !strings.Contains(bucket, "..") && !strings.HasPrefix(bucket, ".") && !strings.HasSuffix(bucket, ".")
 }
 
 func readSecretFile(path, name string) (string, error) {

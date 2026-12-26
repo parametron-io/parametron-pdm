@@ -235,3 +235,142 @@ func TestParseEnvSecretConflictAndEnvOnlyTokens(t *testing.T) {
 		t.Fatalf("env-only config = %+v err=%v", cfg, err)
 	}
 }
+
+func TestParseS3ObjectStoreConfigurationAndPrecedence(t *testing.T) {
+	dir := t.TempDir()
+	secretFile := writeConfigTestFile(t, dir, "s3-secret", "config-s3-secret\n")
+	sessionFile := writeConfigTestFile(t, dir, "s3-session", "config-session-token\n")
+	envSecretFile := writeConfigTestFile(t, dir, "s3-env-secret", "env-s3-secret\n")
+	configPath := writeConfigTestFile(t, dir, "s3.yaml", `object_store: "s3"
+s3_endpoint: "minio.internal:9000"
+s3_bucket: "pdm-config-bucket"
+s3_region: "eu-central-1"
+s3_access_key_id: "config-access"
+s3_secret_access_key_file: "`+secretFile+`"
+s3_session_token_file: "`+sessionFile+`"
+s3_path_style: true
+s3_use_tls: false
+s3_timeout: "12s"
+s3_retries: 4
+s3_presign_ttl: "10m"
+`)
+	cfg, err := Parse([]string{"--config", configPath, "--bootstrap-token", "boot", "--runner-token", "runner"}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("Parse S3 file: %v", err)
+	}
+	if cfg.ObjectStoreBackend != "s3" || cfg.S3Endpoint != "http://minio.internal:9000" ||
+		cfg.S3Bucket != "pdm-config-bucket" || cfg.S3Region != "eu-central-1" ||
+		cfg.S3AccessKeyID != "config-access" || cfg.S3SecretAccessKey != "config-s3-secret" ||
+		cfg.S3SessionToken != "config-session-token" || !cfg.S3PathStyle || cfg.S3UseTLS ||
+		cfg.S3Timeout != 12*time.Second || cfg.S3Retries != 4 || cfg.S3PresignTTL != 10*time.Minute {
+		t.Fatalf("unexpected S3 file config: %+v", cfg)
+	}
+	if cfg.ObjectStoreBackend == "s3" && strings.Contains(cfg.S3SecretAccessKey, "\n") {
+		t.Fatal("secret file token was not trimmed")
+	}
+
+	t.Setenv("PDM_S3_BUCKET", "pdm-env-bucket")
+	t.Setenv("PDM_S3_ENDPOINT", "https://minio.example.test:9443")
+	t.Setenv("PDM_S3_SECRET_ACCESS_KEY_FILE", envSecretFile)
+	t.Setenv("PDM_S3_PATH_STYLE", "false")
+	t.Setenv("PDM_S3_TIMEOUT", "9s")
+	cfg, err = Parse([]string{
+		"--config", configPath,
+		"--bootstrap-token", "boot", "--runner-token", "runner",
+		"--s3-bucket", "pdm-flag-bucket",
+		"--s3-retries", "1",
+		"--s3-access-key-id", "flag-access",
+	}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("Parse S3 precedence: %v", err)
+	}
+	if cfg.S3Endpoint != "https://minio.example.test:9443" || !cfg.S3UseTLS ||
+		cfg.S3Bucket != "pdm-flag-bucket" || cfg.S3SecretAccessKey != "env-s3-secret" ||
+		cfg.S3AccessKeyID != "flag-access" || cfg.S3PathStyle || cfg.S3Timeout != 9*time.Second ||
+		cfg.S3Retries != 1 {
+		t.Fatalf("unexpected S3 precedence config: %+v", cfg)
+	}
+	// Direct env secret conflicts with env secret file.
+	t.Setenv("PDM_S3_SECRET_ACCESS_KEY", "direct-secret")
+	if _, err := Parse([]string{
+		"--bootstrap-token", "boot", "--runner-token", "runner",
+		"--object-store", "s3", "--s3-endpoint", "http://minio", "--s3-bucket", "pdm-bucket",
+		"--s3-access-key-id", "access",
+	}, &bytes.Buffer{}); err == nil {
+		t.Fatal("expected env secret/secret-file conflict")
+	}
+	unsetEnvForTest(t, "PDM_S3_SECRET_ACCESS_KEY")
+	unsetEnvForTest(t, "PDM_S3_SECRET_ACCESS_KEY_FILE")
+	for _, key := range []string{"PDM_S3_BUCKET", "PDM_S3_ENDPOINT", "PDM_S3_PATH_STYLE", "PDM_S3_TIMEOUT"} {
+		unsetEnvForTest(t, key)
+	}
+	// Flags alone can configure S3; default presign ttl and region apply.
+	cfg, err = Parse([]string{
+		"--bootstrap-token", "boot", "--runner-token", "runner",
+		"--object-store", "s3", "--s3-endpoint", "http://127.0.0.1:9000", "--s3-bucket", "pdm-bucket",
+		"--s3-access-key-id", "access", "--s3-secret-access-key", "secret-value",
+	}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("Parse S3 flags: %v", err)
+	}
+	if cfg.S3Region != DefaultS3Region || cfg.S3Timeout != DefaultS3Timeout ||
+		cfg.S3Retries != DefaultS3Retries || cfg.S3PresignTTL != DefaultS3PresignTTL ||
+		!cfg.S3PathStyle || cfg.S3UseTLS || cfg.S3Endpoint != "http://127.0.0.1:9000" {
+		t.Fatalf("unexpected S3 flag defaults: %+v", cfg)
+	}
+}
+
+func TestParseRejectsInvalidS3Configuration(t *testing.T) {
+	dir := t.TempDir()
+	emptySecret := writeConfigTestFile(t, dir, "empty-secret", " \n")
+	base := []string{
+		"--object-store", "s3", "--s3-endpoint", "http://127.0.0.1:9000", "--s3-bucket", "pdm-bucket",
+		"--s3-access-key-id", "access", "--s3-secret-access-key", "secret-value",
+	}
+	with := func(extra ...string) []string {
+		return append(append([]string{}, base...), extra...)
+	}
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"bad backend", []string{"--object-store", "gcs", "--bootstrap-token", "b", "--runner-token", "r"}},
+		{"missing endpoint", []string{"--object-store", "s3", "--s3-bucket", "pdm-bucket", "--s3-access-key-id", "a", "--s3-secret-access-key", "s"}},
+		{"missing bucket", []string{"--object-store", "s3", "--s3-endpoint", "http://minio", "--s3-access-key-id", "a", "--s3-secret-access-key", "s"}},
+		{"missing access key", []string{"--object-store", "s3", "--s3-endpoint", "http://minio", "--s3-bucket", "pdm-bucket", "--s3-secret-access-key", "s"}},
+		{"missing secret", []string{"--object-store", "s3", "--s3-endpoint", "http://minio", "--s3-bucket", "pdm-bucket", "--s3-access-key-id", "a"}},
+		{"bad endpoint scheme", with("--s3-endpoint", "ftp://minio")},
+		{"endpoint path", with("--s3-endpoint", "http://minio/path")},
+		{"endpoint query", with("--s3-endpoint", "http://minio?x=1")},
+		{"bad bucket", with("--s3-bucket", "Bad Bucket")},
+		{"zero timeout", with("--s3-timeout", "0s")},
+		{"negative retries", with("--s3-retries", "-1")},
+		{"zero presign ttl", with("--s3-presign-ttl", "0s")},
+		{"long presign ttl", with("--s3-presign-ttl", "8d")},
+		{"both secret flags", with("--s3-secret-access-key-file", writeConfigTestFile(t, dir, "s3-secret", "secret\n"))},
+		{"empty secret file", []string{
+			"--object-store", "s3", "--s3-endpoint", "http://minio", "--s3-bucket", "pdm-bucket",
+			"--s3-access-key-id", "a", "--s3-secret-access-key-file", emptySecret,
+		}},
+		{"both session flags", with(
+			"--s3-session-token", "token",
+			"--s3-session-token-file", writeConfigTestFile(t, dir, "session", "session\n"),
+		)},
+		{"invalid file secret/session conflict", []string{"--config", writeConfigTestFile(t, dir, "bad.yaml", `object_store: s3
+s3_endpoint: "http://minio"
+s3_bucket: "pdm-bucket"
+s3_access_key_id: "a"
+s3_secret_access_key: "direct"
+s3_secret_access_key_file: "`+writeConfigTestFile(t, dir, "secret2", "secret\n")+`"
+`), "--bootstrap-token", "b", "--runner-token", "r"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Parse(tc.args, &bytes.Buffer{}); err == nil {
+				t.Fatalf("expected S3 config error for %s args=%v", tc.name, tc.args)
+			} else if strings.Contains(err.Error(), "secret-value") {
+				t.Fatalf("error leaked secret: %v", err)
+			}
+		})
+	}
+}

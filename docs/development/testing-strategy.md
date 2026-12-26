@@ -40,7 +40,17 @@ real CAD runtime, an external database, or network access.
   ref CAS, ancestry/diff queries, and commit lookup by intent trailer.
 - `internal/pdm/objstore`: immutable content-addressed local storage
   (`<aa>/<sha256>`), digest verification, read-only objects, deterministic
-  listing, presigned URL signing/verification/expiry, and key file handling.
+  listing, presigned URL signing/verification/expiry, and key file handling;
+  S3/MinIO-compatible adapter tests use local `httptest` fakes covering SigV4
+  header and presigned query verification, content-addressed key layout,
+  immutability, digest/corruption rejection, paginated List, retries/timeouts/
+  cancellation/error mapping, path-style/virtual-host URL construction, TLS,
+  and deterministic presigned PUT/GET flows.
+- Service S3 integration coverage: direct presigned workspace download URLs,
+  presigned upload targets, quota rejection/reservation, and orphan GC through
+  S3 List/Delete; backup/restore tests cover S3 source backup, S3 target
+  restore, CLI S3 flags/secret-file references, and config tests cover S3
+  precedence/validation.
 - `internal/pdm/store`: bootstrap identity idempotency, project/repository
   persistence, deterministic slug ordering, duplicate conflicts, transactional
   rollback, atomic global file locks, expired-lock reclamation, write-ahead

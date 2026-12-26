@@ -46,7 +46,8 @@ and rotatable break-glass bootstrap credentials, file/environment/flag server
 configuration with single-node topology validation, bounded HTTP timeouts/CORS/
 rate-limit/body middleware, request correlation/structured access logs,
 liveness/readiness endpoints, bounded Prometheus metrics, graceful shutdown,
-and append-only audit events. The canonical design and ownership documents live in
+local and S3/MinIO-compatible object storage adapters with direct presigned
+upload/download URLs, and append-only audit events. The canonical design and ownership documents live in
 `parametron-docs`:
 
 - [PDM Design Manifest](https://github.com/parametron-io/parametron-docs/blob/main/docs/pdm/manifest.md)

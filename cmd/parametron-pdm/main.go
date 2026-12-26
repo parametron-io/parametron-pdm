@@ -71,23 +71,29 @@ func run(args []string) error {
 	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "git"), 0o755); err != nil {
 		return fmt.Errorf("create git data directory: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "objects"), 0o755); err != nil {
-		return fmt.Errorf("create object data directory: %w", err)
+	if cfg.ObjectStoreBackend == "local" {
+		if err := os.MkdirAll(filepath.Join(cfg.DataDir, "objects"), 0o755); err != nil {
+			return fmt.Errorf("create object data directory: %w", err)
+		}
 	}
 	presignKey, err := objstore.LoadOrCreateKey(cfg.PresignKeyFile)
 	if err != nil {
 		return fmt.Errorf("load presign key: %w", err)
 	}
-	objects := objstore.NewLocal(filepath.Join(cfg.DataDir, "objects"))
+	objects, objectURLSigner, err := newObjectStore(cfg, filepath.Join(cfg.DataDir, "objects"))
+	if err != nil {
+		return fmt.Errorf("configure object storage: %w", err)
+	}
 	notificationKey, err := objstore.LoadOrCreateKey(cfg.NotificationKeyFile)
 	if err != nil {
 		return fmt.Errorf("load notification key: %w", err)
 	}
-	pdmService := service.NewWithNotificationKey(
+	pdmService := service.NewWithObjectURLSigner(
 		pdmStore,
 		filepath.Join(cfg.DataDir, "git"),
 		objects,
 		objstore.NewPresigner(presignKey, objstore.DefaultPresignTTL),
+		objectURLSigner,
 		notificationKey,
 	)
 	if err := pdmService.EnsureBootstrapCredential(ctx, cfg.BootstrapToken, bootstrapUser); err != nil {
@@ -100,10 +106,15 @@ func run(args []string) error {
 		if err := db.PingContext(checkCtx); err != nil {
 			return errors.New("database unavailable")
 		}
-		for _, directory := range []string{cfg.DataDir, filepath.Join(cfg.DataDir, "git"), filepath.Join(cfg.DataDir, "objects")} {
+		for _, directory := range []string{cfg.DataDir, filepath.Join(cfg.DataDir, "git")} {
 			info, err := os.Stat(directory)
 			if err != nil || !info.IsDir() {
 				return errors.New("storage directory unavailable")
+			}
+		}
+		if checker, ok := objects.(objstore.HealthChecker); ok {
+			if err := checker.Check(checkCtx); err != nil {
+				return errors.New("object storage unavailable")
 			}
 		}
 		return nil
@@ -137,8 +148,36 @@ func run(args []string) error {
 		"maxRequestBodyBytes", cfg.MaxRequestBodyBytes,
 		"rateLimitPerMinute", cfg.RateLimitPerMinute,
 		"corsOrigins", len(cfg.CORSAllowedOrigins),
+		"objectStore", cfg.ObjectStoreBackend,
 	)
 	return serveHTTPServer(ctx, server, listener, cfg.ShutdownTimeout, slog.Default())
+}
+
+func newObjectStore(cfg config.Config, localObjectsDir string) (objstore.Store, objstore.URLSigner, error) {
+	switch cfg.ObjectStoreBackend {
+	case "", "local":
+		return objstore.NewLocal(localObjectsDir), nil, nil
+	case "s3":
+		store, err := objstore.NewS3(objstore.S3Config{
+			Endpoint:        cfg.S3Endpoint,
+			Bucket:          cfg.S3Bucket,
+			Region:          cfg.S3Region,
+			AccessKeyID:     cfg.S3AccessKeyID,
+			SecretAccessKey: cfg.S3SecretAccessKey,
+			SessionToken:    cfg.S3SessionToken,
+			PathStyle:       cfg.S3PathStyle,
+			UseTLS:          cfg.S3UseTLS,
+			Timeout:         cfg.S3Timeout,
+			Retries:         cfg.S3Retries,
+			PresignTTL:      cfg.S3PresignTTL,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		return store, objstore.NewS3Presigner(store, cfg.S3PresignTTL), nil
+	default:
+		return nil, nil, fmt.Errorf("unsupported object store backend %q", cfg.ObjectStoreBackend)
+	}
 }
 
 func newHTTPServer(cfg config.Config, handler http.Handler) *http.Server {

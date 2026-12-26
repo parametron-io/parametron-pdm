@@ -23,6 +23,13 @@ var (
 	ErrPresignExpired = errors.New("presigned URL expired")
 )
 
+// URLSigner produces presigned object URLs for upload/download flows. Local
+// mode returns PDM API relative URLs signed with the local HMAC key; S3 mode
+// returns direct S3-compatible SigV4 presigned URLs.
+type URLSigner interface {
+	PresignedURL(method, digest string, at time.Time) (string, time.Time, error)
+}
+
 // Presigner creates and verifies HMAC-signed local presigned URLs. This is the
 // local-mode realization of ServeDirectURL; an S3/MinIO adapter can replace it
 // later behind the same contract.
@@ -39,6 +46,21 @@ func NewPresigner(key []byte, ttl time.Duration) *Presigner {
 	copied := make([]byte, len(key))
 	copy(copied, key)
 	return &Presigner{key: copied, ttl: ttl}
+}
+
+// PresignedURL returns the local PDM object URL and its expiry for method and
+// digest. The URL is relative to the PDM API origin, preserving existing
+// /api/v1/objects/{sha256} upload/download flows.
+func (p *Presigner) PresignedURL(method, digest string, at time.Time) (string, time.Time, error) {
+	if !digestPattern.MatchString(digest) {
+		return "", time.Time{}, ErrInvalidDigest
+	}
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	expires, signature := p.Sign(method, digest, at)
+	return fmt.Sprintf("/api/v1/objects/%s?expires=%d&signature=%s", digest, expires, signature),
+		time.Unix(expires, 0).UTC(), nil
 }
 
 // Sign returns the expiry unix timestamp and signature for method and digest.

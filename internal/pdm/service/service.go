@@ -27,6 +27,7 @@ type Service struct {
 	gitRoot          string
 	objects          objstore.Store
 	presigner        *objstore.Presigner
+	urlSigner        objstore.URLSigner
 	locks            *branchLocker
 	pickSemaphore    chan struct{}
 	notifications    *notificationHub
@@ -45,6 +46,14 @@ func New(st *store.Store, gitRoot string, objects objstore.Store, presigner *obj
 // endpoint encryption key material (derived to an AES-256 key). Production
 // servers load a persistent key file; nil generates an ephemeral key.
 func NewWithNotificationKey(st *store.Store, gitRoot string, objects objstore.Store, presigner *objstore.Presigner, notificationKey []byte) *Service {
+	return NewWithObjectURLSigner(st, gitRoot, objects, presigner, nil, notificationKey)
+}
+
+// NewWithObjectURLSigner builds a Service where API-level local presign
+// verification remains bound to the local HMAC presigner while generated
+// object URLs use urlSigner (nil defaults to the local presigner). S3 mode
+// passes a direct S3 SigV4 presigner here.
+func NewWithObjectURLSigner(st *store.Store, gitRoot string, objects objstore.Store, presigner *objstore.Presigner, urlSigner objstore.URLSigner, notificationKey []byte) *Service {
 	key := make([]byte, 32)
 	if len(notificationKey) > 0 {
 		sum := sha256.Sum256(notificationKey)
@@ -52,11 +61,15 @@ func NewWithNotificationKey(st *store.Store, gitRoot string, objects objstore.St
 	} else {
 		_, _ = rand.Read(key)
 	}
+	if urlSigner == nil {
+		urlSigner = presigner
+	}
 	return &Service{
 		store:            st,
 		gitRoot:          gitRoot,
 		objects:          objects,
 		presigner:        presigner,
+		urlSigner:        urlSigner,
 		locks:            newBranchLocker(),
 		pickSemaphore:    make(chan struct{}, 4),
 		notifications:    newNotificationHub(),

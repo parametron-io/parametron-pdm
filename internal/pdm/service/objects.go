@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"time"
 
@@ -71,12 +70,15 @@ func (s *Service) CreateUploadTarget(ctx context.Context, actor model.User, repo
 	}); err != nil {
 		return UploadTarget{}, wrapQuotaStorageError(err)
 	}
-	expires, signature := s.presigner.Sign("PUT", digest, now)
+	uploadURL, expiresAt, err := s.signedObjectURL("PUT", digest, now)
+	if err != nil {
+		return UploadTarget{}, model.NewError("storage_failed", "object upload URL signing failed")
+	}
 	return UploadTarget{
 		SHA256:         digest,
 		SizeBytes:      sizeBytes,
-		UploadURL:      fmt.Sprintf("/api/v1/objects/%s?expires=%d&signature=%s", digest, expires, signature),
-		ExpiresAt:      time.Unix(expires, 0).UTC().Format(time.RFC3339),
+		UploadURL:      uploadURL,
+		ExpiresAt:      expiresAt.UTC().Format(time.RFC3339),
 		AlreadyPresent: alreadyPresent,
 	}, nil
 }
@@ -132,6 +134,27 @@ func (s *Service) verifyPresign(method, digest, expiresRaw, signature string) er
 }
 
 func (s *Service) presignedGetURL(digest string, now time.Time) string {
-	expires, signature := s.presigner.Sign("GET", digest, now)
-	return fmt.Sprintf("/api/v1/objects/%s?expires=%d&signature=%s", digest, expires, signature)
+	url, _, err := s.signedObjectURL("GET", digest, now)
+	if err != nil {
+		return ""
+	}
+	return url
+}
+
+func (s *Service) signedObjectURL(method, digest string, now time.Time) (string, time.Time, error) {
+	signer := s.urlSigner
+	if signer == nil {
+		signer = s.presigner
+	}
+	if signer == nil {
+		return "", time.Time{}, model.NewError("storage_failed", "object URL signer is not configured")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	url, expiresAt, err := signer.PresignedURL(method, digest, now)
+	if err != nil {
+		return "", time.Time{}, model.NewError("storage_failed", "object URL signing failed")
+	}
+	return url, expiresAt, nil
 }

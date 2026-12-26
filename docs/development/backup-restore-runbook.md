@@ -6,7 +6,11 @@ refs, and optional local key files (`notification.key`, `presign.key`).
 
 The operator surface is the `parametron-pdm` CLI (and the equivalent
 `internal/pdm/backup` Go package). No HTTP backup endpoints are exposed and
-`api/openapi.yaml` is unaffected.
+`api/openapi.yaml` is unaffected. When PDM uses the optional
+S3/MinIO-compatible object storage adapter, pass the same `--object-store s3`
+and `--s3-*` flags (or `PDM_*` env/secret-file references) to `backup create`
+and `restore`; see [Object Storage Adapter and Migration](object-storage-migration.md)
+for local/S3 migration procedures.
 
 ## Prerequisites
 

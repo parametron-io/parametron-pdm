@@ -18,10 +18,19 @@ import (
 )
 
 var (
-	ErrObjectNotFound = errors.New("object not found")
-	ErrInvalidDigest  = errors.New("invalid content digest")
-	ErrDigestMismatch = errors.New("content digest mismatch")
+	ErrObjectNotFound     = errors.New("object not found")
+	ErrInvalidDigest      = errors.New("invalid content digest")
+	ErrDigestMismatch     = errors.New("content digest mismatch")
+	ErrObjectCorrupt      = errors.New("object content verification failed")
+	ErrBackendUnavailable = errors.New("object storage backend unavailable")
+	ErrBackendFailure     = errors.New("object storage backend failure")
 )
+
+// HealthChecker optionally lets an object store verify backend availability
+// for readiness checks without listing all objects.
+type HealthChecker interface {
+	Check(ctx context.Context) error
+}
 
 var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
@@ -195,6 +204,18 @@ func (l *Local) Delete(ctx context.Context, digest string) error {
 		return fmt.Errorf("delete object: %w", err)
 	}
 	_ = os.Remove(filepath.Dir(path))
+	return nil
+}
+
+// Check verifies that the local object root exists and is a directory.
+func (l *Local) Check(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	info, err := os.Stat(l.root)
+	if err != nil || !info.IsDir() {
+		return ErrBackendUnavailable
+	}
 	return nil
 }
 
