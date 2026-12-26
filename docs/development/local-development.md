@@ -177,6 +177,46 @@ the oldest eligible queued job (scope, engine version, adapter capability, and
 license-slot checks) and returns a short-lived job-scoped token used for
 artifact upload targets and completion.
 
+### Production User Authentication and API Tokens
+
+Normal users authenticate with local username/email + password at
+`POST /api/v1/auth/login`, receiving a short-lived bearer session token; the
+raw token is returned once and stored hashed. Users can issue/list/revoke
+personal API tokens under `/api/v1/auth/tokens`, and `POST /api/v1/auth/logout`
+revokes the current session/API token. Passwords are PBKDF2-HMAC-SHA256 and are
+never returned/logged/audited.
+
+```bash
+# Create a normal (optionally instance-admin) user with the bootstrap token
+curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"username":"alice","email":"alice@example.test","password":"correct-horse-battery"}' \
+  http://127.0.0.1:8080/api/v1/users
+
+# Login and capture the short-lived session token
+curl -sS -X POST -H 'Content-Type: application/json' \
+  -d '{"username":"alice","password":"correct-horse-battery"}' \
+  http://127.0.0.1:8080/api/v1/auth/login
+
+# Issue/list/revoke a personal API token (session or API bearer token auth)
+curl -sS -X POST -H "Authorization: Bearer $SESSION" -H 'Content-Type: application/json' \
+  -d '{"name":"studio-local"}' http://127.0.0.1:8080/api/v1/auth/tokens
+curl -sS -H "Authorization: Bearer $SESSION" http://127.0.0.1:8080/api/v1/auth/tokens
+curl -sS -X DELETE -H "Authorization: Bearer $SESSION" \
+  http://127.0.0.1:8080/api/v1/auth/tokens/1
+
+# Break-glass bootstrap rotation/disable (instance admin only; raw token returned once)
+curl -sS -X POST -H "$AUTH" http://127.0.0.1:8080/api/v1/auth/bootstrap/rotate
+curl -sS -X POST -H "$AUTH" http://127.0.0.1:8080/api/v1/auth/bootstrap/disable
+```
+
+`--bootstrap-token` seeds the persisted break-glass credential on first startup
+only; later rotations/disables persist across restarts. Create a normal admin
+account before disabling bootstrap. Admin user APIs: `POST/GET /api/v1/users`,
+`GET /api/v1/users/{id}`, `POST /api/v1/users/{id}/disable|enable`; project
+discovery: `GET /api/v1/projects/{project}/users`. Disabling a user revokes
+active sessions/API tokens and blocks login; self/last-admin disable returns
+`409 self_lockout`.
+
 ### Hybrid Backup and Restore
 
 Operator CLI covers SQLite + object storage + bare Git + optional local key

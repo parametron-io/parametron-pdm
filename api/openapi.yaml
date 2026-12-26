@@ -46,6 +46,360 @@ paths:
                   status:
                     type: string
                     const: unavailable
+  /api/v1/auth/login:
+    post:
+      operationId: login
+      summary: Authenticate a local user and issue a short-lived session token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Session issued; the raw bearer token is returned once
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserSession"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: Invalid username/email or password (invalid_credentials)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/auth/logout:
+    post:
+      operationId: logout
+      summary: Revoke the current session or API bearer token
+      description: Revokes the bearer session or API token used for this request. The static bootstrap token itself is not a revocable session; use bootstrap disable/rotate endpoints.
+      responses:
+        "200":
+          description: Logout result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogoutResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/auth/me:
+    get:
+      operationId: getAuthenticatedUser
+      summary: Return the authenticated user identity
+      responses:
+        "200":
+          description: Authenticated user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/auth/tokens:
+    post:
+      operationId: issueAPIToken
+      summary: Issue a revocable API token for the authenticated user
+      description: Returns the raw token once; only token metadata and a SHA-256 hash are persisted. Default expiry is 90 days; explicit expires_at must be future and no more than 366 days.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAPITokenRequest"
+      responses:
+        "201":
+          description: API token issued (raw token returned once)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IssuedAPIToken"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    get:
+      operationId: listAPITokens
+      summary: List current user's API token metadata
+      responses:
+        "200":
+          description: API token metadata list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APITokensResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/auth/tokens/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    delete:
+      operationId: revokeAPIToken
+      summary: Revoke one API token owned by the authenticated user
+      responses:
+        "200":
+          description: Revoked API token metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIToken"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: API token not found for this user (api_token_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/auth/bootstrap/rotate:
+    post:
+      operationId: rotateBootstrapToken
+      summary: Rotate the break-glass bootstrap credential
+      description: Requires an active instance admin (bootstrap or regular). Returns the new raw bootstrap token once, clears disabled state, and invalidates the previous bootstrap credential. Audit metadata never includes token material.
+      responses:
+        "200":
+          description: New bootstrap token returned once
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BootstrapTokenResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Instance admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/auth/bootstrap/disable:
+    post:
+      operationId: disableBootstrapToken
+      summary: Disable the break-glass bootstrap credential
+      description: Requires an active instance admin. Normal user login/API tokens continue to work; bootstrap bearer authentication is rejected until rotated by an instance admin.
+      responses:
+        "200":
+          description: Bootstrap credential disabled state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BootstrapStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Instance admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/users:
+    post:
+      operationId: createUser
+      summary: Create a login-capable local user account
+      description: Requires instance admin. Passwords are hashed with PBKDF2-HMAC-SHA256 and never returned, logged, or audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateUserRequest"
+      responses:
+        "201":
+          description: Created user without password material
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          description: Invalid username/email/password (invalid_username, invalid_email, invalid_password, invalid_request)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Instance admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Username or email already exists (user_exists)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    get:
+      operationId: listUsers
+      summary: List users in bounded deterministic id order
+      description: Requires instance admin. Supports limit 1..200 (default 50) and offset.
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Bounded user list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Instance admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/users/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    get:
+      operationId: getUser
+      summary: Get one user (instance admin or self)
+      responses:
+        "200":
+          description: User record
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Only instance admins or the user themselves may read (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: User not found (user_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/users/{id}/disable:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    post:
+      operationId: disableUser
+      summary: Disable a user and revoke active sessions/API tokens
+      description: Requires instance admin. Cannot disable own account or leave zero active instance admins (self_lockout).
+      responses:
+        "200":
+          description: Disabled user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Instance admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: User not found (user_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Disabling would self-lockout active admin access (self_lockout)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/users/{id}/enable:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    post:
+      operationId: enableUser
+      summary: Enable a disabled user
+      description: Requires instance admin. Previously revoked sessions/API tokens remain revoked; the user must log in or issue new tokens.
+      responses:
+        "200":
+          description: Enabled user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Instance admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: User not found (user_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/projects/{project}/users:
+    parameters:
+      - $ref: "#/components/parameters/project"
+    get:
+      operationId: listProjectUsers
+      summary: List project owner and team members for Studio team lookup
+      description: Readable by visible project members and instance admins; returns unique users in ascending id order.
+      responses:
+        "200":
+          description: Unique project user lookup
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectUsers"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Project-visible membership required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/v1/projects:
     get:
       operationId: listProjects
@@ -2931,6 +3285,7 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
+      description: Session token from /api/v1/auth/login, user API token from /api/v1/auth/tokens, or break-glass bootstrap token
     runnerAuth:
       type: http
       scheme: bearer
@@ -3087,6 +3442,172 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    User:
+      type: object
+      required: [id, username, email, isInstanceAdmin, createdAt]
+      properties:
+        id:
+          type: integer
+        username:
+          type: string
+        email:
+          type: string
+        isInstanceAdmin:
+          type: boolean
+        disabled:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+    LoginRequest:
+      type: object
+      required: [username, password]
+      additionalProperties: false
+      properties:
+        username:
+          type: string
+          description: Local username or email
+        password:
+          type: string
+    UserSession:
+      type: object
+      required: [token, token_type, expires_at, user]
+      properties:
+        token:
+          type: string
+          description: Short-lived bearer session token returned once
+        token_type:
+          type: string
+          enum: [Bearer]
+        expires_at:
+          type: string
+          format: date-time
+        user:
+          $ref: "#/components/schemas/User"
+    LogoutResponse:
+      type: object
+      required: [revoked]
+      properties:
+        revoked:
+          type: boolean
+    CreateUserRequest:
+      type: object
+      required: [username, email, password]
+      additionalProperties: false
+      properties:
+        username:
+          type: string
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+        email:
+          type: string
+        password:
+          type: string
+          minLength: 8
+          maxLength: 256
+        is_instance_admin:
+          type: boolean
+          default: false
+    UserList:
+      type: object
+      required: [users, total, limit, offset]
+      properties:
+        users:
+          type: array
+          items:
+            $ref: "#/components/schemas/User"
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+    CreateAPITokenRequest:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          maxLength: 128
+        expires_at:
+          type: string
+          format: date-time
+          description: Optional future expiry; defaults to 90 days and is capped at 366 days
+    APIToken:
+      type: object
+      required: [id, user_id, name, prefix, created_at]
+      properties:
+        id:
+          type: integer
+        user_id:
+          type: integer
+        name:
+          type: string
+        prefix:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+    IssuedAPIToken:
+      allOf:
+        - $ref: "#/components/schemas/APIToken"
+        - type: object
+          required: [token]
+          properties:
+            token:
+              type: string
+              description: Raw API token returned once; never stored or listed again
+    APITokensResponse:
+      type: object
+      required: [tokens]
+      properties:
+        tokens:
+          type: array
+          items:
+            $ref: "#/components/schemas/APIToken"
+    BootstrapTokenResult:
+      type: object
+      required: [bootstrap_token, token_type, rotated_at, rotated_by]
+      properties:
+        bootstrap_token:
+          type: string
+          description: New break-glass token returned once
+        token_type:
+          type: string
+          enum: [Bearer]
+        rotated_at:
+          type: string
+          format: date-time
+        rotated_by:
+          type: integer
+    BootstrapStatus:
+      type: object
+      required: [disabled, updated_at]
+      properties:
+        disabled:
+          type: boolean
+        updated_at:
+          type: string
+          format: date-time
+    ProjectUsers:
+      type: object
+      required: [project_slug, users]
+      properties:
+        project_slug:
+          type: string
+        users:
+          type: array
+          items:
+            $ref: "#/components/schemas/User"
     Visibility:
       type: string
       enum: [private, internal, public]

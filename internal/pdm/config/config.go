@@ -34,7 +34,7 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	flags.SetOutput(output)
 	flags.StringVar(&cfg.Addr, "addr", DefaultAddr, "HTTP listen address")
 	flags.StringVar(&cfg.DataDir, "data-dir", DefaultDataDir, "PDM data directory (SQLite database, bare Git repositories, object storage)")
-	flags.StringVar(&cfg.BootstrapToken, "bootstrap-token", "", "Bearer token for the fixed Phase 1 bootstrap identity (required)")
+	flags.StringVar(&cfg.BootstrapToken, "bootstrap-token", "", "Initial break-glass bootstrap bearer token (seeded once; rotate/disable via admin API)")
 	flags.StringVar(&cfg.RunnerToken, "runner-token", "", "Bearer token for Parametron-Native Runner protocol endpoints (required)")
 	flags.BoolVar(&cfg.Help, "help", false, "Print help and exit")
 

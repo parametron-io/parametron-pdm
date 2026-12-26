@@ -49,6 +49,7 @@ are maintained in `parametron-docs`:
 | Optional external notification adapters (webhook/email) | [ADR 0021](../decisions/0021-external-notification-adapters.md) |
 | Generic shell/container runner executors and job definitions | [ADR 0022](../decisions/0022-generic-runner-executors.md) |
 | Hybrid backup and restore for SQLite, object storage, and bare Git | [ADR 0023](../decisions/0023-hybrid-backup-restore.md) |
+| Production user authentication, sessions, API tokens, and user administration | [ADR 0024](../decisions/0024-production-user-authentication.md) |
 
 ## OpenAPI
 

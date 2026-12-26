@@ -49,17 +49,15 @@ func (s *Store) CreateUser(ctx context.Context, username, email string, isInstan
 // GetUserByID loads one user by database id.
 func (s *Store) GetUserByID(ctx context.Context, id int64) (model.User, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, username, email, is_instance_admin, created_at FROM users WHERE id = ?`, id,
+		`SELECT `+selectUserColumns()+` FROM users WHERE id = ?`, id,
 	)
-	var user model.User
-	var isAdmin int
-	if err := row.Scan(&user.ID, &user.Username, &user.Email, &isAdmin, &user.CreatedAt); err != nil {
+	user, err := scanUserRow(row)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return model.User{}, model.ErrUserNotFound
 		}
 		return model.User{}, fmt.Errorf("load user %d: %w", id, err)
 	}
-	user.IsInstanceAdmin = isAdmin != 0
 	return user, nil
 }
 
