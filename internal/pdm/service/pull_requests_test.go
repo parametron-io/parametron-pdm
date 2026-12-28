@@ -225,12 +225,12 @@ func TestPullRequestLifecycleReviewsHeadTrackingAndRBAC(t *testing.T) {
 	if err != nil || reopened.State != "open" || reopened.ClosedAt != nil {
 		t.Fatalf("reopen PR = %+v err=%v", reopened, err)
 	}
-	if _, err := fx.service.ReleasePullRequest(ctx, alice, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta()); model.Code(err) != "forbidden" {
-		t.Fatalf("alice release code = %q, want forbidden", model.Code(err))
+	if _, err := fx.service.ReleasePullRequest(ctx, carol, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta()); model.Code(err) != "forbidden" {
+		t.Fatalf("carol release without checkin code = %q, want forbidden", model.Code(err))
 	}
 
 	// Disjoint changes merge cleanly; source branch cleanup and PR release state.
-	released, err := fx.service.ReleasePullRequest(ctx, carol, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta())
+	released, err := fx.service.ReleasePullRequest(ctx, alice, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta())
 	if err != nil {
 		t.Fatalf("ReleasePullRequest: %v", err)
 	}
@@ -264,7 +264,7 @@ func TestPullRequestLifecycleReviewsHeadTrackingAndRBAC(t *testing.T) {
 		!strings.Contains(mergedMetadata, `"state":"released"`) || !strings.Contains(mergedMetadata, `"sourceBranch":"feature"`) {
 		t.Fatalf("unexpected pr.merged metadata: %s", mergedMetadata)
 	}
-	if _, err := fx.service.ReleasePullRequest(ctx, carol, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta()); model.Code(err) != "invalid_work_item_state" {
+	if _, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta()); model.Code(err) != "invalid_work_item_state" {
 		t.Fatalf("double release code = %q", model.Code(err))
 	}
 

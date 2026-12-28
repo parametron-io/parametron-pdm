@@ -1733,8 +1733,10 @@ paths:
       operationId: releasePullRequest
       summary: Hybrid release merge into target branch with branch cleanup
       description: |
-        Requires repo:approve (.parametron additionally policy:admin and an
-        approved review targeting the default branch). Normal repositories
+        Requires repo:checkin for normal repositories; `.parametron` config
+        repositories keep repo:approve + policy:admin and an approved review
+        targeting the default branch. Read-only lifecycle narrowing still
+        denies merge/check-in permissions. Normal repositories
         enforce the effective approval policy (explicit `approval` section or
         compatibility fallback): distinct eligible reviewers on the current
         source head when `ask_again` is true (otherwise source-history

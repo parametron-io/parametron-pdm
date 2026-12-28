@@ -37,6 +37,17 @@ rules:
         field: status
         value: done
       - type: set-repo-readonly
+  - name: resubmit-for-review
+    event: manual.transition
+    when:
+      field: status
+      equals: in-revision
+    guards:
+      - locks_empty
+    actions:
+      - type: set-repo-metadata
+        field: status
+        value: in-review
   - name: start-revision
     event: manual.transition
     when:

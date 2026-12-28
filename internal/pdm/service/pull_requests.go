@@ -518,10 +518,11 @@ func (s *Service) ReleasePullRequest(
 	if err != nil {
 		return model.WorkItem{}, err
 	}
-	if !decision.allows(PermissionRepoApprove) {
-		return model.WorkItem{}, model.ErrForbidden
-	}
-	if repo.IsConfigRepo && !decision.allows(PermissionPolicyAdmin) {
+	if repo.IsConfigRepo {
+		if !decision.allows(PermissionRepoApprove) || !decision.allows(PermissionPolicyAdmin) {
+			return model.WorkItem{}, model.ErrForbidden
+		}
+	} else if !decision.allows(PermissionRepoCheckin) {
 		return model.WorkItem{}, model.ErrForbidden
 	}
 	if number <= 0 {

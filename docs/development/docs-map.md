@@ -68,6 +68,7 @@ are maintained in `parametron-docs`:
 | Default-branch direct check-in guard | [ADR 0039](../decisions/0039-default-branch-direct-checkin-guard.md) |
 | Unresolved changes-requested release blocker | [ADR 0040](../decisions/0040-unresolved-changes-requested-release-blocker.md) |
 | Repository completion on the pr.merged workflow event | [ADR 0041](../decisions/0041-repository-completion-on-pr-merged.md) |
+| Check-in merge authorization and revision resubmit transition | [ADR 0042](../decisions/0042-checkin-merge-authorization-and-revision-resubmit.md) |
 | Production validation targets and CI stages | [Production Validation](production-validation.md) |
 | Read-only repository browsing, commit history, and diffs | [ADR 0031](../decisions/0031-read-only-repository-browsing.md) |
 | Project and repository lifecycle management (rename, archive, delete, retention) | [ADR 0032](../decisions/0032-project-repository-lifecycle.md) |
