@@ -986,7 +986,14 @@ locks, valid unresolved `changes_requested` reviews block release with
 `changes_requested_blocked` (reviewer/commit blocker details) on normal and
 `.parametron` PRs even with `needed: 0` or sufficient approvals; a same-reviewer
 later approval resolves it, comments never clear it, author/disabled/no-permission
-requesters are ignored, and the sole policy-admin exception does not bypass it. Events include
+requesters are ignored, and the sole policy-admin exception does not bypass it.
+Default repository completion (`done` + read-only) is bound to the `pr.merged`
+repo workflow event and evaluated only for default-branch target merges after
+locks (guards checked before ref mutation, metadata committed after successful
+merge; guard failure leaves main/PR/repo state unchanged; non-default merges do
+not complete the repo); approved unmerged PRs stay writable and accept source
+check-ins, while legacy compiled policies explicitly bound to `pr.approved`
+keep evaluating on approval until migrated via #87. Events include
 `repo.first_checkin`, `manual.transition`, `pr.approved`,
 `issue.opened`, `issue.field_changed`, `issue.sub_issues_completed`,
 `pr.opened`, `pr.review_submitted`, `pr.ci_completed`, and `pr.merged`; PR

@@ -259,6 +259,43 @@ func TestValidationReportsSemanticAndCrossReferenceDiagnostics(t *testing.T) {
 	}
 }
 
+func TestRepoWorkflowEventValidationAcceptsPRMergedAndRejectsUnknown(t *testing.T) {
+	files := defaultFiles(t)
+	compiled, result := Compile(files)
+	if !result.Valid {
+		t.Fatalf("default template invalid: %+v", result.Diagnostics)
+	}
+	foundMergedRule := false
+	for _, rule := range compiled.Workflows.RepoLifecycle {
+		if rule.Name == "approve-release" {
+			foundMergedRule = true
+			if rule.Event != "pr.merged" {
+				t.Fatalf("default approve-release event = %q, want pr.merged", rule.Event)
+			}
+		}
+	}
+	if !foundMergedRule {
+		t.Fatal("default repo lifecycle missing approve-release rule")
+	}
+	for _, event := range []string{"pr.approved", "pr.merged", "manual.transition", "repo.first_checkin"} {
+		files = defaultFiles(t)
+		workflow := string(files["workflows/repo-lifecycle.yaml"])
+		workflow = strings.Replace(workflow, "  - name: approve-release\n    event: pr.merged\n", "  - name: approve-release\n    event: "+event+"\n", 1)
+		files["workflows/repo-lifecycle.yaml"] = []byte(workflow)
+		if result := Validate(files); !result.Valid {
+			t.Fatalf("repo workflow event %q should be valid: %+v", event, result.Diagnostics)
+		}
+	}
+	files = defaultFiles(t)
+	workflow := string(files["workflows/repo-lifecycle.yaml"])
+	workflow = strings.Replace(workflow, "  - name: approve-release\n    event: pr.merged\n", "  - name: approve-release\n    event: pr.unknown\n", 1)
+	files["workflows/repo-lifecycle.yaml"] = []byte(workflow)
+	result = Validate(files)
+	if result.Valid || !hasDiagnostic(result, "invalid_value", "workflows/repo-lifecycle.yaml", "rules[2].event") {
+		t.Fatalf("unknown repo workflow event diagnostics = %+v", result.Diagnostics)
+	}
+}
+
 func TestValidationRejectsInvalidYAMLAndDuplicateKeys(t *testing.T) {
 	files := defaultFiles(t)
 	files["templates/ci.yaml"] = []byte("apiVersion: parametron.pdm/v1\nkind: JobTemplate\njobs: [\n")

@@ -158,7 +158,8 @@ func TestRepoLifecycleWorkflowTransitionsGuardsAndVisibility(t *testing.T) {
 		t.Fatalf("metadata update = %+v err=%v", meta, err)
 	}
 
-	// pr.approved lifecycle rule: guards evaluate; approve first fails with a lock.
+	// pr.merged lifecycle rule: approval alone keeps in-review status unchanged
+	// and writable; a new check-in to the source branch is accepted.
 	if _, err := fx.service.CreateBranch(ctx, owner, repo.ID, service.CreateBranchInput{Name: "feature", StartPoint: "main"}, apiMeta()); err != nil {
 		t.Fatalf("CreateBranch: %v", err)
 	}
@@ -173,25 +174,56 @@ func TestRepoLifecycleWorkflowTransitionsGuardsAndVisibility(t *testing.T) {
 	if decodeMetadataString(t, pr.Fields["card_status"]) != "in-review" || decodeMetadataString(t, pr.Fields["assignee"]) != "carol" {
 		t.Fatalf("PR pr.opened workflow fields = %v", pr.Fields)
 	}
-	// Hold lock before approving: pr.approved approve-release guard locks_empty fails.
+	approvalLockCheckout := mustCheckout(t, fx, alice, repo.ID, "docs/a.txt")
+	if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+		t.Fatalf("approve review in in-review repo: %v", err)
+	}
+	mustRelease(t, fx, alice, repo.ID, approvalLockCheckout.LockGroupID)
+	meta, err = fx.service.GetRepositoryMetadata(ctx, owner, repo.ID)
+	if err != nil || decodeMetadataString(t, meta.Fields["status"]) != "in-review" {
+		t.Fatalf("status after approval = %+v err=%v, want in-review", meta, err)
+	}
+	_ = commitBranchFile(t, fx, owner, repo.ID, "feature", "feature-2", "docs/feature-2.txt", []byte("feature two\n"), "add")
+	if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+		t.Fatalf("re-approve review after new source checkin: %v", err)
+	}
+	// Hold lock before merging: pr.merged approve-release guard locks_empty fails
+	// without changing refs, PR state, or repository metadata.
 	ownerLockCheckout := mustCheckout(t, fx, alice, repo.ID, "docs/a.txt")
-	if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); model.Code(err) != "workflow_guard_failed" {
-		t.Fatalf("approve with lock code = %q, want workflow_guard_failed (err=%v)", model.Code(err), err)
-	} else {
-		var wfErr *model.Error
-		if !errors.As(err, &wfErr) || wfErr.Details["rule"] != "approve-release" || wfErr.Details["guard"] != "locks_empty" {
-			t.Fatalf("approve guard context = %+v", wfErr)
-		}
+	mainBeforeBlockedRelease := branchHead(t, fx, repo.ID, "main")
+	_, err = fx.service.ReleasePullRequest(ctx, owner, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta())
+	if model.Code(err) != "workflow_guard_failed" {
+		t.Fatalf("release with lock code = %q, want workflow_guard_failed (err=%v)", model.Code(err), err)
+	}
+	var wfErr *model.Error
+	if !errors.As(err, &wfErr) || wfErr.Details["rule"] != "approve-release" || wfErr.Details["guard"] != "locks_empty" ||
+		wfErr.Details["workflow"] != "repo-lifecycle" || wfErr.Details["event"] != "pr.merged" {
+		t.Fatalf("release guard context = %+v", wfErr)
+	}
+	if headAfter := branchHead(t, fx, repo.ID, "main"); headAfter != mainBeforeBlockedRelease {
+		t.Fatalf("blocked release moved main from %s to %s", mainBeforeBlockedRelease, headAfter)
+	}
+	blockedPR, err := fx.service.GetPullRequest(ctx, owner, repo.ID, pr.Number)
+	if err != nil || blockedPR.State != "open" {
+		t.Fatalf("blocked release PR = %+v err=%v", blockedPR, err)
+	}
+	if _, err := fx.service.GetBranch(ctx, owner, repo.ID, "feature"); err != nil {
+		t.Fatalf("blocked release removed source branch: %v", err)
+	}
+	meta, err = fx.service.GetRepositoryMetadata(ctx, owner, repo.ID)
+	if err != nil || decodeMetadataString(t, meta.Fields["status"]) != "in-review" {
+		t.Fatalf("blocked release changed metadata = %+v err=%v", meta, err)
 	}
 	mustRelease(t, fx, alice, repo.ID, ownerLockCheckout.LockGroupID)
-	if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
-		t.Fatalf("approve review: %v", err)
+	released, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta())
+	if err != nil || released.State != "released" {
+		t.Fatalf("merge release after guard cleared = %+v err=%v", released, err)
 	}
 	meta, err = fx.service.GetRepositoryMetadata(ctx, owner, repo.ID)
 	if err != nil || decodeMetadataString(t, meta.Fields["status"]) != "done" {
-		t.Fatalf("status after pr.approved = %+v err=%v", meta, err)
+		t.Fatalf("status after pr.merged = %+v err=%v", meta, err)
 	}
-	// done is read-only: mechanical checkout and owner checkout fail; product-team visible.
+	// done is read-only: mechanical checkout fails; product-team visible.
 	if _, err := fx.service.Checkout(ctx, alice, repo.ID, service.CheckoutInput{Paths: []string{"docs/a.txt"}}, apiMeta()); model.Code(err) != "forbidden" {
 		t.Fatalf("alice done checkout code = %q, want forbidden", model.Code(err))
 	}
