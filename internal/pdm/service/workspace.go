@@ -298,6 +298,13 @@ func (s *Service) Checkin(
 	unlock := s.locks.lock(fmt.Sprintf("%d/%s", repo.ID, branch))
 	defer unlock()
 
+	pendingMerge, err := s.store.HasPendingMergeIntentForBranch(ctx, repo.ID, branch)
+	if err != nil {
+		return CheckinResult{}, model.NewError("storage_failed", "check pending merge intent failed")
+	}
+	if pendingMerge {
+		return CheckinResult{}, model.ErrMergeInProgress
+	}
 	now := time.Now().UTC()
 	if existing, err := s.store.GetCheckinIntent(ctx, input.IdempotencyKey); err == nil {
 		if existing.RepoID != repo.ID || existing.RequestHash != requestHash {

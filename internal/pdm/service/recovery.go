@@ -46,6 +46,9 @@ type RecoveryResult struct {
 	RunnersMarkedOffline int `json:"runners_marked_offline"`
 	JobsRequeued         int `json:"jobs_requeued"`
 	JobsFailed           int `json:"jobs_failed"`
+	MergesRecovered      int `json:"merges_recovered"`
+	MergesCancelled      int `json:"merges_cancelled"`
+	MergesFailed         int `json:"merges_failed"`
 }
 
 // RunRecovery releases expired locks, resolves stale prepared check-in intents
@@ -147,6 +150,14 @@ func (s *Service) RunRecovery(ctx context.Context, opts RecoveryOptions) (Recove
 		}
 		result.IntentsCommitted++
 	}
+
+	mergesRecovered, mergesCancelled, mergesFailed, err := s.recoverMergeIntents(ctx, opts)
+	if err != nil {
+		return result, err
+	}
+	result.MergesRecovered = mergesRecovered
+	result.MergesCancelled = mergesCancelled
+	result.MergesFailed = mergesFailed
 
 	referenced, err := s.store.ListReferencedObjectSHAs(ctx)
 	if err != nil {

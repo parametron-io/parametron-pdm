@@ -146,7 +146,7 @@ func assertUpgradeSchemaAndRows(t *testing.T, db *storage.DB, versions []string,
 	if rows.Next() {
 		t.Fatal("foreign_key_check reported orphan rows after migration")
 	}
-	for _, table := range []string{"work_item_attachments", "work_item_review_requests", "work_item_review_request_dismissals", "user_sessions", "user_api_tokens", "bootstrap_credentials", "runner_credentials", "storage_quota_reservations"} {
+	for _, table := range []string{"work_item_attachments", "work_item_review_requests", "work_item_review_request_dismissals", "merge_intents", "user_sessions", "user_api_tokens", "bootstrap_credentials", "runner_credentials", "storage_quota_reservations"} {
 		var name string
 		if err := db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&name); err != nil {
 			t.Fatalf("expected current table %s after migration: %v", table, err)
@@ -162,6 +162,15 @@ func TestUpgradeBackupKeyRotationValidation(t *testing.T) {
 	if err != nil || len(versions) < 2 {
 		t.Fatalf("ExpectedMigrationVersions = %v err=%v", versions, err)
 	}
+	migrationPrefixCount := func(prefix string) int {
+		for index, version := range versions {
+			if strings.HasPrefix(version, prefix+"_") {
+				return index + 1
+			}
+		}
+		t.Fatalf("migration prefix %s not found in %v", prefix, versions)
+		return 0
+	}
 
 	t.Run("legacy_0001_to_current_schema", func(t *testing.T) {
 		dataDir := t.TempDir()
@@ -175,7 +184,7 @@ func TestUpgradeBackupKeyRotationValidation(t *testing.T) {
 
 	t.Run("legacy_0018_to_current_schema", func(t *testing.T) {
 		dataDir := t.TempDir()
-		db, projectID, repoID := applyUpgradeMigrationPrefix(t, dataDir, versions, len(versions)-2)
+		db, projectID, repoID := applyUpgradeMigrationPrefix(t, dataDir, versions, migrationPrefixCount("0018"))
 		defer db.Close()
 		if err := db.Migrate(context.Background()); err != nil {
 			t.Fatalf("Migrate legacy 0018 DB: %v", err)
@@ -185,10 +194,20 @@ func TestUpgradeBackupKeyRotationValidation(t *testing.T) {
 
 	t.Run("legacy_0019_to_current_schema", func(t *testing.T) {
 		dataDir := t.TempDir()
-		db, projectID, repoID := applyUpgradeMigrationPrefix(t, dataDir, versions, len(versions)-1)
+		db, projectID, repoID := applyUpgradeMigrationPrefix(t, dataDir, versions, migrationPrefixCount("0019"))
 		defer db.Close()
 		if err := db.Migrate(context.Background()); err != nil {
 			t.Fatalf("Migrate legacy 0019 DB: %v", err)
+		}
+		assertUpgradeSchemaAndRows(t, db, versions, projectID, repoID, false)
+	})
+
+	t.Run("legacy_0020_to_current_schema", func(t *testing.T) {
+		dataDir := t.TempDir()
+		db, projectID, repoID := applyUpgradeMigrationPrefix(t, dataDir, versions, migrationPrefixCount("0020"))
+		defer db.Close()
+		if err := db.Migrate(context.Background()); err != nil {
+			t.Fatalf("Migrate legacy 0020 DB: %v", err)
 		}
 		assertUpgradeSchemaAndRows(t, db, versions, projectID, repoID, false)
 	})

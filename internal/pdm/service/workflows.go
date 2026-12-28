@@ -538,60 +538,33 @@ func (s *Service) commitRepoMetadataChanges(
 	meta RequestMeta,
 	now time.Time,
 ) error {
-	keySet := map[string]struct{}{}
-	for key := range before {
-		keySet[key] = struct{}{}
+	return s.commitRepoMetadataChangesWithIntent(ctx, repo, before, working, ruleEvents, actorID, meta, now, 0)
+}
+
+func (s *Service) commitRepoMetadataChangesWithIntent(
+	ctx context.Context,
+	repo model.Repository,
+	before, working map[string]json.RawMessage,
+	ruleEvents []audit.Event,
+	actorID int64,
+	meta RequestMeta,
+	now time.Time,
+	mergeIntentID int64,
+) error {
+	result, err := s.store.CommitRepoMetadataStage(ctx, store.RepoMetadataStageParams{
+		RepoID: repo.ID, Before: before, Working: working, RuleEvents: ruleEvents,
+		ActorID: actorID, Origin: normalizeMetaOrigin(meta), IPAddress: meta.IPAddress,
+		Now: now, MergeIntentID: mergeIntentID,
+	})
+	if err != nil {
+		return model.NewError("storage_failed", "update repository metadata failed")
 	}
-	for key := range working {
-		keySet[key] = struct{}{}
-	}
-	keys := make([]string, 0, len(keySet))
-	for key := range keySet {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	changedKeys := make([]string, 0)
-	changedValues := map[string]any{}
-	for _, key := range keys {
-		if jsonRawEqual(before[key], working[key]) {
-			continue
-		}
-		changedKeys = append(changedKeys, key)
-		raw, ok := working[key]
-		if !ok || len(raw) == 0 || string(raw) == "null" {
-			changedValues[key] = nil
-			if err := s.store.DeleteRepoMetadataValue(ctx, store.DeleteRepoMetadataValueParams{
-				RepoID: repo.ID, FieldKey: key, UpdatedBy: actorID,
-				Origin: normalizeMetaOrigin(meta), IPAddress: meta.IPAddress, Now: now,
-			}); err != nil {
-				return model.NewError("storage_failed", "delete repository metadata failed")
-			}
-			continue
-		}
-		var decoded any
-		if err := json.Unmarshal(raw, &decoded); err == nil {
-			changedValues[key] = decoded
-		} else {
-			changedValues[key] = string(raw)
-		}
-		if err := s.store.SetRepoMetadataValue(ctx, store.SetRepoMetadataValueParams{
-			RepoID: repo.ID, FieldKey: key, ValueJSON: string(raw), UpdatedBy: actorID,
-			Origin: normalizeMetaOrigin(meta), IPAddress: meta.IPAddress, Now: now,
-		}); err != nil {
-			return model.NewError("storage_failed", "update repository metadata failed")
-		}
-	}
-	for _, event := range ruleEvents {
-		if err := s.store.RecordAuditEvent(ctx, event); err != nil {
-			return model.NewError("storage_failed", "record workflow audit failed")
-		}
-	}
-	if len(changedKeys) > 0 {
+	if len(result.ChangedKeys) > 0 {
 		s.enqueueNotificationBestEffort(ctx, NotificationEvent{
 			ProjectID: repo.ProjectID, RepoID: repo.ID, ActorID: actorID,
 			EventType: "repo.metadata_changed", TargetType: "repository", TargetID: strconv.FormatInt(repo.ID, 10),
-			Summary: fmt.Sprintf("repository metadata changed: %s", strings.Join(changedKeys, ", ")),
-			Diff:    map[string]any{"fields": changedValues},
+			Summary: fmt.Sprintf("repository metadata changed: %s", strings.Join(result.ChangedKeys, ", ")),
+			Diff:    map[string]any{"fields": result.ChangedValues},
 		}, now)
 	}
 	return nil
@@ -822,7 +795,24 @@ func (s *Service) applyIssuePRWorkflowOutcome(
 	outcome issuePRWorkflowOutcome,
 	now time.Time,
 ) (model.WorkItem, error) {
+	return s.applyIssuePRWorkflowOutcomeWithIntent(ctx, wctx, item, outcome, now, 0)
+}
+
+func (s *Service) applyIssuePRWorkflowOutcomeWithIntent(
+	ctx context.Context,
+	wctx workItemContext,
+	item model.WorkItem,
+	outcome issuePRWorkflowOutcome,
+	now time.Time,
+	mergeIntentID int64,
+) (model.WorkItem, error) {
 	if len(outcome.ChangedFields) == 0 {
+		if mergeIntentID > 0 && len(outcome.Events) > 0 {
+			if err := s.store.RecordAuditEventsWithMergeIntentStage(ctx, outcome.Events, mergeIntentID, "workflow", now); err != nil {
+				return item, model.NewError("storage_failed", "record workflow audit failed")
+			}
+			return item, nil
+		}
 		for _, event := range outcome.Events {
 			if err := s.store.RecordAuditEvent(ctx, event); err != nil {
 				return item, model.NewError("storage_failed", "record workflow audit failed")
@@ -834,6 +824,7 @@ func (s *Service) applyIssuePRWorkflowOutcome(
 		WorkItemID: item.ID, RepoID: wctx.repo.ID, Number: item.Number,
 		Title: item.Title, Body: item.Body, State: item.State, Labels: item.Labels,
 		Fields: outcome.Fields, ClosedAt: item.ClosedAt, UpdatedAt: now, Events: outcome.Events,
+		MergeIntentID: mergeIntentID,
 	}); err != nil {
 		return item, wrapWorkItemStorage(err)
 	}

@@ -231,6 +231,20 @@ func (s *Service) DeleteBranch(
 	if hasPrepared {
 		return DeleteBranchResult{}, model.ErrBranchInUse
 	}
+	pendingMerge, err := s.store.HasPendingMergeIntentForBranch(ctx, repo.ID, name)
+	if err != nil {
+		return DeleteBranchResult{}, model.NewError("storage_failed", "check pending merge intent failed")
+	}
+	if pendingMerge {
+		return DeleteBranchResult{}, model.ErrMergeInProgress
+	}
+	pendingTargetMerge, err := s.store.HasPendingMergeIntentForTargetBranch(ctx, repo.ID, name)
+	if err != nil {
+		return DeleteBranchResult{}, model.NewError("storage_failed", "check pending merge intent failed")
+	}
+	if pendingTargetMerge {
+		return DeleteBranchResult{}, model.ErrMergeInProgress
+	}
 	if err := gitstore.DeleteRefCAS(ctx, repoDir, name, head); err != nil {
 		if _, stillExists, headErr := gitstore.Head(ctx, repoDir, name); headErr == nil && !stillExists {
 			return DeleteBranchResult{}, model.ErrBranchNotFound

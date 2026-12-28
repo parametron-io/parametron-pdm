@@ -44,6 +44,17 @@ type Service struct {
 	runnerOfflineAfter       time.Duration
 	jobLeaseDuration         time.Duration
 	staleJobPolicy           string
+
+	// mergeCrashHook is a test-only seam used to simulate process crashes at
+	// deterministic merge stages. Production code leaves it nil.
+	mergeCrashHook func(stage string) error
+}
+
+func (s *Service) callMergeCrashHook(stage string) error {
+	if s.mergeCrashHook == nil {
+		return nil
+	}
+	return s.mergeCrashHook(stage)
 }
 
 // New builds a Service over the store, git root, object storage, and presigner

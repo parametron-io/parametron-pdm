@@ -1021,7 +1021,12 @@ with source, read-only, forbidden, branch missing/in-use, changes requested,
 approval, every failed workflow rule with rule/guard and `locks_empty`
 active-lock ownerUsername context, resolvable merge conflict);
 closed/released PRs omit mergeability, lists never compute it, reads write
-nothing, and release re-evaluates everything under branch locks. Events include
+nothing, and release re-evaluates everything under branch locks. Releases
+write a durable `merge_intents` row before updating the target ref; `RunRecovery`
+finishes or cancels interrupted merges under the same source/target branch
+locks, preserves the original actor/time/sole-admin metadata, protects merged
+objects in orphan cleanup, and blocks new merges, source-branch check-ins, and
+branch deletion with `merge_in_progress` while pending. Events include
 `repo.first_checkin`, `manual.transition`, `pr.approved`,
 `issue.opened`, `issue.field_changed`, `issue.sub_issues_completed`,
 `pr.opened`, `pr.review_submitted`, `pr.ci_completed`, and `pr.merged`; PR

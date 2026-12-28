@@ -177,6 +177,20 @@ func (s *Service) compileConfigRepoCommit(
 	actorID int64,
 	meta RequestMeta,
 ) (PolicyCompileResult, error) {
+	return s.compileConfigRepoCommitAt(ctx, projectID, repoID, commitSHA, actorID, meta, time.Now().UTC())
+}
+
+func (s *Service) compileConfigRepoCommitAt(
+	ctx context.Context,
+	projectID, repoID int64,
+	commitSHA string,
+	actorID int64,
+	meta RequestMeta,
+	now time.Time,
+) (PolicyCompileResult, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
 	files, err := s.loadConfigRepoFiles(ctx, repoID, commitSHA)
 	if err != nil {
 		return PolicyCompileResult{}, err
@@ -206,7 +220,7 @@ func (s *Service) compileConfigRepoCommit(
 			ActorID:         actorID,
 			Origin:          meta.Origin,
 			IPAddress:       meta.IPAddress,
-			Now:             time.Now().UTC(),
+			Now:             now,
 		}); err != nil {
 			return PolicyCompileResult{}, wrapPolicyStorageError(err)
 		}
@@ -228,7 +242,7 @@ func (s *Service) compileConfigRepoCommit(
 		ActorID:         actorID,
 		Origin:          meta.Origin,
 		IPAddress:       meta.IPAddress,
-		Now:             time.Now().UTC(),
+		Now:             now,
 	}); err != nil {
 		return PolicyCompileResult{}, wrapPolicyStorageError(err)
 	}
