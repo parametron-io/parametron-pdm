@@ -1728,15 +1728,26 @@ paths:
       summary: Hybrid release merge into target branch with branch cleanup
       description: |
         Requires repo:approve (.parametron additionally policy:admin and an
-        approved review targeting the default branch). For `.parametron` PRs
-        the approval must be from a different active policy admin on the
-        current source head; active policy admins are counted at merge time as
-        the project owner (when project_owner grants policy:admin) plus members
-        of teams whose role grants policy:admin, excluding disabled users and
-        not counting instance-admin-only users. A sole active policy admin may
-        use their own current-head approval with an audited
-        solePolicyAdminException; the count is recomputed at merge time.
-        Comments do not override an approval decision. Text files use
+        approved review targeting the default branch). Normal repositories
+        enforce the effective approval policy (explicit `approval` section or
+        compatibility fallback): distinct eligible reviewers on the current
+        source head when `ask_again` is true (otherwise source-history
+        approvals remain valid), with reviewer eligibility (`repo:approve` plus
+        project owner or configured approval-team membership) and the source
+        branch's most recent check-in actor from PDM check-in records resolved
+        at merge time; the PR author and latest check-in actor never supply a
+        counted approval. `needed: 0` skips approval blockers and is not
+        blocked by the last-check-in ineligibility. Failures return structured
+        approval_required details (`required`, `valid`, `missing`,
+        `staleApprovals`, `ineligibleApprovals`, fallback `defaulted`/`reason`).
+        For `.parametron` PRs the approval must be from a different active
+        policy admin on the current source head; active policy admins are
+        counted at merge time as the project owner (when project_owner grants
+        policy:admin) plus members of teams whose role grants policy:admin,
+        excluding disabled users and not counting instance-admin-only users.
+        A sole active policy admin may use their own current-head approval
+        with an audited solePolicyAdminException; the count is recomputed at
+        merge time. Comments do not override an approval decision. Text files use
         real three-way Git merge; binary content is copied from source when
         unconflicted. Conflicts return 409 merge_conflict with deterministic
         entries requiring explicit resolution source or target (never silent
@@ -1778,7 +1789,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: Merge conflict, missing config approval, workflow guard/transition failure, invalid state, branch busy, or stale base (merge_conflict, approval_required, workflow_guard_failed, invalid_work_item_state, branch_in_use, stale_base)
+          description: Merge conflict, approval requirement, workflow guard/transition failure, invalid state, branch busy, or stale base (merge_conflict, approval_required with structured details, workflow_guard_failed, invalid_work_item_state, branch_in_use, stale_base)
           content:
             application/json:
               schema:

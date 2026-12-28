@@ -186,6 +186,17 @@ func TestPullRequestHTTPFlowAndConfigGating(t *testing.T) {
 	if rec = env.request(t, http.MethodPost, repoPath+"/pull-requests/2/reviews", env.token, map[string]any{"status": "approved"}); rec.Code != http.StatusBadRequest || decodeErrorCode(t, rec) != "self_review_not_allowed" {
 		t.Fatalf("author self-approval status=%d body=%s", rec.Code, rec.Body.String())
 	}
+	rec = env.request(t, http.MethodPost, repoPath+"/pull-requests/2/release", env.token, map[string]any{})
+	if rec.Code != http.StatusConflict || decodeErrorCode(t, rec) != "approval_required" {
+		t.Fatalf("release before approval status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var approvalEnvelope errorEnvelope
+	if err := json.Unmarshal(rec.Body.Bytes(), &approvalEnvelope); err != nil || approvalEnvelope.Error.Details["required"] != float64(1) || approvalEnvelope.Error.Details["valid"] != float64(0) {
+		t.Fatalf("approval_required details = %+v err=%v", approvalEnvelope.Error.Details, err)
+	}
+	if rec = env.request(t, http.MethodPost, repoPath+"/pull-requests/2/reviews", "carol-token", map[string]any{"status": "approved"}); rec.Code != http.StatusCreated {
+		t.Fatalf("conflict PR approval status=%d body=%s", rec.Code, rec.Body.String())
+	}
 	if rec = env.request(t, http.MethodPost, repoPath+"/pull-requests/2/release", env.token, map[string]any{}); rec.Code != http.StatusConflict || decodeErrorCode(t, rec) != "merge_conflict" {
 		t.Fatalf("conflict release status=%d body=%s", rec.Code, rec.Body.String())
 	}
