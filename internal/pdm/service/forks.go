@@ -239,7 +239,7 @@ func (s *Service) PreviewRepoSync(ctx context.Context, actor model.User, forkRep
 	}
 	conflicts := []model.MergeConflict{}
 	if len(changedFiles) > 0 || len(commits) > 0 {
-		_, _, conflicts, err = s.planHybridMerge(ctx, forkDir, baseSHA, targetHead, sourceSHA, "")
+		_, _, conflicts, err = s.planHybridMerge(ctx, forkDir, baseSHA, targetHead, sourceSHA, "", false)
 		if err != nil {
 			return model.RepoSyncPlan{}, err
 		}
@@ -512,7 +512,7 @@ func (s *Service) ApplyRepoSync(ctx context.Context, actor model.User, forkRepoI
 			"plan_id": plan.ID, "conflicts": plan.Conflicts,
 		})
 	}
-	changes, _, conflicts, err := s.planHybridMerge(ctx, forkDir, plan.BaseSHA, plan.TargetSHA, plan.SourceSHA, resolution)
+	changes, _, conflicts, err := s.planHybridMerge(ctx, forkDir, plan.BaseSHA, plan.TargetSHA, plan.SourceSHA, resolution, true)
 	if err != nil {
 		releaseQuota()
 		return SyncApplyResult{}, err

@@ -104,8 +104,8 @@ func TestReadOnlyRepoMergeRemainsForbidden(t *testing.T) {
 	if err != nil || decodeMetadataString(t, meta.Fields["status"]) != "done" {
 		t.Fatalf("status after first merge = %+v err=%v, want done", meta, err)
 	}
-	if _, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, pr2.Number, service.ReleasePullRequestInput{}, apiMeta()); model.Code(err) != "forbidden" {
-		t.Fatalf("merge into read-only repo code = %q, want forbidden", model.Code(err))
+	if _, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, pr2.Number, service.ReleasePullRequestInput{}, apiMeta()); model.Code(err) != "repository_read_only" {
+		t.Fatalf("merge into read-only repo code = %q, want repository_read_only", model.Code(err))
 	}
 	blocked, err := fx.service.GetPullRequest(ctx, owner, repo.ID, pr2.Number)
 	if err != nil || blocked.State != "open" {

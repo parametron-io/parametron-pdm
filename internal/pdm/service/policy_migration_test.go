@@ -147,8 +147,8 @@ func TestLegacyPolicyMigrationStuckRepoAndTwoRevisionCompletion(t *testing.T) {
 	if _, err := fx.service.Checkout(ctx, alice, repo.ID, service.CheckoutInput{Paths: []string{"docs/a.txt"}}, apiMeta()); model.Code(err) != "forbidden" {
 		t.Fatalf("legacy done checkout code = %q, want forbidden", model.Code(err))
 	}
-	if _, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta()); model.Code(err) != "forbidden" {
-		t.Fatalf("stuck legacy merge code = %q, want forbidden", model.Code(err))
+	if _, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta()); model.Code(err) != "repository_read_only" {
+		t.Fatalf("stuck legacy merge code = %q, want repository_read_only", model.Code(err))
 	}
 	_, blobAfterApproval := compiledPolicyForTest(t, fx, project.ID)
 	if blobAfterApproval != legacyBlob {
