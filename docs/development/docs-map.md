@@ -74,6 +74,7 @@ are maintained in `parametron-docs`:
 | Unified pull request mergeability and release readiness | [ADR 0044](../decisions/0044-unified-pr-mergeability-and-release-readiness.md) |
 | Durable merge intents and pull request merge recovery | [ADR 0045](../decisions/0045-durable-merge-intents-and-recovery.md) |
 | Atomic new-branch creation during checkout | [ADR 0046](../decisions/0046-atomic-checkout-branch-creation.md) |
+| Checkout lock expiry and scope-aware lock-group append | [ADR 0047](../decisions/0047-checkout-lock-expiry-and-scope-aware-append.md) |
 | Production validation targets and CI stages | [Production Validation](production-validation.md) |
 | Read-only repository browsing, commit history, and diffs | [ADR 0031](../decisions/0031-read-only-repository-browsing.md) |
 | Project and repository lifecycle management (rename, archive, delete, retention) | [ADR 0032](../decisions/0032-project-repository-lifecycle.md) |

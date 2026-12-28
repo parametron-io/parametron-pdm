@@ -71,9 +71,11 @@ func (s *Store) AcquireFileLocksWithOptions(
 		origin = audit.OriginAPI
 	}
 	var expiresText *string
+	var expiresArg any
 	if params.ExpiresAt != nil {
 		formatted := formatTimestamp(params.ExpiresAt.UTC())
 		expiresText = &formatted
+		expiresArg = formatted
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -83,19 +85,53 @@ func (s *Store) AcquireFileLocksWithOptions(
 	defer func() { _ = tx.Rollback() }()
 
 	if options.AppendToGroup {
-		var count int
-		var ownerMin, ownerMax sql.NullInt64
-		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*), MIN(owner_id), MAX(owner_id) FROM file_locks WHERE repo_id = ? AND lock_group_id = ?`,
+		rows, err := tx.QueryContext(ctx,
+			`SELECT id, owner_id, expires_at FROM file_locks
+			 WHERE repo_id = ? AND lock_group_id = ? ORDER BY path ASC, id ASC`,
 			params.RepoID, params.LockGroupID,
-		).Scan(&count, &ownerMin, &ownerMax); err != nil {
+		)
+		if err != nil {
 			return nil, nil, fmt.Errorf("inspect lock group: %w", err)
 		}
-		if count == 0 {
+		groupOwnerSet := map[int64]struct{}{}
+		activeCount := 0
+		expiredCount := 0
+		for rows.Next() {
+			var id, ownerID int64
+			var expires sql.NullString
+			if err := rows.Scan(&id, &ownerID, &expires); err != nil {
+				rows.Close()
+				return nil, nil, fmt.Errorf("scan lock group row: %w", err)
+			}
+			groupOwnerSet[ownerID] = struct{}{}
+			if lockExpired(expires, now) {
+				expiredCount++
+			} else {
+				activeCount++
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, nil, fmt.Errorf("iterate lock group rows: %w", err)
+		}
+		rows.Close()
+		if activeCount == 0 || expiredCount > 0 {
+			// Released groups have no rows; expired groups must never be
+			// revived by appending new locks to the old group id.
 			return nil, nil, model.ErrNotFound
 		}
-		if !ownerMin.Valid || !ownerMax.Valid || ownerMin.Int64 != params.OwnerID || ownerMax.Int64 != params.OwnerID {
+		if len(groupOwnerSet) != 1 {
 			return nil, nil, model.ErrForbidden
+		}
+		if _, owner := groupOwnerSet[params.OwnerID]; !owner {
+			return nil, nil, model.ErrForbidden
+		}
+		// Keep every lock in the group on one shared expiry.
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE file_locks SET expires_at = ? WHERE repo_id = ? AND lock_group_id = ?`,
+			expiresArg, params.RepoID, params.LockGroupID,
+		); err != nil {
+			return nil, nil, fmt.Errorf("normalize lock group expiry: %w", err)
 		}
 	}
 
@@ -137,6 +173,11 @@ func (s *Store) AcquireFileLocksWithOptions(
 					return nil, nil, err
 				}
 			} else {
+				if options.AppendToGroup && existingOwner == params.OwnerID && existingGroup == params.LockGroupID {
+					// Duplicate path already in this group is already satisfied;
+					// never create a second row.
+					continue
+				}
 				conflict := model.LockConflict{Path: path, OwnerID: existingOwner, LockGroupID: existingGroup}
 				if existingExpires.Valid {
 					value := existingExpires.String
@@ -160,10 +201,6 @@ func (s *Store) AcquireFileLocksWithOptions(
 			return nil, nil, fmt.Errorf("check existing lock: %w", err)
 		}
 
-		var expiresArg any
-		if expiresText != nil {
-			expiresArg = *expiresText
-		}
 		result, err := tx.ExecContext(ctx,
 			`INSERT INTO file_locks (repo_id, owner_id, lock_group_id, scope, path, expires_at, created_at)
 			 VALUES (?, ?, ?, ?, ?, ?, ?)`,

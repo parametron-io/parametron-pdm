@@ -3256,12 +3256,20 @@ paths:
       - $ref: "#/components/parameters/repoId"
     post:
       operationId: checkoutAppend
-      summary: Extend an existing lock group using server-side graph resolution
+      summary: Extend an existing lock group (file scope adds only requested paths; dependencies scope expands graph)
       description: |
         Requires repo:checkout (.parametron additionally policy:admin). The
-        actor must own the existing lock group. Roots are the union of existing
-        locked paths and requested paths; the stored graph is expanded
-        transitively with exclude_paths honored. Supports partial conflicts.
+        actor must own an active (not released or expired) lock group; released
+        or expired groups return not_found and are never revived. File-scope
+        groups only add explicitly requested paths without dependency graph
+        expansion; dependencies-scope groups union existing locked paths with
+        requested roots, expand transitively from the cached graph, and honor
+        exclude_paths. New locks inherit the group's existing expiry so all
+        locks in a group share one expiry, returned as lock_expires_at (null
+        when the group has no lease). Duplicate paths already in the group are
+        idempotent and never create duplicate rows. Non-partial conflicts add
+        no paths and leave existing locks unchanged; partial=true adds the
+        available subset and reports conflicts.
       requestBody:
         required: true
         content:
@@ -3290,9 +3298,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
-          $ref: "#/components/responses/NotFound"
+          description: Lock group not found, released, or expired (not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: Lock conflict (lock_conflict)
+          description: Lock conflict (lock_conflict); non-partial adds no paths
           content:
             application/json:
               schema:
@@ -7079,7 +7091,7 @@ components:
           type: string
     CheckoutResult:
       type: object
-      required: [repo_id, project_id, branch, base_commit_sha, lock_scope, lock_group_id, files]
+      required: [repo_id, project_id, branch, base_commit_sha, lock_scope, lock_group_id, lock_expires_at, files]
       properties:
         repo_id:
           type: integer
@@ -7095,6 +7107,10 @@ components:
         lock_group_id:
           type: string
           description: Empty when no lock was acquired (for example all dependency paths excluded or partial with zero available locks)
+        lock_expires_at:
+          type: string
+          nullable: true
+          description: Exact expiry timestamp stored on the lock group when a positive lease_hours policy applies; null when no lease applies or no lock was acquired. All locks in a group share this expiry; checkout-append preserves and returns the group expiry.
         files:
           type: array
           items:
