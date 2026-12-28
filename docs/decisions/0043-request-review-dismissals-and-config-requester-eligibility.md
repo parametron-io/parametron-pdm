@@ -30,8 +30,10 @@ API and must also stop blocking merge.
   A later changes_requested review after the request is a new row and blocks
   again. Repeated calls for the same source head with no new dismissable
   changes_requested return the existing request marker and write no new row or
-  audit event; a new source head or newly dismissable old request creates a new
-  marker.
+  audit event; however, a new current-head changes_requested appearing after
+  the request marker makes repeat calls return `new_commit_required` rather
+  than the stale existing marker. A new source head or newly dismissable old
+  request creates a new marker.
 - On `.parametron` config PRs, a changes-requested requester needs current
   `policy:admin` as well as `repo:approve` to block; losing `policy:admin`
   ignores their request. Approval counting, approval `ask_again` staleness, and

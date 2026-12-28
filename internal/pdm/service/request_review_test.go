@@ -106,19 +106,18 @@ func TestRequestReviewRequiresNewCommitAndOnlyClearsOldRequests(t *testing.T) {
 	if len(blockers) != 1 || blockers[0]["reviewerId"] != bob.ID {
 		t.Fatalf("remaining blockers = %#v", domainErr.Details["blockers"])
 	}
-	// A new changes_requested after the request-review call blocks again. With
-	// an existing request for the same head and no new dismissable old review,
-	// the call returns the existing marker without creating another row.
+	// A new changes_requested on the same head after request-review requires a
+	// new commit; the existing marker is not returned while that new current-head
+	// blocker remains outstanding.
 	if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "changes_requested"}, apiMeta()); err != nil {
 		t.Fatalf("carol new changes_requested: %v", err)
 	}
-	repeated, err := fx.service.RequestPullRequestReview(ctx, owner, repo.ID, pr.Number, apiMeta())
-	if err != nil || repeated.ID != result.ID {
-		t.Fatalf("repeated same-head request = %+v err=%v, want existing id %d", repeated, err, result.ID)
+	if _, err := fx.service.RequestPullRequestReview(ctx, owner, repo.ID, pr.Number, apiMeta()); model.Code(err) != "new_commit_required" {
+		t.Fatalf("request after new current-head changes_requested code = %q, want new_commit_required", model.Code(err))
 	}
 	var repeatedCount int
 	if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM work_item_review_requests WHERE work_item_id = ?`, pr.ID).Scan(&repeatedCount); err != nil || repeatedCount != 1 {
-		t.Fatalf("repeated same-head request count=%d err=%v, want 1", repeatedCount, err)
+		t.Fatalf("request count after new current-head blocker=%d err=%v, want 1", repeatedCount, err)
 	}
 	if _, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta()); model.Code(err) != "changes_requested_blocked" {
 		t.Fatalf("release after new changes_requested code = %q, want changes_requested_blocked", model.Code(err))
