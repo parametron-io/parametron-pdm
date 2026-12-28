@@ -155,4 +155,12 @@ func TestPullRequestMergeabilityHTTPDetailListGuardAndReleaseMatch(t *testing.T)
 	if rec = env.request(t, http.MethodPost, prPath+"/release", env.token, map[string]any{}); rec.Code != http.StatusOK {
 		t.Fatalf("release after lock release status=%d body=%s", rec.Code, rec.Body.String())
 	}
+	// Unauthorized users get the same forbidden response for open/merged/
+	// missing PR numbers because access is checked before reading the PR.
+	for _, target := range []string{prPath, repoPath + "/pull-requests/9999"} {
+		rec = env.request(t, http.MethodPost, target+"/release", "bob-token", map[string]any{})
+		if rec.Code != http.StatusForbidden || decodeErrorCode(t, rec) != "forbidden" {
+			t.Fatalf("bob release %s status=%d body=%s", target, rec.Code, rec.Body.String())
+		}
+	}
 }

@@ -1610,15 +1610,21 @@ paths:
         Returns the hydrated pull request detail. Open PRs include a
         view-independent-plus-viewer-specific `mergeability` object computed
         with the same shared evaluator as release: deterministic blockers in
-        fixed order (repository_archived, repository_read_only, forbidden,
+        fixed order (repository_archived/project_archived with source
+        repository or project, repository_read_only, forbidden,
         branch_not_found, branch_in_use, changes_requested_blocked,
-        approval_required, workflow_guard_failed, merge_conflict) and
-        `mergeable: true` with an empty list when ready. A viewer without merge
-        permission sees a `forbidden` blocker while still reading all other
-        blockers. Config-repo approval blockers report real `staleApprovals`
-        and `ineligibleApprovals` counts. Workflow guard blockers include
-        workflow/event/rule/guard/failedGuards context and active-lock context
-        for `locks_empty`; resolvable merge conflicts include
+        approval_required, every failed workflow_guard_failed rule in order
+        issues-pr then repo-lifecycle, merge_conflict) and `mergeable: true`
+        with an empty list when ready. A viewer without merge permission sees a
+        `forbidden` blocker while still reading all other blockers.
+        Config-repo approval blockers report real `staleApprovals` and
+        `ineligibleApprovals` counts. Archived and read-only repositories/projects
+        keep valid approvals and changes-requested blockers accurate (reviewer
+        eligibility ignores archive/read-only lifecycle state) while merge
+        remains blocked by the archived/read-only reason. Workflow guard
+        blockers include workflow/event/rule/guard/failedGuards context and
+        active-lock context for `locks_empty` (path, ownerId, ownerUsername,
+        lockGroupId, expiry); resolvable merge conflicts include
         `resolvable_by_resolution`/`resolution_options`. Closed/released PRs
         omit mergeability; PR list responses never compute or include
         mergeability or conflicts; every read performs no ref, PR, metadata,
@@ -1835,7 +1841,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: Merge conflict (resolvable_by_resolution marker and resolution_options), approval or changes-requested blocker, repository read-only/archived state, workflow guard/transition failure with rule/guard context, invalid state, branch busy, or stale base (merge_conflict, approval_required, changes_requested_blocked, repository_read_only, repository_archived, workflow_guard_failed, invalid_work_item_state, branch_in_use, stale_base)
+          description: Merge conflict (resolvable_by_resolution marker and resolution_options), approval or changes-requested blocker, repository/project read-only or archived state, workflow guard/transition failure with rule/guard context (every failed rule evaluated for mergeability), invalid state, branch busy, or stale base (merge_conflict, approval_required, changes_requested_blocked, repository_read_only, repository_archived, project_archived, workflow_guard_failed, invalid_work_item_state, branch_in_use, stale_base)
           content:
             application/json:
               schema:
@@ -6241,7 +6247,7 @@ components:
       properties:
         code:
           type: string
-          description: Stable blocker code aligned with release error codes (repository_archived, repository_read_only, forbidden, branch_not_found, branch_in_use, changes_requested_blocked, approval_required, workflow_guard_failed, merge_conflict)
+          description: Stable blocker code aligned with release error codes (repository_archived, project_archived, repository_read_only, forbidden, branch_not_found, branch_in_use, changes_requested_blocked, approval_required, workflow_guard_failed, merge_conflict)
         message:
           type: string
         details:
@@ -6255,7 +6261,7 @@ components:
           type: boolean
         blockers:
           type: array
-          description: Ordered deterministic blockers; workflow_guard_failed entries include workflow, event, rule, guard, failedGuards and guard details (including locks_empty active lock context)
+          description: Ordered deterministic blockers; every matching failed workflow rule is emitted as a separate workflow_guard_failed entry (issues-pr rules then repo-lifecycle rules) including workflow, event, rule, guard, failedGuards and guard details; locks_empty active lock context includes path, ownerId, ownerUsername, lockGroupId and expiry; archived blockers report source project or repository
           items:
             $ref: "#/components/schemas/PullRequestBlocker"
     Notification:

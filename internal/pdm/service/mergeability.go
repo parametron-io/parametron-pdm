@@ -48,6 +48,17 @@ func mergeRequiredPermissions(repo model.Repository) []string {
 	return []string{PermissionRepoCheckin}
 }
 
+func mergeLifecycleIndependentMissingPermissions(repo model.Repository, decision repoAccessDecision) []string {
+	required := mergeRequiredPermissions(repo)
+	missing := make([]string, 0, len(required))
+	for _, permission := range required {
+		if !decision.allowsIgnoringLifecycle(permission) {
+			missing = append(missing, permission)
+		}
+	}
+	return missing
+}
+
 func mergeMissingPermissions(repo model.Repository, decision repoAccessDecision) []string {
 	required := []string{PermissionRepoCheckin}
 	if repo.IsConfigRepo {
@@ -73,14 +84,33 @@ func blockerDomainError(blocker model.PullRequestBlocker) error {
 	}
 }
 
-func blockerFromWorkflowError(err error) (model.PullRequestBlocker, bool) {
-	domainErr, ok := err.(*model.Error)
-	if !ok || domainErr.Code != "workflow_guard_failed" {
-		return model.PullRequestBlocker{}, false
+func blockersFromWorkflowError(err error) ([]model.PullRequestBlocker, bool) {
+	workflowBlockers := make([]model.PullRequestBlocker, 0)
+	appendDomain := func(domainErr *model.Error) bool {
+		if domainErr == nil || domainErr.Code != "workflow_guard_failed" {
+			return false
+		}
+		workflowBlockers = append(workflowBlockers, model.PullRequestBlocker{
+			Code: domainErr.Code, Message: domainErr.Message, Details: domainErr.Details,
+		})
+		return true
 	}
-	return model.PullRequestBlocker{
-		Code: domainErr.Code, Message: domainErr.Message, Details: domainErr.Details,
-	}, true
+	switch typed := err.(type) {
+	case *model.Error:
+		if !appendDomain(typed) {
+			return nil, false
+		}
+	case *workflowGuardErrorSet:
+		for _, domainErr := range typed.Errors {
+			appendDomain(domainErr)
+		}
+		if len(workflowBlockers) == 0 {
+			return nil, false
+		}
+	default:
+		return nil, false
+	}
+	return workflowBlockers, true
 }
 
 // evaluateMergeReadiness computes all merge blockers in fixed order:
@@ -110,8 +140,18 @@ func (s *Service) evaluateMergeReadiness(
 	// 1-3. Repository lifecycle state and viewer-specific merge authorization.
 	stateBlocked := false
 	if decision.Archived {
-		appendBlocker("repository_archived", "repository is archived and read-only", map[string]any{
-			"repoId": repo.ID, "archived": true,
+		source := decision.ArchivedSource
+		if source != "project" {
+			source = "repository"
+		}
+		code := "repository_archived"
+		message := "repository is archived and read-only"
+		if source == "project" {
+			code = "project_archived"
+			message = "project is archived and read-only"
+		}
+		appendBlocker(code, message, map[string]any{
+			"repoId": repo.ID, "projectId": project.ID, "archived": true, "source": source,
 		})
 		stateBlocked = true
 	}
@@ -246,8 +286,10 @@ func (s *Service) evaluateMergeReadiness(
 	wctx := workItemContext{repo: repo, project: project, compiled: compiled, access: decision}
 	issueOutcome, issueErr := s.evaluateIssuePRWorkflowRules(ctx, wctx, pr, "pr.merged", actor, meta, now, false)
 	if issueErr != nil {
-		if blocker, ok := blockerFromWorkflowError(issueErr); ok {
-			appendBlocker(blocker.Code, blocker.Message, blocker.Details)
+		if workflowBlockers, ok := blockersFromWorkflowError(issueErr); ok {
+			for _, blocker := range workflowBlockers {
+				appendBlocker(blocker.Code, blocker.Message, blocker.Details)
+			}
 		} else {
 			return result, issueErr
 		}
@@ -262,8 +304,10 @@ func (s *Service) evaluateMergeReadiness(
 		repoWorking := copyRawMap(repoBefore)
 		_, repoEvents, repoErr := s.evaluateRepoWorkflowRules(ctx, wctx, "pr.merged", repoWorking, actor, meta, now, false, &pr, false)
 		if repoErr != nil {
-			if blocker, ok := blockerFromWorkflowError(repoErr); ok {
-				appendBlocker(blocker.Code, blocker.Message, blocker.Details)
+			if workflowBlockers, ok := blockersFromWorkflowError(repoErr); ok {
+				for _, blocker := range workflowBlockers {
+					appendBlocker(blocker.Code, blocker.Message, blocker.Details)
+				}
 			} else {
 				return result, repoErr
 			}

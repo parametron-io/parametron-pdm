@@ -164,7 +164,7 @@ func TestMergeabilityApprovalChangesLockAndReleaseMatch(t *testing.T) {
 			t.Fatalf("active lock context = %#v", workflowBlocker.Details["details"])
 		}
 		locks, ok := inner["locks"].([]map[string]any)
-		if !ok || len(locks) != 1 || locks[0]["path"] != "docs/a.txt" {
+		if !ok || len(locks) != 1 || locks[0]["path"] != "docs/a.txt" || locks[0]["ownerUsername"] != "alice" {
 			t.Fatalf("active lock entries = %#v", inner["locks"])
 		}
 		// Release returns the first blocker and records the guard-failure audit
@@ -443,6 +443,290 @@ func TestMergeabilityReadDoesNotWriteOnCleanAutoMergeAndRechecksAtRelease(t *tes
 	released, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, cleanPR.Number, service.ReleasePullRequestInput{}, apiMeta())
 	if err != nil || released.State != "released" {
 		t.Fatalf("release after lock release = %+v err=%v", released, err)
+	}
+}
+
+func TestMergeabilityReleaseAccessCheckedBeforePRRead(t *testing.T) {
+	fx, owner, _, bob, carol, dave, _, repo, _ := prFixture(t)
+	ctx := context.Background()
+	prMerged := openFeaturePR(t, fx, owner, repo.ID, "access-merged", "access-merged-1", "docs/access-merged.txt", []byte("m\n"))
+	if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, prMerged.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+		t.Fatalf("carol approval: %v", err)
+	}
+	if _, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, prMerged.Number, service.ReleasePullRequestInput{}, apiMeta()); err != nil {
+		t.Fatalf("release merged PR: %v", err)
+	}
+	prOpen := openFeaturePR(t, fx, owner, repo.ID, "access-open", "access-open-1", "docs/access-open.txt", []byte("o\n"))
+	targets := []int{prOpen.Number, prMerged.Number, 9999}
+	for _, actor := range []model.User{dave, bob} {
+		firstMessage := ""
+		for i, number := range targets {
+			_, err := fx.service.ReleasePullRequest(ctx, actor, repo.ID, number, service.ReleasePullRequestInput{}, apiMeta())
+			if model.Code(err) != "forbidden" {
+				t.Fatalf("actor %s number %d code = %q, want forbidden", actor.Username, number, model.Code(err))
+			}
+			if i == 0 {
+				firstMessage = err.Error()
+			} else if err.Error() != firstMessage {
+				t.Fatalf("actor %s forbidden messages differ: %q vs %q", actor.Username, firstMessage, err.Error())
+			}
+		}
+	}
+}
+
+func TestMergeabilityArchivedAndReadOnlyKeepApprovalsAndChangesRequested(t *testing.T) {
+	t.Run("archived repository", func(t *testing.T) {
+		fx, owner, _, _, carol, _, _, repo, _ := prFixture(t)
+		ctx := context.Background()
+		approvedPR := openFeaturePR(t, fx, owner, repo.ID, "arch-approved", "arch-approved-1", "docs/arch-approved.txt", []byte("a\n"))
+		if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, approvedPR.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+			t.Fatalf("carol approval: %v", err)
+		}
+		changesPR := openFeaturePR(t, fx, owner, repo.ID, "arch-changes", "arch-changes-1", "docs/arch-changes.txt", []byte("c\n"))
+		if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, changesPR.Number, service.AddPullRequestReviewInput{Status: "changes_requested"}, apiMeta()); err != nil {
+			t.Fatalf("carol changes_requested: %v", err)
+		}
+		if _, err := fx.service.ArchiveRepository(ctx, owner, "work", "part-x", apiMeta()); err != nil {
+			t.Fatalf("ArchiveRepository: %v", err)
+		}
+		approved := requestMergeability(t, fx, owner, repo.ID, approvedPR.Number)
+		archivedBlocker := blockerByCode(approved, "repository_archived")
+		if archivedBlocker == nil || archivedBlocker.Details["source"] != "repository" {
+			t.Fatalf("archived repo blocker = %+v", archivedBlocker)
+		}
+		if blockerByCode(approved, "approval_required") != nil {
+			t.Fatalf("valid approval became ineligible in archived repo: %+v", approved)
+		}
+		changes := requestMergeability(t, fx, owner, repo.ID, changesPR.Number)
+		if blockerByCode(changes, "repository_archived") == nil || blockerByCode(changes, "changes_requested_blocked") == nil {
+			t.Fatalf("archived repo changes_requested disappeared: %+v", changes)
+		}
+		if _, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, approvedPR.Number, service.ReleasePullRequestInput{}, apiMeta()); model.Code(err) != "repository_archived" {
+			t.Fatalf("archived repo release code = %q, want repository_archived", model.Code(err))
+		}
+	})
+
+	t.Run("archived project", func(t *testing.T) {
+		fx := newFixture(t)
+		owner := rbacUser(t, fx, "owner")
+		carol := rbacUser(t, fx, "carol")
+		ownedProject(t, fx, owner, "archproj", "private")
+		ctx := context.Background()
+		repo, err := fx.service.CreateRepository(ctx, owner, "archproj", service.CreateRepositoryInput{Slug: "part-x"}, apiMeta())
+		if err != nil {
+			t.Fatalf("CreateRepository: %v", err)
+		}
+		assignTeamMembers(t, fx, owner, "archproj", "mechanical", service.ReplaceTeamMembersInput{UserIDs: []int64{owner.ID}})
+		assignTeamMembers(t, fx, owner, "archproj", "product-team", service.ReplaceTeamMembersInput{UserIDs: []int64{carol.ID}})
+		assignTeamMembers(t, fx, owner, "archproj", "managers", service.ReplaceTeamMembersInput{UserIDs: []int64{carol.ID}})
+		_ = seedFilesBatch(t, fx, owner, repo.ID, "seed-archproj-main", map[string][]byte{"docs/a.txt": []byte("alpha\n")})
+		approvedPR := openFeaturePR(t, fx, owner, repo.ID, "archproj-approved", "archproj-approved-1", "docs/archproj-approved.txt", []byte("a\n"))
+		if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, approvedPR.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+			t.Fatalf("carol approval: %v", err)
+		}
+		changesPR := openFeaturePR(t, fx, owner, repo.ID, "archproj-changes", "archproj-changes-1", "docs/archproj-changes.txt", []byte("c\n"))
+		if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, changesPR.Number, service.AddPullRequestReviewInput{Status: "changes_requested"}, apiMeta()); err != nil {
+			t.Fatalf("carol changes_requested: %v", err)
+		}
+		if _, err := fx.service.ArchiveProject(ctx, owner, "archproj", apiMeta()); err != nil {
+			t.Fatalf("ArchiveProject: %v", err)
+		}
+		approved := requestMergeability(t, fx, owner, repo.ID, approvedPR.Number)
+		archivedBlocker := blockerByCode(approved, "project_archived")
+		if archivedBlocker == nil || archivedBlocker.Details["source"] != "project" {
+			t.Fatalf("archived project blocker = %+v", archivedBlocker)
+		}
+		if blockerByCode(approved, "approval_required") != nil {
+			t.Fatalf("valid approval became ineligible in archived project: %+v", approved)
+		}
+		changes := requestMergeability(t, fx, owner, repo.ID, changesPR.Number)
+		if blockerByCode(changes, "project_archived") == nil || blockerByCode(changes, "changes_requested_blocked") == nil {
+			t.Fatalf("archived project changes_requested disappeared: %+v", changes)
+		}
+		if _, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, approvedPR.Number, service.ReleasePullRequestInput{}, apiMeta()); model.Code(err) != "project_archived" {
+			t.Fatalf("archived project release code = %q, want project_archived", model.Code(err))
+		}
+	})
+
+	t.Run("done read-only repository", func(t *testing.T) {
+		fx, owner, _, _, carol, _, _, repo, _ := prFixture(t)
+		ctx := context.Background()
+		setRepositoryWorkflowStatus(t, fx, owner, repo.ID, "in-review")
+		releasePR := openFeaturePR(t, fx, owner, repo.ID, "done-release", "done-release-1", "docs/done-release.txt", []byte("r\n"))
+		approvedPR := openFeaturePR(t, fx, owner, repo.ID, "done-approved", "done-approved-1", "docs/done-approved.txt", []byte("a\n"))
+		changesPR := openFeaturePR(t, fx, owner, repo.ID, "done-changes", "done-changes-1", "docs/done-changes.txt", []byte("c\n"))
+		for _, n := range []int{releasePR.Number, approvedPR.Number} {
+			if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, n, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+				t.Fatalf("carol approval %d: %v", n, err)
+			}
+		}
+		if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, changesPR.Number, service.AddPullRequestReviewInput{Status: "changes_requested"}, apiMeta()); err != nil {
+			t.Fatalf("carol changes_requested: %v", err)
+		}
+		if _, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, releasePR.Number, service.ReleasePullRequestInput{}, apiMeta()); err != nil {
+			t.Fatalf("release PR to reach done: %v", err)
+		}
+		approved := requestMergeability(t, fx, owner, repo.ID, approvedPR.Number)
+		readOnlyBlocker := blockerByCode(approved, "repository_read_only")
+		if readOnlyBlocker == nil || readOnlyBlocker.Details["status"] != "done" {
+			t.Fatalf("done repo blocker = %+v", readOnlyBlocker)
+		}
+		if blockerByCode(approved, "approval_required") != nil {
+			t.Fatalf("valid approval became ineligible in done repo: %+v", approved)
+		}
+		changes := requestMergeability(t, fx, owner, repo.ID, changesPR.Number)
+		if blockerByCode(changes, "repository_read_only") == nil || blockerByCode(changes, "changes_requested_blocked") == nil {
+			t.Fatalf("done repo changes_requested disappeared: %+v", changes)
+		}
+		if _, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, approvedPR.Number, service.ReleasePullRequestInput{}, apiMeta()); model.Code(err) != "repository_read_only" {
+			t.Fatalf("done repo release code = %q, want repository_read_only", model.Code(err))
+		}
+	})
+}
+
+func TestMergeabilityReturnsAllFailedWorkflowRulesAndSkipsTheirActions(t *testing.T) {
+	fx, owner, alice, _, carol, _, project, repo, _ := prFixture(t)
+	ctx := context.Background()
+	issuesWorkflow := `apiVersion: parametron.pdm/v1
+kind: IssuePRWorkflow
+rules:
+  - name: pr-merged-fail-a
+    event: pr.merged
+    guards:
+      - blocking-issues-closed
+    actions:
+      - type: set-work-item-field
+        field: card_status
+        value: done
+  - name: pr-merged-fail-b
+    event: pr.merged
+    guards:
+      - blocking-issues-closed
+    actions:
+      - type: set-work-item-field
+        field: card_status
+        value: done
+`
+	repoWorkflow := `apiVersion: parametron.pdm/v1
+kind: RepoWorkflow
+approval:
+  team: managers
+  needed: 1
+  ask_again: true
+rules:
+  - name: submit-for-review
+    event: manual.transition
+    when:
+      field: status
+      equals: in-progress
+    guards:
+      - locks_empty
+    actions:
+      - type: set-repo-metadata
+        field: status
+        value: in-review
+  - name: merged-fail-a
+    event: pr.merged
+    when:
+      field: status
+      equals: in-review
+    guards:
+      - locks_empty
+    actions:
+      - type: set-repo-metadata
+        field: status
+        value: done
+      - type: set-repo-readonly
+  - name: merged-fail-b
+    event: pr.merged
+    when:
+      field: status
+      equals: in-review
+    guards:
+      - locks_empty
+    actions:
+      - type: set-repo-metadata
+        field: status
+        value: done
+      - type: set-repo-readonly
+`
+	_ = updateConfigFile(t, fx, owner, project.ConfigRepoID, "workflows/issues-pr.yaml", []byte(issuesWorkflow), "all-guards-issues-pr")
+	_ = updateConfigFile(t, fx, owner, project.ConfigRepoID, "workflows/repo-lifecycle.yaml", []byte(repoWorkflow), "all-guards-repo-lifecycle")
+	setRepositoryWorkflowStatus(t, fx, owner, repo.ID, "in-review")
+	pr := openFeaturePR(t, fx, owner, repo.ID, "all-guards", "all-guards-1", "docs/all-guards.txt", []byte("g\n"))
+	if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+		t.Fatalf("carol approval: %v", err)
+	}
+	blockerIssue, err := fx.service.CreateIssue(ctx, owner, repo.ID, service.CreateIssueInput{IssueType: "defect", Title: "Open blocker"}, apiMeta())
+	if err != nil {
+		t.Fatalf("CreateIssue: %v", err)
+	}
+	if _, err := fx.service.AddWorkItemRelation(ctx, owner, repo.ID, blockerIssue.Number, service.AddRelationInput{RelationType: "blocks", TargetNumber: pr.Number}, apiMeta()); err != nil {
+		t.Fatalf("AddWorkItemRelation blocks: %v", err)
+	}
+	lock := mustCheckout(t, fx, alice, repo.ID, "docs/a.txt")
+	snap := snapshotForReadOnlyCheck(t, fx, repo.ID, pr.Number)
+	mergeability := requestMergeability(t, fx, owner, repo.ID, pr.Number)
+	if after := snapshotForReadOnlyCheck(t, fx, repo.ID, pr.Number); after != snap {
+		t.Fatalf("multi-guard mergeability read mutated state: before=%+v after=%+v", snap, after)
+	}
+	type guardIdentity struct{ workflow, rule, guard string }
+	got := make([]guardIdentity, 0)
+	for _, blocker := range mergeability.Blockers {
+		if blocker.Code != "workflow_guard_failed" {
+			t.Fatalf("unexpected blocker %+v", blocker)
+		}
+		got = append(got, guardIdentity{
+			workflow: blocker.Details["workflow"].(string),
+			rule:     blocker.Details["rule"].(string),
+			guard:    blocker.Details["guard"].(string),
+		})
+	}
+	want := []guardIdentity{
+		{"issues-pr", "pr-merged-fail-a", "blocking-issues-closed"},
+		{"issues-pr", "pr-merged-fail-b", "blocking-issues-closed"},
+		{"repo-lifecycle", "merged-fail-a", "locks_empty"},
+		{"repo-lifecycle", "merged-fail-b", "locks_empty"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("workflow blockers = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("workflow blocker[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	repoMeta, err := fx.service.GetRepositoryMetadata(ctx, owner, repo.ID)
+	if err != nil || decodeMetadataString(t, repoMeta.Fields["status"]) != "in-review" {
+		t.Fatalf("failed workflow rules mutated repo metadata: %+v err=%v", repoMeta, err)
+	}
+	item, err := fx.service.GetPullRequest(ctx, owner, repo.ID, pr.Number)
+	if err != nil || decodeMetadataString(t, item.Fields["card_status"]) == "done" {
+		t.Fatalf("failed workflow rules mutated PR field: %+v err=%v", item, err)
+	}
+	if _, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta()); model.Code(err) != "workflow_guard_failed" {
+		t.Fatalf("release blocked by workflow rules code = %q, want workflow_guard_failed", model.Code(err))
+	}
+	repoMeta, _ = fx.service.GetRepositoryMetadata(ctx, owner, repo.ID)
+	if decodeMetadataString(t, repoMeta.Fields["status"]) != "in-review" {
+		t.Fatalf("blocked release applied failed workflow actions: %+v", repoMeta.Fields)
+	}
+	// Retry after resolving blockers; no guard-failure audit should have been
+	// written by the mergeability read itself.
+	var readAudit int
+	if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = 'workflow.guard_failed' AND scope_id = ?`, repo.ID).Scan(&readAudit); err != nil || readAudit != 1 {
+		t.Fatalf("workflow.guard_failed audit count=%d err=%v, want 1 (release only)", readAudit, err)
+	}
+	mustRelease(t, fx, alice, repo.ID, lock.LockGroupID)
+	if _, err := fx.service.CloseWorkItem(ctx, owner, repo.ID, blockerIssue.Number, apiMeta()); err != nil {
+		t.Fatalf("close blocker issue: %v", err)
+	}
+	if mergeability = requestMergeability(t, fx, owner, repo.ID, pr.Number); !mergeability.Mergeable || len(mergeability.Blockers) != 0 {
+		t.Fatalf("mergeability after resolving workflow guards = %+v", mergeability)
+	}
+	released, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta())
+	if err != nil || released.State != "released" {
+		t.Fatalf("release after resolving workflow guards = %+v err=%v", released, err)
 	}
 }
 

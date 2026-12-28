@@ -133,6 +133,24 @@ func (d repoAccessDecision) allowsIgnoringReadOnly(permission string) bool {
 	return ok
 }
 
+// allowsIgnoringLifecycle checks an underlying project/repository permission
+// while ignoring archive and lifecycle read-only restrictions. It is used for
+// reviewer/approval/changes-requested eligibility so archived or read-only
+// state does not erase valid participants or outstanding review requests.
+func (d repoAccessDecision) allowsIgnoringLifecycle(permission string) bool {
+	if d.Project.Admin || d.Project.BootstrapOwner {
+		return true
+	}
+	if !d.Visible || d.Hidden {
+		return false
+	}
+	if permission == PermissionRepoRead {
+		return d.ReadAllowed
+	}
+	_, ok := d.FullPermissions[permission]
+	return ok
+}
+
 func (s *Service) loadCompiledPolicy(ctx context.Context, projectID int64) (policypkg.CompiledPolicy, error) {
 	compiledRow, err := s.store.GetCompiledPolicy(ctx, projectID)
 	if err != nil {

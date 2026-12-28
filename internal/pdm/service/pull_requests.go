@@ -541,16 +541,19 @@ func (s *Service) ReleasePullRequest(
 	input ReleasePullRequestInput,
 	meta RequestMeta,
 ) (model.WorkItem, error) {
+	repo, project, decision, err := s.repoAccessForID(ctx, actor, repoID)
+	if err != nil {
+		return model.WorkItem{}, err
+	}
+	if len(mergeLifecycleIndependentMissingPermissions(repo, decision)) > 0 {
+		return model.WorkItem{}, model.ErrForbidden
+	}
 	if number <= 0 {
 		return model.WorkItem{}, model.ErrWorkItemNotFound
 	}
 	resolution := strings.TrimSpace(input.Resolution)
 	if resolution != "" && resolution != "source" && resolution != "target" {
 		return model.WorkItem{}, model.NewErrorWithDetails("invalid_resolution", "resolution must be source or target", map[string]any{"resolution": resolution})
-	}
-	repo, err := s.store.GetRepositoryByID(ctx, repoID)
-	if err != nil {
-		return model.WorkItem{}, err
 	}
 	pr, err := s.store.GetWorkItemByNumber(ctx, repo.ID, number)
 	if err != nil {
@@ -593,9 +596,12 @@ func (s *Service) ReleasePullRequest(
 
 	// Re-read and re-check every merge condition under the source/target branch
 	// locks; never trust an earlier mergeability computation.
-	repo, project, decision, err := s.repoAccessForID(ctx, actor, repoID)
+	repo, project, decision, err = s.repoAccessForID(ctx, actor, repoID)
 	if err != nil {
 		return model.WorkItem{}, err
+	}
+	if len(mergeLifecycleIndependentMissingPermissions(repo, decision)) > 0 {
+		return model.WorkItem{}, model.ErrForbidden
 	}
 	compiled, err := s.loadCompiledPolicy(ctx, project.ID)
 	if err != nil {

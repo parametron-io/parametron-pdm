@@ -181,8 +181,15 @@ func (s *Service) checkWorkflowGuards(ctx context.Context, gc workflowGuardConte
 			if len(activeLocks) > 0 {
 				locks := make([]map[string]any, 0, len(activeLocks))
 				for _, lock := range activeLocks {
+					ownerUsername := ""
+					if owner, err := s.store.GetUserByID(ctx, lock.OwnerID); err == nil {
+						ownerUsername = owner.Username
+					} else if model.Code(err) != "user_not_found" {
+						return nil, model.NewError("storage_failed", "load lock owner failed")
+					}
 					entry := map[string]any{
-						"path": lock.Path, "ownerId": lock.OwnerID, "lockGroupId": lock.LockGroupID,
+						"path": lock.Path, "ownerId": lock.OwnerID, "ownerUsername": ownerUsername,
+						"lockGroupId": lock.LockGroupID,
 					}
 					if lock.ExpiresAt != nil {
 						entry["expiresAt"] = *lock.ExpiresAt
@@ -310,6 +317,14 @@ func workflowGuardError(workflow, event, rule string, failures []workflowGuardFa
 	return model.NewErrorWithDetails("workflow_guard_failed", "workflow guard failed", details)
 }
 
+type workflowGuardErrorSet struct {
+	Errors []*model.Error
+}
+
+func (e *workflowGuardErrorSet) Error() string {
+	return "workflow guard failed"
+}
+
 func workflowActionAudit(action policypkg.WorkflowAction) map[string]any {
 	entry := map[string]any{"type": action.Type}
 	if action.Field != "" {
@@ -427,6 +442,7 @@ func (s *Service) evaluateRepoWorkflowRules(
 ) ([]workflowAppliedRule, []audit.Event, error) {
 	applied := make([]workflowAppliedRule, 0)
 	events := make([]audit.Event, 0)
+	guardErrors := make([]*model.Error, 0)
 	teams := make(map[string]struct{}, len(wctx.compiled.RBAC.Teams))
 	for _, team := range wctx.compiled.RBAC.Teams {
 		teams[team.Slug] = struct{}{}
@@ -448,12 +464,17 @@ func (s *Service) evaluateRepoWorkflowRules(
 			return applied, events, err
 		}
 		if len(failures) > 0 {
+			guardErr := workflowGuardError("repo-lifecycle", event, rule.Name, failures)
 			if recordGuardFailures {
 				if err := s.recordWorkflowGuardFailure(ctx, "repo-lifecycle", event, rule.Name, failures, wctx.repo.ID, actor.ID, meta, now); err != nil {
 					return applied, events, err
 				}
+				return applied, events, guardErr
 			}
-			return applied, events, workflowGuardError("repo-lifecycle", event, rule.Name, failures)
+			if domainErr, ok := guardErr.(*model.Error); ok {
+				guardErrors = append(guardErrors, domainErr)
+			}
+			continue
 		}
 		for _, action := range rule.Actions {
 			switch action.Type {
@@ -498,6 +519,12 @@ func (s *Service) evaluateRepoWorkflowRules(
 			CreatedAt: now,
 		})
 		applied = append(applied, workflowAppliedRule{Name: rule.Name, Actions: rule.Actions})
+	}
+	if len(guardErrors) == 1 {
+		return applied, events, guardErrors[0]
+	}
+	if len(guardErrors) > 1 {
+		return applied, events, &workflowGuardErrorSet{Errors: guardErrors}
 	}
 	return applied, events, nil
 }
@@ -597,6 +624,7 @@ func (s *Service) evaluateIssuePRWorkflowRules(
 		teams[team.Slug] = struct{}{}
 	}
 	changedSet := map[string]struct{}{}
+	guardErrors := make([]*model.Error, 0)
 	eventPrefix := "issue"
 	if item.Kind == "pr" {
 		eventPrefix = "pr"
@@ -617,12 +645,17 @@ func (s *Service) evaluateIssuePRWorkflowRules(
 			return outcome, err
 		}
 		if len(failures) > 0 {
+			guardErr := workflowGuardError("issues-pr", event, rule.Name, failures)
 			if recordGuardFailures {
 				if err := s.recordWorkflowGuardFailure(ctx, "issues-pr", event, rule.Name, failures, wctx.repo.ID, actor.ID, meta, now); err != nil {
 					return outcome, err
 				}
+				return outcome, guardErr
 			}
-			return outcome, workflowGuardError("issues-pr", event, rule.Name, failures)
+			if domainErr, ok := guardErr.(*model.Error); ok {
+				guardErrors = append(guardErrors, domainErr)
+			}
+			continue
 		}
 		ruleChanged := map[string]json.RawMessage{}
 		reviewerAssigned := ""
@@ -764,6 +797,12 @@ func (s *Service) evaluateIssuePRWorkflowRules(
 	}
 	sort.Strings(changed)
 	outcome.ChangedFields = changed
+	if len(guardErrors) == 1 {
+		return outcome, guardErrors[0]
+	}
+	if len(guardErrors) > 1 {
+		return outcome, &workflowGuardErrorSet{Errors: guardErrors}
+	}
 	return outcome, nil
 }
 

@@ -202,10 +202,10 @@ func (s *Service) outstandingChangesRequested(ctx context.Context, repo model.Re
 		if err != nil {
 			return nil, wrapPolicyStorageError(err)
 		}
-		if !decision.allows(PermissionRepoApprove) {
+		if !decision.allowsIgnoringLifecycle(PermissionRepoApprove) {
 			continue
 		}
-		if repo.IsConfigRepo && !decision.allows(PermissionPolicyAdmin) {
+		if repo.IsConfigRepo && !decision.allowsIgnoringLifecycle(PermissionPolicyAdmin) {
 			continue
 		}
 		blockers = append(blockers, changesRequestedBlocker{
@@ -266,7 +266,7 @@ func (s *Service) approvalReviewerEligible(ctx context.Context, repo model.Repos
 	if err != nil {
 		return false, wrapPolicyStorageError(err)
 	}
-	if !decision.allows(PermissionRepoApprove) {
+	if !decision.allowsIgnoringLifecycle(PermissionRepoApprove) {
 		return false, nil
 	}
 	return true, nil
