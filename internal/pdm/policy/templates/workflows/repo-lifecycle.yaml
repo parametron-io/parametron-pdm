@@ -1,5 +1,9 @@
 apiVersion: parametron.pdm/v1
 kind: RepoWorkflow
+approval:
+  team: managers
+  needed: 1
+  ask_again: true
 rules:
   - name: first-checkin-in-progress
     event: repo.first_checkin

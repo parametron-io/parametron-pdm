@@ -678,7 +678,9 @@ paths:
         returns deterministic diagnostics; when omitted or empty, validates the
         current `.parametron` repository head. Validation includes compile-time
         RBAC protections (`orphaned_binding`, `self_lockout`) and never mutates
-        the compiled policy or project degraded state.
+        the compiled policy or project degraded state. Repository lifecycle
+        `approval` policy (`team`, `needed` 0-3, `ask_again`) is validated and
+        compiled into the same snapshot.
       requestBody:
         required: true
         content:

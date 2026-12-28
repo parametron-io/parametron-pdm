@@ -385,6 +385,7 @@ func validateRepoWorkflow(workflow *RepoWorkflow, repoFields map[string]FieldSch
 	if len(workflow.Rules) == 0 {
 		addDiag(diags, "missing_required", file, "rules", "at least one rule is required")
 	}
+	validateRepoWorkflowApproval(workflow.Approval, teams, diags)
 	names := map[string]struct{}{}
 	for i, rule := range workflow.Rules {
 		path := fmt.Sprintf("rules[%d]", i)
@@ -430,6 +431,31 @@ func validateRepoWorkflow(workflow *RepoWorkflow, repoFields map[string]FieldSch
 		}
 	}
 	return true
+}
+
+func validateRepoWorkflowApproval(approval *ApprovalPolicy, teams map[string]struct{}, diags *[]Diagnostic) {
+	if approval == nil {
+		return
+	}
+	file := "workflows/repo-lifecycle.yaml"
+	path := "approval"
+	team := approval.Team
+	if strings.TrimSpace(team) == "" {
+		addDiag(diags, "missing_required", file, path+".team", "approval team is required")
+	} else if len(teams) > 0 {
+		if _, exists := teams[team]; !exists {
+			addDiag(diags, "unknown_reference", file, path+".team",
+				fmt.Sprintf("team %q is not defined in rbac/teams.yaml", team))
+		}
+	}
+	if approval.Needed == nil {
+		addDiag(diags, "missing_required", file, path+".needed", "approval needed is required")
+	} else if *approval.Needed < 0 || *approval.Needed > 3 {
+		addDiag(diags, "invalid_value", file, path+".needed", "approval needed must be between 0 and 3")
+	}
+	if approval.AskAgain == nil {
+		addDiag(diags, "missing_required", file, path+".ask_again", "approval ask_again is required")
+	}
 }
 
 func validateIssuePRWorkflow(

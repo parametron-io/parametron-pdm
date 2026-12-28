@@ -35,6 +35,10 @@ func Compile(files map[string][]byte) (CompiledPolicy, ValidationResult) {
 	for name, content := range parsed.issueTemplates {
 		issueTemplates[name] = content
 	}
+	var approval *ApprovalPolicy
+	if parsed.repoWorkflow.Approval != nil {
+		approval = cloneApprovalPolicy(parsed.repoWorkflow.Approval)
+	}
 	repoRules := append([]RepoWorkflowRule{}, parsed.repoWorkflow.Rules...)
 	if repoRules == nil {
 		repoRules = []RepoWorkflowRule{}
@@ -61,6 +65,7 @@ func Compile(files map[string][]byte) (CompiledPolicy, ValidationResult) {
 			},
 		},
 		Workflows: WorkflowPolicy{
+			Approval:               approval,
 			RepoLifecycle:          repoRules,
 			RepoLifecycleNarrowing: deriveRepoLifecycleNarrowing(repoRules),
 			IssuesPR:               issueRules,
@@ -83,6 +88,22 @@ func Compile(files map[string][]byte) (CompiledPolicy, ValidationResult) {
 		},
 	}
 	return policy, result
+}
+
+func cloneApprovalPolicy(source *ApprovalPolicy) *ApprovalPolicy {
+	if source == nil {
+		return nil
+	}
+	cloned := &ApprovalPolicy{Team: source.Team}
+	if source.Needed != nil {
+		value := *source.Needed
+		cloned.Needed = &value
+	}
+	if source.AskAgain != nil {
+		value := *source.AskAgain
+		cloned.AskAgain = &value
+	}
+	return cloned
 }
 
 // MarshalCompiled returns the canonical JSON encoding of a compiled policy.

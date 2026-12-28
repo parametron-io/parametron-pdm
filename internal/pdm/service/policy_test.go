@@ -109,6 +109,11 @@ func TestCreateProjectBootstrapsConfigRepositoryAndCompilesPolicy(t *testing.T) 
 	if decoded.SchemaVersion != policypkg.CompiledSchemaVersion || decoded.LockPolicy.HeartbeatIntervalMinutes != 15 {
 		t.Fatalf("unexpected decoded policy: %+v", decoded)
 	}
+	if decoded.Workflows.Approval == nil || decoded.Workflows.Approval.Team != "managers" ||
+		decoded.Workflows.Approval.Needed == nil || *decoded.Workflows.Approval.Needed != 1 ||
+		decoded.Workflows.Approval.AskAgain == nil || !*decoded.Workflows.Approval.AskAgain {
+		t.Fatalf("unexpected decoded approval policy: %+v", decoded.Workflows.Approval)
+	}
 
 	// The existing checkout/checkin/object-storage/audit flow backs the config repo.
 	var configRepoCreated, configCheckins, compiledAudits int
