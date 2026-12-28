@@ -666,6 +666,22 @@ func (s *Service) ReleasePullRequest(
 			return model.WorkItem{}, model.NewErrorWithDetails("approval_required", "pull request requires additional valid approvals", blockers)
 		}
 	}
+	now := time.Now().UTC()
+	repoWorkflowApplied := false
+	var repoBefore, repoWorking map[string]json.RawMessage
+	var repoRuleEvents []audit.Event
+	if targetBranch == repo.DefaultBranch {
+		repoBefore, err = s.loadEffectiveRepoMetadata(ctx, repo.ID, compiled)
+		if err != nil {
+			return model.WorkItem{}, err
+		}
+		repoWorking = copyRawMap(repoBefore)
+		_, repoRuleEvents, err = s.evaluateRepoWorkflowRules(ctx, wctx, "pr.merged", repoWorking, actor, meta, now, false, &pr)
+		if err != nil {
+			return model.WorkItem{}, err
+		}
+		repoWorkflowApplied = true
+	}
 	repoDir := gitstore.BarePath(s.gitRoot, repo.ID)
 	baseHead, err := gitstore.MergeBase(ctx, repoDir, targetHead, sourceHead)
 	if err != nil {
@@ -677,7 +693,6 @@ func (s *Service) ReleasePullRequest(
 		})
 	}
 
-	now := time.Now().UTC()
 	mergeCommit := targetHead
 	mergeType := "already_merged"
 	objects := []store.CheckinObject{}
@@ -751,6 +766,11 @@ func (s *Service) ReleasePullRequest(
 	}
 	if repo.IsConfigRepo {
 		if _, err := s.compileConfigRepoCommit(ctx, repo.ProjectID, repo.ID, mergeCommit, actor.ID, meta); err != nil {
+			return model.WorkItem{}, err
+		}
+	}
+	if repoWorkflowApplied {
+		if err := s.commitRepoMetadataChanges(ctx, repo, repoBefore, repoWorking, repoRuleEvents, actor.ID, meta, now); err != nil {
 			return model.WorkItem{}, err
 		}
 	}

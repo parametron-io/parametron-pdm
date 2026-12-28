@@ -1680,7 +1680,10 @@ paths:
         PRs. PR-author `changes_requested` reviews are always rejected with
         self_review_not_allowed (no sole-policy-admin exception). `commented`
         reviews do not change an existing approval or changes-requested
-        decision.
+        decision. Repository lifecycle rules bound to `pr.approved` are
+        evaluated only when explicitly present in the compiled policy (legacy
+        policies are not silently rewritten); the default template binds
+        completion to `pr.merged` on release instead.
         Emits pr.review_submitted and, for approved, pr.approved events
         (sole-policy-admin exception is recorded in audit metadata).
       requestBody:
@@ -1761,6 +1764,14 @@ paths:
         disabled requesters, and requesters without current repo:approve are
         ignored; the `.parametron` sole policy-admin exception does not bypass
         an unresolved valid changes-requested blocker.
+        Only when the target branch is the repository default branch, repo
+        lifecycle workflow rules for `pr.merged` are evaluated after branch
+        locks and current head resolution, with guards checked before any ref
+        mutation and metadata/read-only actions committed only after a
+        successful merge; a guard failure leaves target branch, PR state, and
+        repository metadata unchanged, and non-default-target merges do not run
+        repository completion rules. Approved but unmerged PRs leave repository
+        status/writability unchanged and accept new source-branch check-ins.
         Text files use
         real three-way Git merge; binary content is copied from source when
         unconflicted. Conflicts return 409 merge_conflict with deterministic

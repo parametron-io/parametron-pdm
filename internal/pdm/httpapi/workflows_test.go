@@ -135,8 +135,22 @@ func TestRepositoryMetadataAndWorkflowAutomationHTTP(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &metadata); err != nil {
 		t.Fatalf("decode metadata after approval: %v", err)
 	}
+	if string(metadata.Fields["status"]) != `"in-review"` {
+		t.Fatalf("status after approved unmerged PR = %s, want in-review", metadata.Fields["status"])
+	}
+	rec = env.request(t, http.MethodPost, repoPath+"/pull-requests/"+strconv.Itoa(pr.Number)+"/release", env.token, map[string]any{})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("release merged PR status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = env.request(t, http.MethodGet, repoPath+"/metadata", env.token, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get metadata after merge status=%d", rec.Code)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &metadata); err != nil {
+		t.Fatalf("decode metadata after merge: %v", err)
+	}
 	if string(metadata.Fields["status"]) != `"done"` {
-		t.Fatalf("status after approved PR = %s, want done", metadata.Fields["status"])
+		t.Fatalf("status after merged PR = %s, want done", metadata.Fields["status"])
 	}
 	for _, rule := range []string{"approve-release", "request-review-status", "auto-assign-pr-reviewer"} {
 		var count int

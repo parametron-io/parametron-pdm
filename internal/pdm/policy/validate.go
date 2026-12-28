@@ -27,7 +27,7 @@ var allowedFieldTypes = map[string]struct{}{
 }
 
 var allowedRepoEvents = map[string]struct{}{
-	"repo.first_checkin": {}, "manual.transition": {}, "pr.approved": {},
+	"repo.first_checkin": {}, "manual.transition": {}, "pr.approved": {}, "pr.merged": {},
 }
 
 var allowedIssuePREvents = map[string]struct{}{
