@@ -432,6 +432,90 @@ func digestBytesTest(content []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func TestBackupRestorePreservesReviewRequestDismissals(t *testing.T) {
+	fx := newRichFixture(t)
+	ctx := context.Background()
+	carol, err := fx.svc.CreateUser(ctx, fx.owner, service.CreateUserInput{
+		Username: "review-carol", Email: "review-carol@example.test", Password: "correct-horse-battery",
+	}, backupMeta())
+	if err != nil {
+		t.Fatalf("CreateUser carol: %v", err)
+	}
+	if _, err := fx.svc.ReplaceTeamMembers(ctx, fx.owner, "project-a", "managers", service.ReplaceTeamMembersInput{UserIDs: []int64{carol.ID}}, backupMeta()); err != nil {
+		t.Fatalf("assign carol managers: %v", err)
+	}
+	if _, err := fx.svc.CreateBranch(ctx, fx.owner, fx.repo.ID, service.CreateBranchInput{Name: "review-feature", StartPoint: "main"}, backupMeta()); err != nil {
+		t.Fatalf("CreateBranch: %v", err)
+	}
+	uploadAndCommit := func(base, key, path string, content []byte) string {
+		digest := uploadBackupObject(t, fx.objects, content)
+		checkout, checkoutErr := fx.svc.Checkout(ctx, fx.owner, fx.repo.ID, service.CheckoutInput{Branch: "review-feature", Paths: []string{path}}, backupMeta())
+		if checkoutErr != nil {
+			t.Fatalf("Checkout %s: %v", key, checkoutErr)
+		}
+		result, checkinErr := fx.svc.Checkin(ctx, fx.owner, fx.repo.ID, service.CheckinInput{
+			Branch: "review-feature", BaseCommitSHA: base, IdempotencyKey: key,
+			Changes: []model.CheckinChange{{Path: path, Action: "add", SHA256: digest}},
+		}, backupMeta())
+		if checkinErr != nil {
+			t.Fatalf("Checkin %s: %v", key, checkinErr)
+		}
+		if _, releaseErr := fx.svc.ReleaseLockGroup(ctx, fx.owner, fx.repo.ID, checkout.LockGroupID, backupMeta()); releaseErr != nil {
+			t.Fatalf("ReleaseLockGroup %s: %v", key, releaseErr)
+		}
+		return result.CommitSHA
+	}
+	head1 := uploadAndCommit(fx.commit, "backup-review-1", "docs/review-1.txt", []byte("one\n"))
+	pr, err := fx.svc.CreatePullRequest(ctx, fx.owner, fx.repo.ID, service.CreatePullRequestInput{
+		Title: "Backup review PR", SourceBranch: "review-feature", TargetBranch: "main",
+	}, backupMeta())
+	if err != nil {
+		t.Fatalf("CreatePullRequest: %v", err)
+	}
+	review, err := fx.svc.AddPullRequestReview(ctx, carol, fx.repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "changes_requested"}, backupMeta())
+	if err != nil {
+		t.Fatalf("AddPullRequestReview changes_requested: %v", err)
+	}
+	head2 := uploadAndCommit(head1, "backup-review-2", "docs/review-2.txt", []byte("two\n"))
+	result, err := fx.svc.RequestPullRequestReview(ctx, fx.owner, fx.repo.ID, pr.Number, backupMeta())
+	if err != nil || result.DismissedCount != 1 || result.DismissedReviewIDs[0] != review.ID || result.SourceHead != head2 {
+		t.Fatalf("RequestPullRequestReview = %+v err=%v", result, err)
+	}
+	sourceCounts := queryTableCounts(t, fx.db)
+	if sourceCounts["work_item_review_requests"] != 1 || sourceCounts["work_item_review_request_dismissals"] != 1 || sourceCounts["work_item_reviews"] != 1 {
+		t.Fatalf("source review request counts = %+v", sourceCounts)
+	}
+	backupDir := filepath.Join(t.TempDir(), "review-backup")
+	if _, err := backup.Create(ctx, backup.CreateOptions{DataDir: fx.dataDir, BackupDir: backupDir}); err != nil {
+		t.Fatalf("backup.Create: %v", err)
+	}
+	if _, err := backup.Verify(ctx, backup.VerifyOptions{BackupDir: backupDir}); err != nil {
+		t.Fatalf("backup.Verify: %v", err)
+	}
+	restoreDir := filepath.Join(t.TempDir(), "review-restore")
+	if _, err := backup.Restore(ctx, backup.RestoreOptions{BackupDir: backupDir, DataDir: restoreDir}); err != nil {
+		t.Fatalf("backup.Restore: %v", err)
+	}
+	restoredDB, err := storage.Open(filepath.Join(restoreDir, "pdm.db"))
+	if err != nil {
+		t.Fatalf("open restored DB: %v", err)
+	}
+	defer restoredDB.Close()
+	restoredCounts := queryTableCounts(t, restoredDB)
+	for table, count := range sourceCounts {
+		if table == "audit_events" {
+			continue
+		}
+		if restoredCounts[table] != count {
+			t.Fatalf("restored table %s count=%d want %d", table, restoredCounts[table], count)
+		}
+	}
+	var auditCount int
+	if err := restoredDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = 'pr.review_requested'`).Scan(&auditCount); err != nil || auditCount != 1 {
+		t.Fatalf("restored pr.review_requested audit count=%d err=%v", auditCount, err)
+	}
+}
+
 func TestBackupCorruptionMissingTruncationAndSchemaReferenceFailures(t *testing.T) {
 	fx := newRichFixture(t)
 	ctx := context.Background()

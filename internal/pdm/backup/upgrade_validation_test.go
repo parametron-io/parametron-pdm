@@ -102,7 +102,7 @@ func applyUpgradeMigrationPrefix(t *testing.T, dataDir string, versions []string
 	return db, projectID, repoID
 }
 
-func assertUpgradeSchemaAndRows(t *testing.T, db *storage.DB, versions []string, projectID, repoID int64) {
+func assertUpgradeSchemaAndRows(t *testing.T, db *storage.DB, versions []string, projectID, repoID int64, expectLifecycleBackfill bool) {
 	t.Helper()
 	ctx := context.Background()
 	var applied int
@@ -126,10 +126,10 @@ func assertUpgradeSchemaAndRows(t *testing.T, db *storage.DB, versions []string,
 		Scan(&repoSlug, &repoName, &repoDescription, &repoArchived, &repoDeleted, &forkSourceDeleted); err != nil {
 		t.Fatalf("load migrated legacy repository: %v", err)
 	}
-	if repoSlug != "legacy-repo" || repoName != "legacy-repo" || repoDescription != "" ||
+	if repoSlug != "legacy-repo" || (expectLifecycleBackfill && repoName != "legacy-repo") || repoDescription != "" ||
 		repoArchived != nil || repoDeleted != nil || forkSourceDeleted != nil {
-		t.Fatalf("legacy repository did not backfill lifecycle defaults: slug=%q name=%q description=%q archived=%v deleted=%v forkDeleted=%v",
-			repoSlug, repoName, repoDescription, repoArchived, repoDeleted, forkSourceDeleted)
+		t.Fatalf("legacy repository lifecycle defaults unexpected (backfill=%v): slug=%q name=%q description=%q archived=%v deleted=%v forkDeleted=%v",
+			expectLifecycleBackfill, repoSlug, repoName, repoDescription, repoArchived, repoDeleted, forkSourceDeleted)
 	}
 	var auditCount int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = 'project.created' AND metadata_json LIKE '%legacy%'`).Scan(&auditCount); err != nil || auditCount != 1 {
@@ -146,7 +146,7 @@ func assertUpgradeSchemaAndRows(t *testing.T, db *storage.DB, versions []string,
 	if rows.Next() {
 		t.Fatal("foreign_key_check reported orphan rows after migration")
 	}
-	for _, table := range []string{"work_item_attachments", "user_sessions", "user_api_tokens", "bootstrap_credentials", "runner_credentials", "storage_quota_reservations"} {
+	for _, table := range []string{"work_item_attachments", "work_item_review_requests", "work_item_review_request_dismissals", "user_sessions", "user_api_tokens", "bootstrap_credentials", "runner_credentials", "storage_quota_reservations"} {
 		var name string
 		if err := db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&name); err != nil {
 			t.Fatalf("expected current table %s after migration: %v", table, err)
@@ -170,17 +170,27 @@ func TestUpgradeBackupKeyRotationValidation(t *testing.T) {
 		if err := db.Migrate(context.Background()); err != nil {
 			t.Fatalf("Migrate legacy 0001 DB: %v", err)
 		}
-		assertUpgradeSchemaAndRows(t, db, versions, projectID, repoID)
+		assertUpgradeSchemaAndRows(t, db, versions, projectID, repoID, true)
 	})
 
 	t.Run("legacy_0018_to_current_schema", func(t *testing.T) {
 		dataDir := t.TempDir()
+		db, projectID, repoID := applyUpgradeMigrationPrefix(t, dataDir, versions, len(versions)-2)
+		defer db.Close()
+		if err := db.Migrate(context.Background()); err != nil {
+			t.Fatalf("Migrate legacy 0018 DB: %v", err)
+		}
+		assertUpgradeSchemaAndRows(t, db, versions, projectID, repoID, true)
+	})
+
+	t.Run("legacy_0019_to_current_schema", func(t *testing.T) {
+		dataDir := t.TempDir()
 		db, projectID, repoID := applyUpgradeMigrationPrefix(t, dataDir, versions, len(versions)-1)
 		defer db.Close()
 		if err := db.Migrate(context.Background()); err != nil {
-			t.Fatalf("Migrate legacy pre-final DB: %v", err)
+			t.Fatalf("Migrate legacy 0019 DB: %v", err)
 		}
-		assertUpgradeSchemaAndRows(t, db, versions, projectID, repoID)
+		assertUpgradeSchemaAndRows(t, db, versions, projectID, repoID, false)
 	})
 
 	t.Run("upgrade_backup_restore_key_rotation", func(t *testing.T) {
@@ -216,7 +226,7 @@ func TestUpgradeBackupKeyRotationValidation(t *testing.T) {
 		if err := db.Migrate(ctx); err != nil {
 			t.Fatalf("Migrate legacy upgraded snapshot: %v", err)
 		}
-		assertUpgradeSchemaAndRows(t, db, versions, projectID, repoID)
+		assertUpgradeSchemaAndRows(t, db, versions, projectID, repoID, true)
 
 		rotation, err := keyring.RotateFile(notificationKeyPath, time.Date(2026, 12, 27, 18, 0, 0, 0, time.UTC), "notification")
 		if err != nil || rotation.KeyCount != 2 || rotation.PreviousKeyID != keyring.LegacyID || rotation.CurrentKeyID == keyring.LegacyID {
@@ -293,7 +303,7 @@ func TestUpgradeBackupKeyRotationValidation(t *testing.T) {
 			t.Fatalf("open restored upgraded DB: %v", err)
 		}
 		defer restoredDB.Close()
-		assertUpgradeSchemaAndRows(t, restoredDB, versions, projectID, repoID)
+		assertUpgradeSchemaAndRows(t, restoredDB, versions, projectID, repoID, true)
 		var restoredLegacyCipher, restoredRotatedCipher string
 		if err := restoredDB.QueryRowContext(ctx, `SELECT url_or_config_encrypted FROM webhook_endpoints WHERE slug = 'legacy-hook'`).Scan(&restoredLegacyCipher); err != nil {
 			t.Fatalf("load restored legacy ciphertext: %v", err)

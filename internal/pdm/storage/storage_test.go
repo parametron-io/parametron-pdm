@@ -32,7 +32,7 @@ func TestMigrateCreatesCoreSchemaAndIsIdempotent(t *testing.T) {
 		"checkin_intents", "audit_events", "runners", "jobs", "artifacts", "job_tokens",
 		"compiled_policies", "project_team_members", "repo_metadata_values", "repo_dependency_graph",
 		"work_items", "work_item_metadata_values", "work_item_relations", "work_item_linked_paths",
-		"work_item_comments", "work_item_reviews", "work_item_attachments", "notifications", "notification_outbox",
+		"work_item_comments", "work_item_reviews", "work_item_review_requests", "work_item_review_request_dismissals", "work_item_attachments", "notifications", "notification_outbox",
 		"record_packages", "normalized_records", "normalized_record_inputs",
 		"normalized_record_artifact_links", "record_package_raw_evidence", "record_package_artifact_files",
 		"storage_quota_reservations", "repo_sync_plans", "webhook_endpoints", "notification_deliveries",
@@ -51,8 +51,58 @@ func TestMigrateCreatesCoreSchemaAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&applied); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if applied != 19 {
-		t.Fatalf("schema_migrations count = %d, want 19", applied)
+	if applied != 20 {
+		t.Fatalf("schema_migrations count = %d, want 20", applied)
+	}
+}
+
+func TestMigration0020UpgradesLegacySchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open legacy DB: %v", err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	versions, err := ExpectedMigrationVersions()
+	if err != nil || len(versions) < 2 {
+		t.Fatalf("ExpectedMigrationVersions = %v err=%v", versions, err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatalf("create legacy schema_migrations: %v", err)
+	}
+	for _, version := range versions[:len(versions)-1] {
+		content, readErr := migrationFS.ReadFile("migrations/" + version)
+		if readErr != nil {
+			t.Fatalf("read migration %s: %v", version, readErr)
+		}
+		if _, execErr := db.ExecContext(ctx, string(content)); execErr != nil {
+			t.Fatalf("apply legacy migration %s: %v", version, execErr)
+		}
+		if _, insertErr := db.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`, version, "2026-01-01T00:00:00Z"); insertErr != nil {
+			t.Fatalf("record legacy migration %s: %v", version, insertErr)
+		}
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO users (username, email, password_hash, is_instance_admin, created_at)
+		 VALUES ('legacy-user', 'legacy-user@example.test', 'hash', 0, '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("seed legacy user: %v", err)
+	}
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate legacy 0019 schema: %v", err)
+	}
+	var applied int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&applied); err != nil || applied != len(versions) {
+		t.Fatalf("schema_migrations count=%d want=%d err=%v", applied, len(versions), err)
+	}
+	for _, table := range []string{"work_item_review_requests", "work_item_review_request_dismissals"} {
+		if _, err := db.ExecContext(ctx, `SELECT COUNT(*) FROM `+table); err != nil {
+			t.Fatalf("expected migrated table %s: %v", table, err)
+		}
+	}
+	var legacyUsers int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE username = 'legacy-user'`).Scan(&legacyUsers); err != nil || legacyUsers != 1 {
+		t.Fatalf("legacy user preserved count=%d err=%v", legacyUsers, err)
 	}
 }
 

@@ -94,7 +94,8 @@ real CAD runtime, an external database, or network access.
   forms, 400/401/403/404/409 mappings, list visibility, active-lock refusal,
   config protection, slug reuse and audit evidence; backup tests verify
   soft-deleted tombstones, fork marker and retained objects survive
-  backup/verify/restore; storage tests assert 19 migrations.
+  backup/verify/restore; storage tests assert 20 migrations and migration 0020
+  upgrade from the legacy 0019 schema.
 - Read-only repository browsing coverage: gitstore tests cover commit
   metadata/parents/order/pagination, literal file lookup/LFS binary detection,
   root/commit changed paths and text diffs, commit-id/path confinement;

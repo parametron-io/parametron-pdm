@@ -1763,7 +1763,9 @@ paths:
         (`reviewerId`, `reviewerUsername`, `commitSha`) details. A reviewer's
         later non-commented `approved` decision resolves their own earlier
         request; comments never clear it. Author changes-requested rows,
-        disabled requesters, and requesters without current repo:approve are
+        disabled requesters, and requesters without current repo:approve (and
+        policy:admin on `.parametron` PRs) are ignored, and rows dismissed by an
+        author ask-to-review-again request (`POST .../request-review`) are also
         ignored; the `.parametron` sole policy-admin exception does not bypass
         an unresolved valid changes-requested blocker.
         Only when the target branch is the repository default branch, repo
@@ -1804,7 +1806,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          description: repo:approve or config policy:admin required (forbidden)
+          description: repo:checkin required for normal repositories; repo:approve + policy:admin required for config repositories (forbidden)
           content:
             application/json:
               schema:
@@ -1817,6 +1819,64 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
           description: Merge conflict, approval or changes-requested blocker, workflow guard/transition failure, invalid state, branch busy, or stale base (merge_conflict, approval_required with structured details, changes_requested_blocked with reviewer/commit blockers, workflow_guard_failed, invalid_work_item_state, branch_in_use, stale_base)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/pull-requests/{number}/request-review:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - $ref: "#/components/parameters/workItemNumber"
+    post:
+      operationId: requestPullRequestReview
+      summary: Ask reviewers to review again after a new source-branch commit
+      description: |
+        Callable only by the PR author on an open pull request whose account is
+        active and still has repository access; requires `work-items:write`
+        (same authorization check as opening a pull request), rejects archived
+        repositories (`repository_archived`) before persisting, and runs under
+        the same per-branch lock as check-in and merge; re-reads the PR state
+        and current source head before persisting. Dismisses only outstanding valid
+        changes_requested reviews targeting older commits (requesters must have
+        current repo:approve, plus policy:admin for `.parametron`; disabled and
+        author rows are ignored); current-head changes_requested reviews stay
+        blocking. Historical review rows are never modified or deleted;
+        approval counts and ask_again staleness are unaffected. When only
+        current-head changes_requested blockers exist, returns
+        409 new_commit_required. Repeated calls for the same source head with no
+        new dismissable changes_requested return the existing request marker
+        without writing a new row or audit event; a new source head or a newly
+        dismissable old request creates a new marker. Emits a
+        pr.review_requested audit event when a new marker is created.
+      responses:
+        "200":
+          description: Review request marker and dismissed old review ids
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PullRequestReviewRequest"
+        "400":
+          description: Invalid pull request or branch (invalid_pull_request, invalid_branch_name)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Non-author, disabled account, author without repository access, or requester lacking work-items:write (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Work item or branch not found (work_item_not_found, branch_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: No new source-branch commit after current-head changes_requested, archived repository, or pull request not open (new_commit_required, repository_archived, invalid_work_item_state)
           content:
             application/json:
               schema:
@@ -6069,6 +6129,36 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/WorkItemReview"
+    PullRequestReviewRequest:
+      type: object
+      required: [id, repo_id, work_item_id, pull_request_number, requested_by, source_head, dismissed_review_ids, dismissed_count, remaining_current_head_review_ids, created_at]
+      properties:
+        id:
+          type: integer
+        repo_id:
+          type: integer
+        work_item_id:
+          type: integer
+        pull_request_number:
+          type: integer
+        requested_by:
+          type: integer
+        requested_by_username:
+          type: string
+        source_head:
+          type: string
+        dismissed_review_ids:
+          type: array
+          items:
+            type: integer
+        dismissed_count:
+          type: integer
+        remaining_current_head_review_ids:
+          type: array
+          items:
+            type: integer
+        created_at:
+          type: string
     CreatePullRequestRequest:
       type: object
       required: [title, source_branch, target_branch]

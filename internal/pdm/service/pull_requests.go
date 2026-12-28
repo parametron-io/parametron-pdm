@@ -613,7 +613,7 @@ func (s *Service) ReleasePullRequest(
 	if err != nil {
 		return model.WorkItem{}, model.NewError("storage_failed", "load last check-in actor failed")
 	}
-	changesBlockers, err := s.unresolvedChangesRequestedBlockers(ctx, repo, project, pr)
+	changesBlockers, err := s.unresolvedChangesRequestedBlockers(ctx, repo, pr)
 	if err != nil {
 		return model.WorkItem{}, err
 	}

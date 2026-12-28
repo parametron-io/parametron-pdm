@@ -120,28 +120,37 @@ func evaluateConfigRepoApproval(
 	return false, false, validCount
 }
 
-// unresolvedChangesRequestedBlockers returns the current unresolved
-// changes-requested review blockers for a PR. The latest non-commented
-// decision per reviewer is used, so a later same-reviewer approval resolves
-// that reviewer's earlier request while comments never clear it. Author
-// requests (legacy rows), disabled requesters, and requesters who no longer
-// have current repo:approve permission are ignored.
-func (s *Service) unresolvedChangesRequestedBlockers(
-	ctx context.Context,
-	repo model.Repository,
-	project model.Project,
-	pr model.WorkItem,
-) ([]map[string]any, error) {
-	_ = project
+type changesRequestedBlocker struct {
+	ReviewID         int64
+	ReviewerID       int64
+	ReviewerUsername string
+	CommitSHA        string
+}
+
+// outstandingChangesRequested returns valid unresolved changes-requested
+// blockers for a PR. The latest non-commented decision per reviewer is used, so
+// a later same-reviewer approval resolves that reviewer's earlier request while
+// comments never clear it. Author requests (legacy rows), disabled requesters,
+// requesters without current repo:approve (and policy:admin for `.parametron`)
+// permission, and legacy review rows dismissed by an ask-to-review-again
+// request are ignored.
+func (s *Service) outstandingChangesRequested(ctx context.Context, repo model.Repository, pr model.WorkItem) ([]changesRequestedBlocker, error) {
 	reviews, err := s.store.ListWorkItemReviews(ctx, pr.ID)
 	if err != nil {
 		return nil, wrapWorkItemStorage(err)
 	}
+	dismissed, err := s.store.ListWorkItemReviewDismissals(ctx, pr.ID)
+	if err != nil {
+		return nil, model.NewError("storage_failed", "load review request dismissals failed")
+	}
 	latestDecision := latestDecisionReviews(reviews)
-	blockers := make([]map[string]any, 0)
+	blockers := make([]changesRequestedBlocker, 0)
 	for _, reviewerID := range sortedReviewerIDs(latestDecision) {
 		review := latestDecision[reviewerID]
 		if review.Status != "changes_requested" {
+			continue
+		}
+		if _, isDismissed := dismissed[review.ID]; isDismissed {
 			continue
 		}
 		if reviewerID == pr.AuthorID {
@@ -164,13 +173,30 @@ func (s *Service) unresolvedChangesRequestedBlockers(
 		if !decision.allows(PermissionRepoApprove) {
 			continue
 		}
-		blockers = append(blockers, map[string]any{
-			"reviewerId":       reviewerID,
-			"reviewerUsername": user.Username,
-			"commitSha":        review.CommitSHA,
+		if repo.IsConfigRepo && !decision.allows(PermissionPolicyAdmin) {
+			continue
+		}
+		blockers = append(blockers, changesRequestedBlocker{
+			ReviewID: review.ID, ReviewerID: reviewerID, ReviewerUsername: user.Username, CommitSHA: review.CommitSHA,
 		})
 	}
 	return blockers, nil
+}
+
+func (s *Service) unresolvedChangesRequestedBlockers(ctx context.Context, repo model.Repository, pr model.WorkItem) ([]map[string]any, error) {
+	blockers, err := s.outstandingChangesRequested(ctx, repo, pr)
+	if err != nil {
+		return nil, err
+	}
+	details := make([]map[string]any, 0, len(blockers))
+	for _, blocker := range blockers {
+		details = append(details, map[string]any{
+			"reviewerId":       blocker.ReviewerID,
+			"reviewerUsername": blocker.ReviewerUsername,
+			"commitSha":        blocker.CommitSHA,
+		})
+	}
+	return details, nil
 }
 
 func (s *Service) approvalReviewerEligible(ctx context.Context, repo model.Repository, project model.Project, approvalTeam string, reviewerID int64) (bool, error) {

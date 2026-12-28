@@ -999,7 +999,17 @@ requires current `repo:checkin` (`.parametron` keeps `repo:approve` +
 repo-lifecycle template also includes `resubmit-for-review`
 (`in-revision -> in-review`, guard `locks_empty`) so repeated revisions reach
 `done` again and restore product-team visibility; legacy projects need the #87
-config migration. Events include
+config migration. PR authors can call `POST
+/api/v1/repos/{repo}/pull-requests/{number}/request-review` under the
+source-branch lock after a new commit (requires `work-items:write`; archived
+repos rejected) to dismiss only old-commit
+`changes_requested` blockers (current-head blockers remain; `new_commit_required`
+when no older blocker exists); repeated calls for the same head without a newer
+dismissable request return the existing marker without a new row/audit, while a
+new head or new dismissable request creates a new marker; historical review rows are preserved, old rows
+are tracked in migration 0020 request/dismissal tables, approval counting and
+`ask_again` are unchanged, and `.parametron` requesters without current
+`policy:admin` no longer block. Events include
 `repo.first_checkin`, `manual.transition`, `pr.approved`,
 `issue.opened`, `issue.field_changed`, `issue.sub_issues_completed`,
 `pr.opened`, `pr.review_submitted`, `pr.ci_completed`, and `pr.merged`; PR
