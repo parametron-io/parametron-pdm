@@ -1440,7 +1440,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Branch already exists (branch_exists)
+          description: Branch already exists or conflicts with existing branch ref namespace (branch_exists with conflictingBranch details), or merge pending for this branch name (merge_in_progress)
           content:
             application/json:
               schema:
@@ -3191,12 +3191,27 @@ paths:
       operationId: checkout
       summary: Acquire repository-global locks (file or dependencies) and return the repository tree
       description: |
+        Requires repo:checkout (.parametron additionally policy:admin).
         Acquires repository-global locks for requested paths (file scope) or
         includes transitive children from the cached dependency graph
         (dependencies scope, honoring compiled lock policy exclude_paths). By
         default acquisition is all-or-nothing; partial=true locks the available
         subset and returns deterministic conflicts while unavailable paths stay
         read-only. Lock leases follow the compiled lock policy lease_hours.
+        With create_branch=true, `branch` names a new branch created from the
+        optional start_point (branch name or commit SHA; defaults to the
+        default-branch head) using repo:checkout without requiring repo:write.
+        Lock acquisition happens first and branch creation/lock acquisition
+        behave as one operation: lock conflict/failure or branch creation
+        failure leaves neither orphan branch nor leaked locks; archived and
+        read-only repository rules still apply. With partial=true at least one
+        requested path must be locked for branch creation: if all requested
+        paths conflict, returns lock_conflict with conflicting paths/conflicts
+        details and creates no branch; partial subsets still proceed as before.
+        Dependency scope requests whose paths are all excluded by policy return
+        invalid_request with excludedPaths and create no branch. Branch names
+        conflicting with an existing branch or Git ref namespace (m1 vs
+        m1/sub) return branch_exists with conflictingBranch details.
       requestBody:
         required: true
         content:
@@ -3211,21 +3226,27 @@ paths:
               schema:
                 $ref: "#/components/schemas/CheckoutResult"
         "400":
-          description: Invalid request (invalid_request, invalid_path, invalid_branch_name, unsupported_lock_scope)
+          description: Invalid request (invalid_request including dependency scope with no lockable paths, invalid_path, invalid_branch_name, invalid_branch_start, unsupported_lock_scope)
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Missing checkout permission (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "404":
-          description: Repository or branch not found (branch_not_found)
+          description: Repository, branch, or start point not found (branch_not_found, invalid_branch_start)
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: Path locked (lock_conflict with lock holder details)
+          description: Path locked, branch exists/ref namespace conflict (branch_exists with conflictingBranch), merge pending, archived/read-only state (lock_conflict with paths/conflicts or lock holder details, branch_exists, merge_in_progress, repository_archived, project_archived)
           content:
             application/json:
               schema:
@@ -7016,7 +7037,14 @@ components:
           default: file
         branch:
           type: string
-          description: Branch to check out; defaults to repositories.default_branch. Locks remain repository-global across branches.
+          description: Branch to check out; defaults to repositories.default_branch. Required and names the new branch when create_branch=true. Locks remain repository-global across branches.
+        create_branch:
+          type: boolean
+          default: false
+          description: Create the named branch during this checkout using repo:checkout permission (no repo:write required). Lock acquisition and branch creation are atomic; failure rolls back both.
+        start_point:
+          type: string
+          description: Start point (branch name or commit SHA) when create_branch=true; defaults to the default-branch head.
         partial:
           type: boolean
           default: false
