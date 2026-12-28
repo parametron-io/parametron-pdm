@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"gopkg.in/yaml.v3"
 )
 
 var (
@@ -431,6 +433,48 @@ func validateRepoWorkflow(workflow *RepoWorkflow, repoFields map[string]FieldSch
 		}
 	}
 	return true
+}
+
+func validateRepoWorkflowApprovalYAML(data []byte, diags *[]Diagnostic) {
+	file := "workflows/repo-lifecycle.yaml"
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return
+	}
+	document := &root
+	if document.Kind == yaml.DocumentNode && len(document.Content) > 0 {
+		document = document.Content[0]
+	}
+	if document.Kind != yaml.MappingNode {
+		return
+	}
+	var approval *yaml.Node
+	for i := 0; i+1 < len(document.Content); i += 2 {
+		if document.Content[i].Value == "approval" {
+			approval = document.Content[i+1]
+			break
+		}
+	}
+	if approval == nil {
+		return
+	}
+	if approval.Kind == yaml.ScalarNode && approval.Tag == "!!null" {
+		addDiag(diags, "invalid_value", file, "approval", "approval must be a mapping with team, needed, and ask_again")
+		return
+	}
+	if approval.Kind != yaml.MappingNode {
+		return
+	}
+	for i := 0; i+1 < len(approval.Content); i += 2 {
+		if approval.Content[i].Value != "needed" {
+			continue
+		}
+		value := approval.Content[i+1]
+		if value.Kind == yaml.ScalarNode && (value.Tag == "!!float" || value.Tag == "!!null") {
+			addDiag(diags, "invalid_value", file, "approval.needed", "approval needed must be an integer between 0 and 3")
+		}
+		return
+	}
 }
 
 func validateRepoWorkflowApproval(approval *ApprovalPolicy, teams map[string]struct{}, diags *[]Diagnostic) {

@@ -257,6 +257,7 @@ func parseAndValidate(files map[string][]byte) (parsedConfig, []Diagnostic) {
 	parsed.repoWorkflow = &RepoWorkflow{}
 	ok = decodeFile(files, "workflows/repo-lifecycle.yaml", parsed.repoWorkflow, &diags)
 	if ok {
+		validateRepoWorkflowApprovalYAML(files["workflows/repo-lifecycle.yaml"], &diags)
 		validateRepoWorkflow(parsed.repoWorkflow, repoFieldMap, teamSet, &diags)
 	}
 
