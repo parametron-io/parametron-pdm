@@ -72,6 +72,7 @@ are maintained in `parametron-docs`:
 | Check-in merge authorization and revision resubmit transition | [ADR 0042](../decisions/0042-checkin-merge-authorization-and-revision-resubmit.md) |
 | Ask-to-review-again dismissals and config requester eligibility | [ADR 0043](../decisions/0043-request-review-dismissals-and-config-requester-eligibility.md) |
 | Unified pull request mergeability and release readiness | [ADR 0044](../decisions/0044-unified-pr-mergeability-and-release-readiness.md) |
+| Durable merge intents and pull request merge recovery | [ADR 0045](../decisions/0045-durable-merge-intents-and-recovery.md) |
 | Production validation targets and CI stages | [Production Validation](production-validation.md) |
 | Read-only repository browsing, commit history, and diffs | [ADR 0031](../decisions/0031-read-only-repository-browsing.md) |
 | Project and repository lifecycle management (rename, archive, delete, retention) | [ADR 0032](../decisions/0032-project-repository-lifecycle.md) |

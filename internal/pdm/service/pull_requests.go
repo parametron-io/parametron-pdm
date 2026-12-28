@@ -562,6 +562,11 @@ func (s *Service) ReleasePullRequest(
 	if pr.Kind != "pr" {
 		return model.WorkItem{}, model.NewErrorWithDetails("invalid_pull_request", "work item is not a pull request", map[string]any{"number": number})
 	}
+	if pendingMerge, pendingErr := s.store.HasPendingMergeIntentForWorkItem(ctx, pr.ID); pendingErr != nil {
+		return model.WorkItem{}, model.NewError("storage_failed", "check pending merge intent failed")
+	} else if pendingMerge {
+		return model.WorkItem{}, model.ErrMergeInProgress
+	}
 	if pr.State != "open" {
 		return model.WorkItem{}, model.NewErrorWithDetails("invalid_work_item_state", "only open pull requests can be released", map[string]any{"state": pr.State})
 	}
@@ -614,6 +619,13 @@ func (s *Service) ReleasePullRequest(
 	if pr.Kind != "pr" {
 		return model.WorkItem{}, model.NewErrorWithDetails("invalid_pull_request", "work item is not a pull request", map[string]any{"number": number})
 	}
+	pendingMerge, err := s.store.HasPendingMergeIntentForWorkItem(ctx, pr.ID)
+	if err != nil {
+		return model.WorkItem{}, model.NewError("storage_failed", "check pending merge intent failed")
+	}
+	if pendingMerge {
+		return model.WorkItem{}, model.ErrMergeInProgress
+	}
 	if pr.State != "open" {
 		return model.WorkItem{}, model.NewErrorWithDetails("invalid_work_item_state", "only open pull requests can be released", map[string]any{"state": pr.State})
 	}
@@ -644,7 +656,6 @@ func (s *Service) ReleasePullRequest(
 	repoWorking := evaluation.RepoWorking
 	repoRuleEvents := evaluation.RepoRuleEvents
 	workflowOutcome := evaluation.IssueWorkflowOutcome
-	wctx := workItemContext{repo: repo, project: project, compiled: compiled, access: decision}
 	now := time.Now().UTC()
 	repoDir := gitstore.BarePath(s.gitRoot, repo.ID)
 	if baseHead == "" {
@@ -652,9 +663,9 @@ func (s *Service) ReleasePullRequest(
 			"conflicts": []model.MergeConflict{{Path: "", Kind: "branch", Reason: "no_merge_base", ResolvableByResolution: false}},
 		})
 	}
-
 	mergeCommit := targetHead
 	mergeType := "already_merged"
+	needsRefUpdate := false
 	objects := []store.CheckinObject{}
 	conflictResolution := ""
 	switch {
@@ -664,12 +675,9 @@ func (s *Service) ReleasePullRequest(
 		mergeCommit = targetHead
 	case baseHead == targetHead:
 		// Fast-forward target to source head.
-		if err := gitstore.UpdateRefCAS(ctx, repoDir, targetBranch, sourceHead, targetHead); err != nil {
-			currentHead, _, _ := gitstore.Head(ctx, repoDir, targetBranch)
-			return model.WorkItem{}, staleBaseError(currentHead, nil)
-		}
 		mergeCommit = sourceHead
 		mergeType = "fast_forward"
+		needsRefUpdate = true
 	default:
 		changes, mergedObjects, conflicts, err := s.planHybridMerge(ctx, repoDir, baseHead, targetHead, sourceHead, resolution, true)
 		if err != nil {
@@ -695,12 +703,9 @@ func (s *Service) ReleasePullRequest(
 			if err != nil {
 				return model.WorkItem{}, model.NewError("storage_failed", "construct merge commit failed")
 			}
-			if err := gitstore.UpdateRefCAS(ctx, repoDir, targetBranch, commitSHA, targetHead); err != nil {
-				currentHead, _, _ := gitstore.Head(ctx, repoDir, targetBranch)
-				return model.WorkItem{}, staleBaseError(currentHead, nil)
-			}
 			mergeCommit = commitSHA
 			mergeType = "three_way"
+			needsRefUpdate = true
 			objects = mergedObjects
 			if resolution != "" {
 				conflictResolution = resolution
@@ -708,55 +713,61 @@ func (s *Service) ReleasePullRequest(
 		}
 	}
 
-	// Automatic source branch cleanup after successful target update.
-	if err := gitstore.DeleteRefCAS(ctx, repoDir, sourceBranch, sourceHead); err != nil {
-		return model.WorkItem{}, model.NewError("storage_failed", "delete source branch failed")
-	}
-	closedAt := now.Format(time.RFC3339Nano)
-	if err := s.store.ReleaseWorkItem(ctx, store.ReleaseWorkItemParams{
-		WorkItemID: pr.ID, RepoID: repo.ID, Number: pr.Number, HeadSHA: sourceHead,
-		ClosedAt: closedAt, UpdatedAt: now, Objects: objects,
-		ActorID: actor.ID, Origin: meta.Origin, IPAddress: meta.IPAddress,
-		ConflictResolution: conflictResolution, MergeCommitSHA: mergeCommit,
-		TargetBranch: targetBranch, SourceBranch: sourceBranch,
-		TargetHeadSHA: targetHead, SourceHeadSHA: sourceHead, MergeType: mergeType,
-		SolePolicyAdminException: configSolePolicyAdminException,
-	}); err != nil {
-		return model.WorkItem{}, wrapWorkItemStorage(err)
-	}
-	if repo.IsConfigRepo {
-		if _, err := s.compileConfigRepoCommit(ctx, repo.ProjectID, repo.ID, mergeCommit, actor.ID, meta); err != nil {
-			return model.WorkItem{}, err
-		}
-	}
-	if repoWorkflowApplied {
-		if err := s.commitRepoMetadataChanges(ctx, repo, repoBefore, repoWorking, repoRuleEvents, actor.ID, meta, now); err != nil {
-			return model.WorkItem{}, err
-		}
-	}
-	reloaded, err := s.store.GetWorkItemByNumber(ctx, repo.ID, pr.Number)
+	objectsJSON, err := json.Marshal(objects)
 	if err != nil {
-		return model.WorkItem{}, wrapWorkItemStorage(err)
+		return model.WorkItem{}, model.NewError("storage_failed", "encode merge intent objects failed")
 	}
-	released, err := s.hydrateWorkItem(ctx, reloaded)
+	workflowOutcomeJSON, err := json.Marshal(workflowOutcome)
+	if err != nil {
+		return model.WorkItem{}, model.NewError("storage_failed", "encode merge intent workflow outcome failed")
+	}
+	if repoBefore == nil {
+		repoBefore = map[string]json.RawMessage{}
+	}
+	if repoWorking == nil {
+		repoWorking = map[string]json.RawMessage{}
+	}
+	repoBeforeJSON, err := json.Marshal(repoBefore)
+	if err != nil {
+		return model.WorkItem{}, model.NewError("storage_failed", "encode merge intent repo metadata failed")
+	}
+	repoWorkingJSON, err := json.Marshal(repoWorking)
+	if err != nil {
+		return model.WorkItem{}, model.NewError("storage_failed", "encode merge intent repo metadata failed")
+	}
+	repoRuleEventsJSON, err := json.Marshal(repoRuleEvents)
+	if err != nil {
+		return model.WorkItem{}, model.NewError("storage_failed", "encode merge intent repo workflow events failed")
+	}
+	mergedAtString := now.Format(time.RFC3339Nano)
+	intent, err := s.store.CreateMergeIntent(ctx, store.CreateMergeIntentParams{
+		RepoID: repo.ID, WorkItemID: pr.ID, WorkItemNumber: pr.Number,
+		SourceBranch: sourceBranch, TargetBranch: targetBranch,
+		SourceHeadSHA: sourceHead, TargetHeadSHA: targetHead, BaseHeadSHA: baseHead,
+		MergeCommitSHA: mergeCommit, MergeType: mergeType, NeedsRefUpdate: needsRefUpdate,
+		ConflictResolution: conflictResolution, ObjectsJSON: string(objectsJSON),
+		SolePolicyAdminException: configSolePolicyAdminException,
+		ActorID:                  actor.ID, Origin: string(meta.Origin), IPAddress: meta.IPAddress,
+		MergedAt: mergedAtString, WorkflowOutcomeJSON: string(workflowOutcomeJSON),
+		RepoWorkflowApplied: repoWorkflowApplied, RepoBeforeJSON: string(repoBeforeJSON),
+		RepoWorkingJSON: string(repoWorkingJSON), RepoRuleEventsJSON: string(repoRuleEventsJSON),
+		Now: now,
+	})
 	if err != nil {
 		return model.WorkItem{}, err
 	}
-	if len(workflowOutcome.ChangedFields) > 0 || len(workflowOutcome.Events) > 0 {
-		released, err = s.applyIssuePRWorkflowOutcome(ctx, wctx, released, workflowOutcome, now)
-		if err != nil {
-			return model.WorkItem{}, err
+	if err := s.callMergeCrashHook("after_intent_created"); err != nil {
+		return model.WorkItem{}, err
+	}
+	if needsRefUpdate {
+		if err := gitstore.UpdateRefCAS(ctx, repoDir, targetBranch, mergeCommit, targetHead); err != nil {
+			currentHead, _, _ := gitstore.Head(ctx, repoDir, targetBranch)
+			_ = s.store.CancelMergeIntent(ctx, intent.ID, time.Now().UTC())
+			return model.WorkItem{}, staleBaseError(currentHead, nil)
 		}
 	}
-	s.enqueueNotificationBestEffort(ctx, NotificationEvent{
-		ProjectID: repo.ProjectID, RepoID: repo.ID, ActorID: actor.ID,
-		EventType: "pr.merged", TargetType: "work_item", TargetID: strconv.Itoa(released.Number),
-		WorkItemNumber: released.Number,
-		Summary:        fmt.Sprintf("merged PR #%d into %s", released.Number, targetBranch),
-		Diff: map[string]any{
-			"state": "released", "merge_commit_sha": mergeCommit, "merge_type": mergeType,
-			"source_branch": sourceBranch, "target_branch": targetBranch,
-		},
-	}, now)
-	return released, nil
+	if err := s.callMergeCrashHook("after_ref_update"); err != nil {
+		return model.WorkItem{}, err
+	}
+	return s.finalizeMergeIntent(ctx, repo, intent, false, meta, s.callMergeCrashHook)
 }

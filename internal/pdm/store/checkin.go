@@ -619,6 +619,38 @@ func (s *Store) ListReferencedObjectSHAs(ctx context.Context) (map[string]struct
 		rows.Close()
 	}
 
+	// Merge intents reserve their merged content objects until the intent is
+	// completed or cancelled so orphan cleanup never deletes three-way merged
+	// objects before ReleaseWorkItem inserts lfs_objects references.
+	mergeIntentRows, err := s.db.QueryContext(ctx,
+		`SELECT objects_json FROM merge_intents WHERE status IN ('prepared', 'completed')`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list merge intent object references: %w", err)
+	}
+	for mergeIntentRows.Next() {
+		var objectsJSON string
+		if err := mergeIntentRows.Scan(&objectsJSON); err != nil {
+			mergeIntentRows.Close()
+			return nil, fmt.Errorf("scan merge intent objects: %w", err)
+		}
+		var objects []CheckinObject
+		if err := json.Unmarshal([]byte(objectsJSON), &objects); err != nil {
+			mergeIntentRows.Close()
+			return nil, fmt.Errorf("decode merge intent objects: %w", err)
+		}
+		for _, object := range objects {
+			if object.SHA256 != "" {
+				referenced[object.SHA256] = struct{}{}
+			}
+		}
+	}
+	if err := mergeIntentRows.Err(); err != nil {
+		mergeIntentRows.Close()
+		return nil, fmt.Errorf("iterate merge intent object references: %w", err)
+	}
+	mergeIntentRows.Close()
+
 	intentRows, err := s.db.QueryContext(ctx, `SELECT changes_json FROM checkin_intents WHERE status = 'prepared'`)
 	if err != nil {
 		return nil, fmt.Errorf("list prepared intent references: %w", err)

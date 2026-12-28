@@ -516,6 +516,60 @@ func TestBackupRestorePreservesReviewRequestDismissals(t *testing.T) {
 	}
 }
 
+func TestBackupRestorePreservesMergeIntents(t *testing.T) {
+	fx := newRichFixture(t)
+	ctx := context.Background()
+	var workItemID int64
+	var number int
+	if err := fx.db.QueryRowContext(ctx, `SELECT id, number FROM work_items WHERE repo_id = ? ORDER BY id LIMIT 1`, fx.repo.ID).Scan(&workItemID, &number); err != nil {
+		t.Fatalf("load work item: %v", err)
+	}
+	st := store.New(fx.db)
+	mergedAt := time.Date(2026, 12, 28, 13, 0, 0, 0, time.UTC)
+	intent, err := st.CreateMergeIntent(ctx, store.CreateMergeIntentParams{
+		RepoID: fx.repo.ID, WorkItemID: workItemID, WorkItemNumber: number,
+		SourceBranch: "feature", TargetBranch: "main",
+		SourceHeadSHA: strings.Repeat("a", 40), TargetHeadSHA: strings.Repeat("b", 40),
+		BaseHeadSHA: strings.Repeat("c", 40), MergeCommitSHA: strings.Repeat("d", 40),
+		MergeType: "three_way", NeedsRefUpdate: true,
+		ObjectsJSON:         `[{"SHA256":"` + strings.Repeat("e", 64) + `","SizeBytes":4}]`,
+		WorkflowOutcomeJSON: `{"ChangedFields":["card_status"],"Fields":{"card_status":"\"done\""},"Events":[]}`,
+		ActorID:             fx.owner.ID, Origin: string(audit.OriginAPI), IPAddress: "127.0.0.1",
+		MergedAt: mergedAt.Format(time.RFC3339Nano), Now: mergedAt,
+	})
+	if err != nil {
+		t.Fatalf("CreateMergeIntent: %v", err)
+	}
+	backupDir := filepath.Join(t.TempDir(), "merge-intent-backup")
+	if _, err := backup.Create(ctx, backup.CreateOptions{DataDir: fx.dataDir, BackupDir: backupDir}); err != nil {
+		t.Fatalf("backup.Create: %v", err)
+	}
+	if _, err := backup.Verify(ctx, backup.VerifyOptions{BackupDir: backupDir}); err != nil {
+		t.Fatalf("backup.Verify: %v", err)
+	}
+	restoreDir := filepath.Join(t.TempDir(), "merge-intent-restore")
+	if _, err := backup.Restore(ctx, backup.RestoreOptions{BackupDir: backupDir, DataDir: restoreDir}); err != nil {
+		t.Fatalf("backup.Restore: %v", err)
+	}
+	restoredDB, err := storage.Open(filepath.Join(restoreDir, "pdm.db"))
+	if err != nil {
+		t.Fatalf("open restored DB: %v", err)
+	}
+	defer restoredDB.Close()
+	restoredIntent, err := store.New(restoredDB).GetMergeIntentByID(ctx, intent.ID)
+	if err != nil {
+		t.Fatalf("restored merge intent: %v", err)
+	}
+	if restoredIntent.Status != "prepared" || restoredIntent.MergeCommitSHA != intent.MergeCommitSHA ||
+		restoredIntent.WorkflowOutcomeJSON != intent.WorkflowOutcomeJSON || restoredIntent.MergedAt != intent.MergedAt {
+		t.Fatalf("restored merge intent mismatch: %+v", restoredIntent)
+	}
+	var auditCount int
+	if err := restoredDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM merge_intents WHERE status = 'prepared'`).Scan(&auditCount); err != nil || auditCount != 1 {
+		t.Fatalf("restored pending merge intent count=%d err=%v", auditCount, err)
+	}
+}
+
 func TestBackupCorruptionMissingTruncationAndSchemaReferenceFailures(t *testing.T) {
 	fx := newRichFixture(t)
 	ctx := context.Background()

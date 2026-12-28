@@ -154,6 +154,7 @@ type ReleaseWorkItemParams struct {
 	SourceHeadSHA            string
 	MergeType                string
 	SolePolicyAdminException bool
+	Recovered                bool
 }
 
 // ReleaseWorkItem marks an open PR released, inserts merged lfs objects, and
@@ -219,6 +220,9 @@ func (s *Store) ReleaseWorkItem(ctx context.Context, params ReleaseWorkItemParam
 	}
 	if params.SolePolicyAdminException {
 		metadata["solePolicyAdminException"] = true
+	}
+	if params.Recovered {
+		metadata["recovered"] = true
 	}
 	if err := audit.Record(ctx, tx, workItemAuditEvent("pr.merged", params.RepoID, params.ActorID,
 		params.Origin, params.IPAddress, now, metadata)); err != nil {

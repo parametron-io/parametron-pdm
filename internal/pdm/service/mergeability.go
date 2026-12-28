@@ -216,6 +216,15 @@ func (s *Service) evaluateMergeReadiness(
 	if hasPrepared {
 		appendBlocker("branch_in_use", model.ErrBranchInUse.Message, map[string]any{"branch": sourceBranch})
 	}
+	pendingMerge, err := s.store.HasPendingMergeIntentForWorkItem(ctx, pr.ID)
+	if err != nil {
+		return result, model.NewError("storage_failed", "check pending merge intent failed")
+	}
+	if pendingMerge {
+		appendBlocker("merge_in_progress", model.ErrMergeInProgress.Message, map[string]any{
+			"workItemNumber": pr.Number, "sourceBranch": sourceBranch, "targetBranch": targetBranch,
+		})
+	}
 
 	// 6. Unresolved changes-requested blockers.
 	changesBlockers, err := s.outstandingChangesRequested(ctx, repo, pr)

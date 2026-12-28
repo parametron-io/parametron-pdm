@@ -62,6 +62,7 @@ var (
 	ErrDefaultBranchProtected      = NewError("default_branch_protected", "default branch cannot be deleted")
 	ErrInvalidBranchStart          = NewError("invalid_branch_start", "branch start point must resolve to an existing branch or commit")
 	ErrBranchInUse                 = NewError("branch_in_use", "branch has a prepared check-in intent")
+	ErrMergeInProgress             = NewError("merge_in_progress", "pull request merge is already in progress or awaiting recovery")
 	ErrInvalidDependencyGraph      = NewError("invalid_dependency_graph", "dependency graph update is invalid")
 	ErrDependencyGraphNotFound     = NewError("dependency_graph_not_found", "repository dependency graph not found")
 	ErrInvalidTransferTarget       = NewError("invalid_transfer_target", "transfer target cannot hold repository locks")
@@ -441,6 +442,43 @@ type CheckinIntent struct {
 	IPAddress      string
 	CreatedAt      string
 	UpdatedAt      string
+}
+
+// MergeIntent is one durable write-ahead pull-request merge record written
+// before the target branch ref is updated and completed by recovery.
+type MergeIntent struct {
+	ID                       int64   `json:"id"`
+	RepoID                   int64   `json:"repo_id"`
+	WorkItemID               int64   `json:"work_item_id"`
+	WorkItemNumber           int     `json:"work_item_number"`
+	SourceBranch             string  `json:"source_branch"`
+	TargetBranch             string  `json:"target_branch"`
+	SourceHeadSHA            string  `json:"source_head_sha"`
+	TargetHeadSHA            string  `json:"target_head_sha"`
+	BaseHeadSHA              string  `json:"base_head_sha"`
+	MergeCommitSHA           string  `json:"merge_commit_sha"`
+	MergeType                string  `json:"merge_type"`
+	NeedsRefUpdate           bool    `json:"needs_ref_update"`
+	ConflictResolution       string  `json:"conflict_resolution"`
+	ObjectsJSON              string  `json:"objects_json"`
+	SolePolicyAdminException bool    `json:"sole_policy_admin_exception"`
+	ActorID                  int64   `json:"actor_id"`
+	Origin                   string  `json:"origin"`
+	IPAddress                string  `json:"ip_address"`
+	MergedAt                 string  `json:"merged_at"`
+	WorkflowOutcomeJSON      string  `json:"workflow_outcome_json"`
+	RepoWorkflowApplied      bool    `json:"repo_workflow_applied"`
+	RepoBeforeJSON           string  `json:"repo_before_json"`
+	RepoWorkingJSON          string  `json:"repo_working_json"`
+	RepoRuleEventsJSON       string  `json:"repo_rule_events_json"`
+	Status                   string  `json:"status"`
+	PolicyCommitted          bool    `json:"policy_committed"`
+	MetadataCommitted        bool    `json:"metadata_committed"`
+	WorkflowApplied          bool    `json:"workflow_applied"`
+	NotificationEnqueued     bool    `json:"notification_enqueued"`
+	CreatedAt                string  `json:"created_at"`
+	UpdatedAt                string  `json:"updated_at"`
+	CompletedAt              *string `json:"completed_at,omitempty"`
 }
 
 // Runner is one registered Parametron-Native Runner worker.
