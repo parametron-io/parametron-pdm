@@ -526,6 +526,32 @@ func optionalActorID(actorID int64) *int64 {
 	return audit.Ptr(actorID)
 }
 
+// LastCheckinActorID returns the actor id recorded by PDM for the most recent
+// committed check-in on one repository branch. It intentionally reads the
+// check-in intent record (not Git author metadata) and returns ok=false when
+// no committed actor-attributed check-in exists for the branch.
+func (s *Store) LastCheckinActorID(ctx context.Context, repoID int64, branch string) (actorID int64, ok bool, err error) {
+	if repoID <= 0 {
+		return 0, false, model.NewError("invalid_request", "repository id is required")
+	}
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		branch = "main"
+	}
+	err = s.db.QueryRowContext(ctx,
+		`SELECT actor_id FROM checkin_intents
+		 WHERE repo_id = ? AND branch = ? AND status = 'committed' AND actor_id IS NOT NULL
+		 ORDER BY updated_at DESC, rowid DESC LIMIT 1`, repoID, branch,
+	).Scan(&actorID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, false, nil
+		}
+		return 0, false, fmt.Errorf("load last check-in actor: %w", err)
+	}
+	return actorID, true, nil
+}
+
 // ListReferencedObjectSHAs returns content digests that must be retained:
 // lfs_objects rows plus objects referenced by prepared intents.
 func (s *Store) ListReferencedObjectSHAs(ctx context.Context) (map[string]struct{}, error) {

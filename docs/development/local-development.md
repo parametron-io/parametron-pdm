@@ -970,7 +970,13 @@ sole active policy admin may use their own current-head approval with an
 audited `solePolicyAdminException` (active policy admins are the owner when
 project_owner grants `policy:admin`, plus members of teams whose role grants
 `policy:admin`, deduplicated and excluding disabled/instance-admin-only users;
-the count is recomputed at merge time). Events include
+the count is recomputed at merge time). Normal-repository release enforces the
+effective approval policy at merge time after branch locks: distinct eligible
+reviewers with current `repo:approve` and owner/team membership, `ask_again`
+current-head rules, and exclusion of the source branch's latest PDM check-in
+actor (for `.parametron` too; the sole policy-admin exception still applies and
+is audited); `needed: 0` skips approval blocking and last check-in exclusion.
+Failures return structured `approval_required` details. Events include
 `repo.first_checkin`, `manual.transition`, `pr.approved`,
 `issue.opened`, `issue.field_changed`, `issue.sub_issues_completed`,
 `pr.opened`, `pr.review_submitted`, `pr.ci_completed`, and `pr.merged`; PR

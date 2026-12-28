@@ -278,6 +278,9 @@ func TestPullRequestLifecycleReviewsHeadTrackingAndRBAC(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreatePullRequest quick: %v", err)
 	}
+	if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, quickPR.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+		t.Fatalf("quick PR approval: %v", err)
+	}
 	quickReleased, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, quickPR.Number, service.ReleasePullRequestInput{}, apiMeta())
 	if err != nil || quickReleased.State != "released" {
 		t.Fatalf("quick PR release = %+v err=%v", quickReleased, err)
@@ -285,7 +288,7 @@ func TestPullRequestLifecycleReviewsHeadTrackingAndRBAC(t *testing.T) {
 }
 
 func TestPullRequestHybridMergeTextBinaryConflictsAndResolution(t *testing.T) {
-	fx, owner, _, _, _, _, _, repo, _ := prFixture(t)
+	fx, owner, _, _, carol, _, _, repo, _ := prFixture(t)
 	ctx := context.Background()
 	binaryMain := binaryFixture(7)
 	mainSeedFiles := map[string][]byte{
@@ -323,6 +326,9 @@ func TestPullRequestHybridMergeTextBinaryConflictsAndResolution(t *testing.T) {
 	}, apiMeta())
 	if err != nil {
 		t.Fatalf("CreatePullRequest: %v", err)
+	}
+	if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+		t.Fatalf("hybrid PR approval: %v", err)
 	}
 	// Conflict without resolution leaves branches/PR untouched and reports deterministic conflicts.
 	_, err = fx.service.ReleasePullRequest(ctx, owner, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta())
@@ -429,6 +435,9 @@ func TestPullRequestHybridMergeTextBinaryConflictsAndResolution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreatePullRequest clean: %v", err)
 	}
+	if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, cleanPR.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+		t.Fatalf("clean PR approval: %v", err)
+	}
 	cleanReleased, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, cleanPR.Number, service.ReleasePullRequestInput{}, apiMeta())
 	if err != nil || cleanReleased.State != "released" {
 		t.Fatalf("clean PR release = %+v err=%v", cleanReleased, err)
@@ -450,6 +459,9 @@ func TestPullRequestHybridMergeTextBinaryConflictsAndResolution(t *testing.T) {
 	bcPR, err := fx.service.CreatePullRequest(ctx, owner, repo.ID, service.CreatePullRequestInput{Title: "Binary conflict PR", SourceBranch: "binary-conflict", TargetBranch: "main"}, apiMeta())
 	if err != nil {
 		t.Fatalf("CreatePullRequest binary conflict: %v", err)
+	}
+	if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, bcPR.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+		t.Fatalf("binary conflict PR approval: %v", err)
 	}
 	if _, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, bcPR.Number, service.ReleasePullRequestInput{}, apiMeta()); model.Code(err) != "merge_conflict" {
 		t.Fatalf("binary conflict code = %q", model.Code(err))

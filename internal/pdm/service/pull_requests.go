@@ -605,6 +605,10 @@ func (s *Service) ReleasePullRequest(
 	if hasPrepared {
 		return model.WorkItem{}, model.ErrBranchInUse
 	}
+	lastCheckinActorID, hasLastCheckinActor, err := s.store.LastCheckinActorID(ctx, repo.ID, sourceBranch)
+	if err != nil {
+		return model.WorkItem{}, model.NewError("storage_failed", "load last check-in actor failed")
+	}
 	configSolePolicyAdminException := false
 	if repo.IsConfigRepo {
 		reviews, err := s.store.ListWorkItemReviews(ctx, pr.ID)
@@ -615,11 +619,40 @@ func (s *Service) ReleasePullRequest(
 		if err != nil {
 			return model.WorkItem{}, err
 		}
-		approved, soleException := evaluateConfigRepoApproval(reviews, pr.AuthorID, actor.ID, sourceHead, activeAdmins)
+		effective, err := s.effectiveApprovalPolicyForProject(ctx, project.ID)
+		if err != nil {
+			return model.WorkItem{}, err
+		}
+		required := effective.Needed
+		if required < 1 {
+			required = 1
+		}
+		approved, soleException, validCount := evaluateConfigRepoApproval(
+			reviews, pr.AuthorID, actor.ID, lastCheckinActorID, hasLastCheckinActor,
+			sourceHead, activeAdmins, required,
+		)
 		if !approved {
-			return model.WorkItem{}, model.ErrApprovalRequired
+			details := map[string]any{
+				"required":            required,
+				"valid":               validCount,
+				"missing":             required - validCount,
+				"ineligibleApprovals": 0,
+				"defaulted":           effective.Defaulted,
+			}
+			if effective.Reason != "" {
+				details["reason"] = effective.Reason
+			}
+			return model.WorkItem{}, model.NewErrorWithDetails("approval_required", "config repository pull request requires approved policy-admin reviews", details)
 		}
 		configSolePolicyAdminException = soleException
+	} else {
+		approved, blockers, err := s.evaluateNormalRepoApproval(ctx, repo, project, pr, sourceHead)
+		if err != nil {
+			return model.WorkItem{}, err
+		}
+		if !approved {
+			return model.WorkItem{}, model.NewErrorWithDetails("approval_required", "pull request requires additional valid approvals", blockers)
+		}
 	}
 	repoDir := gitstore.BarePath(s.gitRoot, repo.ID)
 	baseHead, err := gitstore.MergeBase(ctx, repoDir, targetHead, sourceHead)

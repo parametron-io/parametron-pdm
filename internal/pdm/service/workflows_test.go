@@ -462,6 +462,9 @@ rules:
 	if err != nil {
 		t.Fatalf("CreatePullRequest: %v", err)
 	}
+	if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+		t.Fatalf("guarded PR approval: %v", err)
+	}
 	blocker, err := fx.service.CreateIssue(ctx, owner, repo.ID, service.CreateIssueInput{IssueType: "defect", Title: "Blocker"}, apiMeta())
 	if err != nil {
 		t.Fatalf("CreateIssue blocker: %v", err)
