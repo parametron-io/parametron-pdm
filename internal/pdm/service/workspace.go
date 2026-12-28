@@ -44,10 +44,12 @@ func (l *branchLocker) lock(key string) func() {
 
 // CheckoutInput is the API input for checkout.
 type CheckoutInput struct {
-	Scope   string   `json:"scope"`
-	Branch  string   `json:"branch,omitempty"`
-	Paths   []string `json:"paths"`
-	Partial bool     `json:"partial,omitempty"`
+	Scope        string   `json:"scope"`
+	Branch       string   `json:"branch,omitempty"`
+	Paths        []string `json:"paths"`
+	Partial      bool     `json:"partial,omitempty"`
+	CreateBranch bool     `json:"create_branch,omitempty"`
+	StartPoint   string   `json:"start_point,omitempty"`
 }
 
 // CheckoutFile describes one repository file in the checkout response.
@@ -126,9 +128,49 @@ func (s *Service) resolveBranchSelection(ctx context.Context, repo model.Reposit
 	return branch, head, exists, nil
 }
 
-// Checkout validates the lock request, acquires repository-global locks
-// (file or dependency scope, atomic or partial), and returns the repository
-// tree with per-path lock and writable state plus presigned download URLs.
+func (s *Service) releaseCheckoutLocksBestEffort(
+	ctx context.Context,
+	actorID, repoID int64,
+	lockGroupID string,
+	meta RequestMeta,
+	now time.Time,
+) {
+	if lockGroupID == "" {
+		return
+	}
+	_, _ = s.store.ReleaseLockGroup(context.WithoutCancel(ctx), store.ReleaseLockGroupParams{
+		RepoID: repoID, OwnerID: actorID, LockGroupID: lockGroupID,
+		Origin: normalizeMetaOrigin(meta), IPAddress: meta.IPAddress, Now: now,
+	})
+}
+
+func (s *Service) rollbackCheckoutBranch(ctx context.Context, repoDir, branch, startCommit string) error {
+	head, exists, err := gitstore.Head(ctx, repoDir, branch)
+	if err != nil {
+		return model.NewError("storage_failed", "read checkout branch head failed")
+	}
+	if !exists {
+		return nil
+	}
+	if head != startCommit {
+		return model.NewErrorWithDetails("storage_failed", "checkout branch changed during rollback", map[string]any{
+			"branch": branch, "expectedHead": startCommit, "actualHead": head,
+		})
+	}
+	if err := gitstore.DeleteRefCAS(ctx, repoDir, branch, startCommit); err != nil {
+		return model.NewError("storage_failed", "rollback checkout branch failed")
+	}
+	return nil
+}
+
+// Checkout validates the lock request, optionally creates a new branch (with
+// repo:checkout authorization and no repo:write requirement), acquires
+// repository-global locks (file or dependency scope, atomic or partial), and
+// returns the repository tree with per-path lock and writable state plus
+// presigned download URLs. When create_branch is true, branch creation and
+// lock acquisition behave as one operation: locks are acquired first, any
+// failure rolls back both the branch and locks, and lock acquisition failure
+// never leaves a newly created branch behind.
 func (s *Service) Checkout(
 	ctx context.Context,
 	actor model.User,
@@ -156,15 +198,50 @@ func (s *Service) Checkout(
 		return CheckoutResult{}, err
 	}
 
-	branch, headSHA, headExists, err := s.resolveBranchSelection(ctx, repo, input.Branch)
-	if err != nil {
-		return CheckoutResult{}, err
-	}
 	repoDir := gitstore.BarePath(s.gitRoot, repo.ID)
+	branch := ""
 	baseCommitSHA := ""
-	if headExists {
-		baseCommitSHA = headSHA
+	startPoint := ""
+	if input.CreateBranch {
+		branch = strings.TrimSpace(input.Branch)
+		if err := model.ValidateBranchName(branch); err != nil {
+			return CheckoutResult{}, err
+		}
+		if branch == repo.DefaultBranch {
+			return CheckoutResult{}, model.ErrBranchExists
+		}
+		unlock := s.locks.lock(fmt.Sprintf("%d/%s", repo.ID, branch))
+		defer unlock()
+		pendingMerge, err := s.hasPendingMergeIntentForBranchName(ctx, repo.ID, branch)
+		if err != nil {
+			return CheckoutResult{}, err
+		}
+		if pendingMerge {
+			return CheckoutResult{}, model.ErrMergeInProgress
+		}
+		if _, exists, err := gitstore.Head(ctx, repoDir, branch); err != nil {
+			return CheckoutResult{}, model.NewError("storage_failed", "read branch head failed")
+		} else if exists {
+			return CheckoutResult{}, model.ErrBranchExists
+		}
+		startPoint = strings.TrimSpace(input.StartPoint)
+		startCommit, err := s.resolveBranchStartCommit(ctx, repo, repoDir, startPoint)
+		if err != nil {
+			return CheckoutResult{}, err
+		}
+		baseCommitSHA = startCommit
+	} else {
+		headSHA := ""
+		headExists := false
+		branch, headSHA, headExists, err = s.resolveBranchSelection(ctx, repo, input.Branch)
+		if err != nil {
+			return CheckoutResult{}, err
+		}
+		if headExists {
+			baseCommitSHA = headSHA
+		}
 	}
+
 	treeFiles, err := gitstore.ListTreeFiles(ctx, repoDir, baseCommitSHA)
 	if err != nil {
 		return CheckoutResult{}, model.NewError("storage_failed", "read repository tree failed")
@@ -203,6 +280,21 @@ func (s *Service) Checkout(
 	}
 	conflicts := []model.LockConflict{}
 	acquiredPaths := []string{}
+	createdBranch := false
+	rollback := func(cause error) (CheckoutResult, error) {
+		cleanupCtx := context.WithoutCancel(ctx)
+		var rollbackErr error
+		if createdBranch {
+			rollbackErr = s.rollbackCheckoutBranch(cleanupCtx, repoDir, branch, baseCommitSHA)
+		}
+		s.releaseCheckoutLocksBestEffort(cleanupCtx, actor.ID, repo.ID, lockGroupID, meta, now)
+		if rollbackErr != nil {
+			return CheckoutResult{}, model.NewErrorWithDetails("storage_failed", "checkout rollback failed", map[string]any{
+				"branch": branch, "cause": cause.Error(),
+			})
+		}
+		return CheckoutResult{}, cause
+	}
 	if len(lockPaths) > 0 {
 		expiry := leaseExpiry(policy, now)
 		acquired, conflictRows, err := s.store.AcquireFileLocksWithOptions(ctx, store.AcquireFileLocksParams{
@@ -230,9 +322,43 @@ func (s *Service) Checkout(
 	} else {
 		lockGroupID = ""
 	}
+	if input.CreateBranch {
+		if err := s.callCheckoutBranchHook("after_locks_acquired"); err != nil {
+			return rollback(err)
+		}
+		if err := gitstore.UpdateRefCAS(ctx, repoDir, branch, baseCommitSHA, ""); err != nil {
+			if _, exists, headErr := gitstore.Head(ctx, repoDir, branch); headErr == nil && exists {
+				return rollback(model.ErrBranchExists)
+			}
+			return rollback(model.NewError("storage_failed", "create branch failed"))
+		}
+		createdBranch = true
+	}
 	result, err := s.buildCheckoutResult(ctx, repo, actor, branch, baseCommitSHA, scope, lockGroupID, treeFiles, now, input.Partial, conflicts, excludedPaths)
 	if err != nil {
+		if input.CreateBranch {
+			return rollback(err)
+		}
 		return CheckoutResult{}, err
+	}
+	if input.CreateBranch {
+		if err := s.store.RecordAuditEvent(ctx, audit.Event{
+			Action:    "repo.branch_created",
+			ActorID:   audit.Ptr(actor.ID),
+			ScopeType: audit.ScopeRepo,
+			ScopeID:   audit.Ptr(repo.ID),
+			Origin:    normalizeMetaOrigin(meta),
+			IPAddress: meta.IPAddress,
+			Metadata: map[string]any{
+				"branch":         branch,
+				"startBranch":    startPoint,
+				"startCommitSha": baseCommitSHA,
+				"defaultBranch":  repo.DefaultBranch,
+			},
+			CreatedAt: now,
+		}); err != nil {
+			return rollback(model.NewError("storage_failed", "record branch audit failed"))
+		}
 	}
 	if lockGroupID != "" && len(acquiredPaths) > 0 {
 		sort.Strings(acquiredPaths)

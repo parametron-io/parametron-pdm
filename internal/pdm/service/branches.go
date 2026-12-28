@@ -94,6 +94,61 @@ func (s *Service) GetBranch(ctx context.Context, actor model.User, repoID int64,
 	return model.Branch{Name: name, HeadCommitSHA: head, Default: isDefault}, nil
 }
 
+func (s *Service) resolveBranchStartCommit(
+	ctx context.Context,
+	repo model.Repository,
+	repoDir, startPoint string,
+) (string, error) {
+	if startPoint == "" {
+		head, exists, err := gitstore.Head(ctx, repoDir, repo.DefaultBranch)
+		if err != nil {
+			return "", model.NewError("storage_failed", "read default branch head failed")
+		}
+		if !exists {
+			return "", model.ErrInvalidBranchStart
+		}
+		return head, nil
+	}
+	startCommit := ""
+	if model.ValidateBranchName(startPoint) == nil {
+		head, exists, err := gitstore.Head(ctx, repoDir, startPoint)
+		if err != nil {
+			return "", model.NewError("storage_failed", "read start branch head failed")
+		}
+		if exists {
+			startCommit = head
+		}
+	}
+	if startCommit == "" && baseCommitPattern.MatchString(startPoint) {
+		exists, err := gitstore.CommitExists(ctx, repoDir, startPoint)
+		if err != nil {
+			return "", model.NewError("storage_failed", "check start commit failed")
+		}
+		if exists {
+			startCommit = startPoint
+		}
+	}
+	if startCommit == "" {
+		return "", model.ErrInvalidBranchStart
+	}
+	return startCommit, nil
+}
+
+func (s *Service) hasPendingMergeIntentForBranchName(ctx context.Context, repoID int64, name string) (bool, error) {
+	sourcePending, err := s.store.HasPendingMergeIntentForBranch(ctx, repoID, name)
+	if err != nil {
+		return false, model.NewError("storage_failed", "check pending merge intent failed")
+	}
+	if sourcePending {
+		return true, nil
+	}
+	targetPending, err := s.store.HasPendingMergeIntentForTargetBranch(ctx, repoID, name)
+	if err != nil {
+		return false, model.NewError("storage_failed", "check pending merge intent failed")
+	}
+	return targetPending, nil
+}
+
 // CreateBranch creates a branch from an optional start point (branch name or
 // commit SHA; defaults to the default branch head) using ref CAS.
 func (s *Service) CreateBranch(
@@ -118,6 +173,15 @@ func (s *Service) CreateBranch(
 		return model.Branch{}, model.ErrBranchExists
 	}
 	repoDir := gitstore.BarePath(s.gitRoot, repo.ID)
+	unlock := s.locks.lock(fmt.Sprintf("%d/%s", repo.ID, name))
+	defer unlock()
+	pendingMerge, err := s.hasPendingMergeIntentForBranchName(ctx, repo.ID, name)
+	if err != nil {
+		return model.Branch{}, err
+	}
+	if pendingMerge {
+		return model.Branch{}, model.ErrMergeInProgress
+	}
 	if _, exists, err := gitstore.Head(ctx, repoDir, name); err != nil {
 		return model.Branch{}, model.NewError("storage_failed", "read branch head failed")
 	} else if exists {
@@ -125,46 +189,9 @@ func (s *Service) CreateBranch(
 	}
 
 	startPoint := strings.TrimSpace(input.StartPoint)
-	startCommit := ""
-	if startPoint == "" {
-		head, exists, err := gitstore.Head(ctx, repoDir, repo.DefaultBranch)
-		if err != nil {
-			return model.Branch{}, model.NewError("storage_failed", "read default branch head failed")
-		}
-		if !exists {
-			return model.Branch{}, model.ErrInvalidBranchStart
-		}
-		startCommit = head
-	} else {
-		if model.ValidateBranchName(startPoint) == nil {
-			head, exists, err := gitstore.Head(ctx, repoDir, startPoint)
-			if err != nil {
-				return model.Branch{}, model.NewError("storage_failed", "read start branch head failed")
-			}
-			if exists {
-				startCommit = head
-			}
-		}
-		if startCommit == "" && baseCommitPattern.MatchString(startPoint) {
-			exists, err := gitstore.CommitExists(ctx, repoDir, startPoint)
-			if err != nil {
-				return model.Branch{}, model.NewError("storage_failed", "check start commit failed")
-			}
-			if exists {
-				startCommit = startPoint
-			}
-		}
-		if startCommit == "" {
-			return model.Branch{}, model.ErrInvalidBranchStart
-		}
-	}
-
-	unlock := s.locks.lock(fmt.Sprintf("%d/%s", repo.ID, name))
-	defer unlock()
-	if _, exists, err := gitstore.Head(ctx, repoDir, name); err != nil {
-		return model.Branch{}, model.NewError("storage_failed", "read branch head failed")
-	} else if exists {
-		return model.Branch{}, model.ErrBranchExists
+	startCommit, err := s.resolveBranchStartCommit(ctx, repo, repoDir, startPoint)
+	if err != nil {
+		return model.Branch{}, err
 	}
 	if err := gitstore.UpdateRefCAS(ctx, repoDir, name, startCommit, ""); err != nil {
 		if _, exists, headErr := gitstore.Head(ctx, repoDir, name); headErr == nil && exists {
