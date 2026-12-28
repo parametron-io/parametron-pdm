@@ -183,6 +183,9 @@ func TestPullRequestHTTPFlowAndConfigGating(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create conflict PR status = %d (body=%s)", rec.Code, rec.Body.String())
 	}
+	if rec = env.request(t, http.MethodPost, repoPath+"/pull-requests/2/reviews", env.token, map[string]any{"status": "approved"}); rec.Code != http.StatusBadRequest || decodeErrorCode(t, rec) != "self_review_not_allowed" {
+		t.Fatalf("author self-approval status=%d body=%s", rec.Code, rec.Body.String())
+	}
 	if rec = env.request(t, http.MethodPost, repoPath+"/pull-requests/2/release", env.token, map[string]any{}); rec.Code != http.StatusConflict || decodeErrorCode(t, rec) != "merge_conflict" {
 		t.Fatalf("conflict release status=%d body=%s", rec.Code, rec.Body.String())
 	}

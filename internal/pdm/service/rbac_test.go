@@ -78,6 +78,11 @@ func setRepoStatus(t *testing.T, fx fixture, repoID int64, actorID int64, status
 
 func updateConfigFile(t *testing.T, fx fixture, actor model.User, repoID int64, path string, content []byte, key string) string {
 	t.Helper()
+	return updateConfigFileWithReviewer(t, fx, actor, actor, repoID, path, content, key)
+}
+
+func updateConfigFileWithReviewer(t *testing.T, fx fixture, actor, reviewer model.User, repoID int64, path string, content []byte, key string) string {
+	t.Helper()
 	ctx := context.Background()
 	branchName := "cfg-" + key
 	if _, err := fx.service.CreateBranch(ctx, actor, repoID, service.CreateBranchInput{Name: branchName, StartPoint: "main"}, apiMeta()); err != nil {
@@ -103,7 +108,7 @@ func updateConfigFile(t *testing.T, fx fixture, actor model.User, repoID int64, 
 	if err != nil {
 		t.Fatalf("config PR create: %v", err)
 	}
-	if _, err := fx.service.AddPullRequestReview(ctx, actor, repoID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+	if _, err := fx.service.AddPullRequestReview(ctx, reviewer, repoID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
 		t.Fatalf("config PR review: %v", err)
 	}
 	if _, err := fx.service.ReleasePullRequest(ctx, actor, repoID, pr.Number, service.ReleasePullRequestInput{}, apiMeta()); err != nil {
@@ -548,9 +553,9 @@ func TestPolicyCompileProtectionsOrphanedBindingAndSelfLockout(t *testing.T) {
 	updateConfigFile(t, fx, owner, project3.ConfigRepoID, "rbac/teams.yaml", []byte(teamsWithPolicyAdminManager), "managers-policy-admin")
 	assignTeamMembers(t, fx, owner, "work-three", "managers", service.ReplaceTeamMembersInput{UserIDs: []int64{alice.ID}})
 
-	// Perform the config edit as instance admin so lock release remains allowed
-	// after the owner loses policy:admin.
-	updateConfigFile(t, fx, fx.user, project3.ConfigRepoID, "rbac/roles.yaml", []byte(rolesWithoutOwnerAdmin), "owner-demoted-active-admin")
+	// Perform the config edit as owner with the remaining active policy admin
+	// (alice) approving so owner loses policy:admin only after release.
+	updateConfigFileWithReviewer(t, fx, owner, alice, project3.ConfigRepoID, "rbac/roles.yaml", []byte(rolesWithoutOwnerAdmin), "owner-demoted-active-admin")
 	loaded3, err := fx.service.GetProject(ctx, owner, "work-three")
 	if err != nil || loaded3.DegradedPolicy {
 		t.Fatalf("project3 must remain healthy with active manager admin: %+v err=%v", loaded3, err)

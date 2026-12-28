@@ -210,10 +210,32 @@ func (s *Service) AddPullRequestReview(ctx context.Context, actor model.User, re
 			}
 		}
 	}
+	if repo.IsConfigRepo && status == "approved" && commitSHA != sourceHead {
+		return model.WorkItemReview{}, model.NewErrorWithDetails("invalid_review", "config repository approval must reference the current source head", map[string]any{
+			"commitSha": commitSHA, "sourceHead": sourceHead,
+		})
+	}
 	now := time.Now().UTC()
 	compiled, err := s.loadCompiledPolicy(ctx, project.ID)
 	if err != nil {
 		return model.WorkItemReview{}, wrapPolicyStorageError(err)
+	}
+	solePolicyAdminException := false
+	if status == "approved" && actor.ID == pr.AuthorID {
+		if repo.IsConfigRepo {
+			activeAdmins, err := s.activePolicyAdminUserIDs(ctx, compiled, project)
+			if err != nil {
+				return model.WorkItemReview{}, err
+			}
+			if len(activeAdmins) == 1 {
+				if _, active := activeAdmins[actor.ID]; active {
+					solePolicyAdminException = true
+				}
+			}
+		}
+		if !solePolicyAdminException {
+			return model.WorkItemReview{}, model.ErrSelfReviewNotAllowed
+		}
 	}
 	wctx := workItemContext{repo: repo, project: project, compiled: compiled, access: decision}
 	var repoBefore, repoWorking map[string]json.RawMessage
@@ -233,6 +255,7 @@ func (s *Service) AddPullRequestReview(ctx context.Context, actor model.User, re
 		RepoID: repo.ID, WorkItemID: pr.ID, Number: pr.Number, ReviewerID: actor.ID,
 		Status: status, CommitSHA: commitSHA, Body: input.Body,
 		Origin: meta.Origin, IPAddress: meta.IPAddress, Now: now,
+		SolePolicyAdminException: solePolicyAdminException,
 	})
 	if err != nil {
 		return model.WorkItemReview{}, wrapWorkItemStorage(err)
@@ -530,20 +553,6 @@ func (s *Service) ReleasePullRequest(
 		if targetBranch != repo.DefaultBranch {
 			return model.WorkItem{}, model.NewErrorWithDetails("invalid_pull_request", "config repository pull requests must target the default branch", map[string]any{"targetBranch": targetBranch})
 		}
-		reviews, err := s.store.ListWorkItemReviews(ctx, pr.ID)
-		if err != nil {
-			return model.WorkItem{}, wrapWorkItemStorage(err)
-		}
-		approved := false
-		for _, review := range reviews {
-			if review.Status == "approved" {
-				approved = true
-				break
-			}
-		}
-		if !approved {
-			return model.WorkItem{}, model.ErrApprovalRequired
-		}
 	}
 
 	compiled, err := s.loadCompiledPolicy(ctx, project.ID)
@@ -595,6 +604,22 @@ func (s *Service) ReleasePullRequest(
 	}
 	if hasPrepared {
 		return model.WorkItem{}, model.ErrBranchInUse
+	}
+	configSolePolicyAdminException := false
+	if repo.IsConfigRepo {
+		reviews, err := s.store.ListWorkItemReviews(ctx, pr.ID)
+		if err != nil {
+			return model.WorkItem{}, wrapWorkItemStorage(err)
+		}
+		activeAdmins, err := s.activePolicyAdminUserIDs(ctx, compiled, project)
+		if err != nil {
+			return model.WorkItem{}, err
+		}
+		approved, soleException := evaluateConfigRepoApproval(reviews, pr.AuthorID, actor.ID, sourceHead, activeAdmins)
+		if !approved {
+			return model.WorkItem{}, model.ErrApprovalRequired
+		}
+		configSolePolicyAdminException = soleException
 	}
 	repoDir := gitstore.BarePath(s.gitRoot, repo.ID)
 	baseHead, err := gitstore.MergeBase(ctx, repoDir, targetHead, sourceHead)
@@ -675,6 +700,7 @@ func (s *Service) ReleasePullRequest(
 		ConflictResolution: conflictResolution, MergeCommitSHA: mergeCommit,
 		TargetBranch: targetBranch, SourceBranch: sourceBranch,
 		TargetHeadSHA: targetHead, SourceHeadSHA: sourceHead, MergeType: mergeType,
+		SolePolicyAdminException: configSolePolicyAdminException,
 	}); err != nil {
 		return model.WorkItem{}, wrapWorkItemStorage(err)
 	}

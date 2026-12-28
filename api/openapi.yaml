@@ -1673,8 +1673,13 @@ paths:
       description: |
         Requires repo:approve (.parametron additionally policy:admin). Status
         must be approved, changes_requested, or commented. commit_sha defaults
-        to the live source branch head and must exist on the source history.
-        Emits pr.review_submitted and, for approved, pr.approved events.
+        to the live source branch head and must exist on the source history;
+        `.parametron` approvals must reference the current source head.
+        Approved reviews from the PR author return self_review_not_allowed
+        except the audited sole active policy-admin exception on `.parametron`
+        PRs. `commented` reviews do not change an existing approval decision.
+        Emits pr.review_submitted and, for approved, pr.approved events
+        (sole-policy-admin exception is recorded in audit metadata).
       requestBody:
         required: true
         content:
@@ -1689,7 +1694,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/PullRequestReview"
         "400":
-          description: Invalid review/status/commit (invalid_review, invalid_commit)
+          description: Invalid review/status/commit or author self-approval (invalid_review, invalid_commit, self_review_not_allowed)
           content:
             application/json:
               schema:
@@ -1722,8 +1727,16 @@ paths:
       operationId: releasePullRequest
       summary: Hybrid release merge into target branch with branch cleanup
       description: |
-        Requires repo:approve (.parametron additionally policy:admin and at
-        least one approved review targeting the default branch). Text files use
+        Requires repo:approve (.parametron additionally policy:admin and an
+        approved review targeting the default branch). For `.parametron` PRs
+        the approval must be from a different active policy admin on the
+        current source head; active policy admins are counted at merge time as
+        the project owner (when project_owner grants policy:admin) plus members
+        of teams whose role grants policy:admin, excluding disabled users and
+        not counting instance-admin-only users. A sole active policy admin may
+        use their own current-head approval with an audited
+        solePolicyAdminException; the count is recomputed at merge time.
+        Comments do not override an approval decision. Text files use
         real three-way Git merge; binary content is copied from source when
         unconflicted. Conflicts return 409 merge_conflict with deterministic
         entries requiring explicit resolution source or target (never silent

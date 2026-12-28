@@ -49,7 +49,7 @@ func workflowRepoFixture(t *testing.T) (fixture, model.User, model.User, model.U
 }
 
 func TestRepoLifecycleWorkflowTransitionsGuardsAndVisibility(t *testing.T) {
-	fx, owner, alice, bob, _, dave, _, repo, _ := workflowRepoFixture(t)
+	fx, owner, alice, bob, carol, dave, _, repo, _ := workflowRepoFixture(t)
 	ctx := context.Background()
 
 	// repo.first_checkin fired during seed and transitions planned -> in-progress.
@@ -175,7 +175,7 @@ func TestRepoLifecycleWorkflowTransitionsGuardsAndVisibility(t *testing.T) {
 	}
 	// Hold lock before approving: pr.approved approve-release guard locks_empty fails.
 	ownerLockCheckout := mustCheckout(t, fx, alice, repo.ID, "docs/a.txt")
-	if _, err := fx.service.AddPullRequestReview(ctx, owner, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); model.Code(err) != "workflow_guard_failed" {
+	if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); model.Code(err) != "workflow_guard_failed" {
 		t.Fatalf("approve with lock code = %q, want workflow_guard_failed (err=%v)", model.Code(err), err)
 	} else {
 		var wfErr *model.Error
@@ -184,7 +184,7 @@ func TestRepoLifecycleWorkflowTransitionsGuardsAndVisibility(t *testing.T) {
 		}
 	}
 	mustRelease(t, fx, alice, repo.ID, ownerLockCheckout.LockGroupID)
-	if _, err := fx.service.AddPullRequestReview(ctx, owner, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+	if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
 		t.Fatalf("approve review: %v", err)
 	}
 	meta, err = fx.service.GetRepositoryMetadata(ctx, owner, repo.ID)

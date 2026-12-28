@@ -13,16 +13,17 @@ import (
 
 // AddWorkItemReviewParams carries inputs for creating one PR review.
 type AddWorkItemReviewParams struct {
-	RepoID     int64
-	WorkItemID int64
-	Number     int
-	ReviewerID int64
-	Status     string
-	CommitSHA  string
-	Body       string
-	Origin     audit.Origin
-	IPAddress  string
-	Now        time.Time
+	RepoID                   int64
+	WorkItemID               int64
+	Number                   int
+	ReviewerID               int64
+	Status                   string
+	CommitSHA                string
+	Body                     string
+	Origin                   audit.Origin
+	IPAddress                string
+	Now                      time.Time
+	SolePolicyAdminException bool
 }
 
 // AddWorkItemReview inserts a review and audit/domain events:
@@ -73,19 +74,26 @@ func (s *Store) AddWorkItemReview(ctx context.Context, params AddWorkItemReviewP
 		"reviewStatus": params.Status,
 		"commitSha":    params.CommitSHA,
 	}
+	if params.SolePolicyAdminException {
+		metadata["solePolicyAdminException"] = true
+	}
 	if err := audit.Record(ctx, tx, workItemAuditEvent("pr.review_submitted", params.RepoID, params.ReviewerID,
 		params.Origin, params.IPAddress, now, metadata)); err != nil {
 		return model.WorkItemReview{}, err
 	}
 	if params.Status == "approved" {
+		approvalMetadata := map[string]any{
+			"workItemId": params.WorkItemID,
+			"number":     params.Number,
+			"reviewId":   id,
+			"reviewerId": params.ReviewerID,
+			"commitSha":  params.CommitSHA,
+		}
+		if params.SolePolicyAdminException {
+			approvalMetadata["solePolicyAdminException"] = true
+		}
 		if err := audit.Record(ctx, tx, workItemAuditEvent("pr.approved", params.RepoID, params.ReviewerID,
-			params.Origin, params.IPAddress, now, map[string]any{
-				"workItemId": params.WorkItemID,
-				"number":     params.Number,
-				"reviewId":   id,
-				"reviewerId": params.ReviewerID,
-				"commitSha":  params.CommitSHA,
-			})); err != nil {
+			params.Origin, params.IPAddress, now, approvalMetadata)); err != nil {
 			return model.WorkItemReview{}, err
 		}
 	}
@@ -128,23 +136,24 @@ func (s *Store) ListWorkItemReviews(ctx context.Context, workItemID int64) ([]mo
 
 // ReleaseWorkItemParams carries inputs for atomically marking a PR released.
 type ReleaseWorkItemParams struct {
-	WorkItemID         int64
-	RepoID             int64
-	Number             int
-	HeadSHA            string
-	ClosedAt           string
-	UpdatedAt          time.Time
-	Objects            []CheckinObject
-	ActorID            int64
-	Origin             audit.Origin
-	IPAddress          string
-	ConflictResolution string
-	MergeCommitSHA     string
-	TargetBranch       string
-	SourceBranch       string
-	TargetHeadSHA      string
-	SourceHeadSHA      string
-	MergeType          string
+	WorkItemID               int64
+	RepoID                   int64
+	Number                   int
+	HeadSHA                  string
+	ClosedAt                 string
+	UpdatedAt                time.Time
+	Objects                  []CheckinObject
+	ActorID                  int64
+	Origin                   audit.Origin
+	IPAddress                string
+	ConflictResolution       string
+	MergeCommitSHA           string
+	TargetBranch             string
+	SourceBranch             string
+	TargetHeadSHA            string
+	SourceHeadSHA            string
+	MergeType                string
+	SolePolicyAdminException bool
 }
 
 // ReleaseWorkItem marks an open PR released, inserts merged lfs objects, and
@@ -207,6 +216,9 @@ func (s *Store) ReleaseWorkItem(ctx context.Context, params ReleaseWorkItemParam
 		"conflictResolution": params.ConflictResolution,
 		"state":              "released",
 		"closedAt":           closedAt,
+	}
+	if params.SolePolicyAdminException {
+		metadata["solePolicyAdminException"] = true
 	}
 	if err := audit.Record(ctx, tx, workItemAuditEvent("pr.merged", params.RepoID, params.ActorID,
 		params.Origin, params.IPAddress, now, metadata)); err != nil {
