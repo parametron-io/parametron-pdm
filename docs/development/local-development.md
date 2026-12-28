@@ -976,7 +976,12 @@ reviewers with current `repo:approve` and owner/team membership, `ask_again`
 current-head rules, and exclusion of the source branch's latest PDM check-in
 actor (for `.parametron` too; the sole policy-admin exception still applies and
 is audited); `needed: 0` skips approval blocking and last check-in exclusion.
-Failures return structured `approval_required` details. Events include
+Failures return structured `approval_required` details. Direct check-in to a
+normal repository's default branch is rejected with
+`default_branch_checkin_blocked` (HTTP 409) after the per-branch lock when the
+effective approval policy requires `needed >= 1` (including legacy fallback);
+empty-repo first check-ins, non-default branches, and `needed: 0` remain
+allowed, and completed idempotency-key replays return the original result. Events include
 `repo.first_checkin`, `manual.transition`, `pr.approved`,
 `issue.opened`, `issue.field_changed`, `issue.sub_issues_completed`,
 `pr.opened`, `pr.review_submitted`, `pr.ci_completed`, and `pr.merged`; PR

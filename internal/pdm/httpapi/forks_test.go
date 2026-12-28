@@ -32,6 +32,7 @@ func TestForkAndTwoStageSyncHTTPFlow(t *testing.T) {
 		t.Fatalf("create library status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	sourceProject := decodeProject(t, rec)
+	allowDirectDefaultBranchForAPI(t, env, "library")
 	rec = env.request(t, http.MethodPost, "/api/v1/projects/library/repos", "owner-token", map[string]any{"slug": "part-x"})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create source repo status=%d body=%s", rec.Code, rec.Body.String())
@@ -43,6 +44,7 @@ func TestForkAndTwoStageSyncHTTPFlow(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create customer status=%d", rec.Code)
 	}
+	allowDirectDefaultBranchForAPI(t, env, "customer")
 	// Visibility rule and config repo protection.
 	rec = env.request(t, http.MethodPost, sourcePath+"/fork", "owner-token", map[string]any{
 		"project": "customer", "slug": "part-public", "visibility": "internal",

@@ -351,6 +351,26 @@ func (s *Service) Checkin(
 		return CheckinResult{}, model.ErrBranchNotFound
 	}
 	firstCheckin := !headExists && branch == repo.DefaultBranch
+	if !repo.IsConfigRepo && branch == repo.DefaultBranch && !firstCheckin {
+		effective, err := s.effectiveApprovalPolicyForProject(ctx, repo.ProjectID)
+		if err != nil {
+			return CheckinResult{}, err
+		}
+		if effective.Needed >= 1 {
+			details := map[string]any{
+				"repoId": repo.ID, "branch": branch, "defaultBranch": repo.DefaultBranch,
+				"needed": effective.Needed, "defaulted": effective.Defaulted,
+			}
+			if effective.Reason != "" {
+				details["reason"] = effective.Reason
+			}
+			return CheckinResult{}, model.NewErrorWithDetails(
+				"default_branch_checkin_blocked",
+				"direct check-in to the default branch requires a pull request when approvals are required",
+				details,
+			)
+		}
+	}
 	parent := ""
 	if headExists {
 		switch {

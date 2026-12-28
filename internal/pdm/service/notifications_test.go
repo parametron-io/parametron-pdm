@@ -257,10 +257,12 @@ func TestNotificationOutboxDebounceCoalescingDiffOnlyVisibilityAndReadState(t *t
 
 func TestNotificationHooksForIssuePRRepoLockMetadataAndRecovery(t *testing.T) {
 	fx, owner, alice, bob, carol, _, project, repo, _ := workflowRepoFixture(t)
+	allowDirectDefaultBranchCheckinsForSlug(t, fx.db, "work")
 	ctx := context.Background()
 	_ = bob
 	// Use zero debounce for repo-events rules so dispatch fires immediately.
 	_ = updateConfigFile(t, fx, owner, project.ConfigRepoID, "notifications/rules.yaml", notificationRulesConfig(), "notification-rules-b")
+	allowDirectDefaultBranchCheckinsForSlug(t, fx.db, "work")
 	if _, err := fx.db.ExecContext(ctx, `DELETE FROM notification_outbox`); err != nil {
 		t.Fatalf("clear outbox: %v", err)
 	}

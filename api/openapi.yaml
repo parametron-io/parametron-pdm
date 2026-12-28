@@ -3255,7 +3255,19 @@ paths:
         Validates the change list, lock ownership, object availability, and base
         commit (re-deriving on disjoint stale bases; otherwise `409 stale_base`),
         then executes Prepare -> Git commit -> Finalize. Reusing an idempotency
-        key with the same request returns the committed result.
+        key with the same request returns the committed result (including a
+        completed default-branch check-in after policy changes). For normal
+        (non-config) repositories, direct check-in to the default branch is
+        rejected with `409 default_branch_checkin_blocked` when the effective
+        approval policy requires `needed >= 1` (including the `needed: 1`
+        compatibility fallback for legacy policies missing an `approval`
+        section); the check runs after the per-branch lock is acquired and
+        empty-repository initial check-in, non-default branches, and `needed: 0`
+        remain allowed. Unreadable/corrupt effective policy returns an error and
+        never resolves to zero approvals. Config-repository default-branch
+        direct check-in remains `409 config_repo_pr_required`. Rejected
+        check-ins create no intent/commit/audit event and do not mutate refs or
+        locks.
       requestBody:
         required: true
         content:
@@ -3280,7 +3292,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Conflict (`stale_base`, `lock_not_held`, `lock_conflict`, `idempotency_conflict`, `request_hash_mismatch`, `path_exists`, `path_not_found`, `missing_object`, `intent_prepared`)
+          description: Conflict (`stale_base`, `lock_not_held`, `lock_conflict`, `idempotency_conflict`, `request_hash_mismatch`, `path_exists`, `path_not_found`, `missing_object`, `intent_prepared`, `default_branch_checkin_blocked`, `config_repo_pr_required`)
           content:
             application/json:
               schema:

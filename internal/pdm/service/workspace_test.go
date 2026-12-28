@@ -39,11 +39,13 @@ func uploadObject(t *testing.T, fx fixture, content []byte) string {
 func setupTaskRepo(t *testing.T, fx fixture) model.Repository {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := fx.service.CreateProject(ctx, fx.user, service.CreateProjectInput{
+	project, err := fx.service.CreateProject(ctx, fx.user, service.CreateProjectInput{
 		Slug: "project-a", Name: "Project A",
-	}, apiMeta()); err != nil {
+	}, apiMeta())
+	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
 	}
+	allowDirectDefaultBranchCheckinsForProject(t, fx.db, project.ID)
 	repo, err := fx.service.CreateRepository(ctx, fx.user, "project-a", service.CreateRepositoryInput{Slug: "repo-a"}, apiMeta())
 	if err != nil {
 		t.Fatalf("CreateRepository: %v", err)

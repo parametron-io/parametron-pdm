@@ -66,6 +66,7 @@ func TestDependencyGraphIngestionValidationAndLookup(t *testing.T) {
 		t.Fatalf("CreateRepository: %v", err)
 	}
 	_ = project
+	allowDirectDefaultBranchCheckinsForSlug(t, fx.db, "work")
 	seedFilesBatch(t, fx, owner, repo.ID, "seed-graph-files", map[string][]byte{
 		"assemblies/top.FCStd": []byte("top\n"),
 		"parts/a.FCStd":        []byte("a\n"),
@@ -410,6 +411,8 @@ func TestLockPolicyLeasesHeartbeatTransferForceUnlock(t *testing.T) {
 	carol := rbacUser(t, fx, "carol")
 	dave := rbacUser(t, fx, "dave")
 	project := ownedProject(t, fx, owner, "work", "private")
+	_ = project
+	allowDirectDefaultBranchCheckinsForSlug(t, fx.db, "work")
 	repo, err := fx.service.CreateRepository(ctx, owner, "work", service.CreateRepositoryInput{Slug: "part-x"}, apiMeta())
 	if err != nil {
 		t.Fatalf("CreateRepository: %v", err)

@@ -99,6 +99,7 @@ func binaryFixture(seed byte) []byte {
 
 func TestPullRequestLifecycleReviewsHeadTrackingAndRBAC(t *testing.T) {
 	fx, owner, alice, bob, carol, dave, _, repo, mainCommit := prFixture(t)
+	allowDirectDefaultBranchCheckinsForSlug(t, fx.db, "work")
 	ctx := context.Background()
 	created, err := fx.service.CreateBranch(ctx, owner, repo.ID, service.CreateBranchInput{Name: "feature", StartPoint: "main"}, apiMeta())
 	if err != nil || created.HeadCommitSHA != mainCommit {
@@ -289,6 +290,7 @@ func TestPullRequestLifecycleReviewsHeadTrackingAndRBAC(t *testing.T) {
 
 func TestPullRequestHybridMergeTextBinaryConflictsAndResolution(t *testing.T) {
 	fx, owner, _, _, carol, _, _, repo, _ := prFixture(t)
+	allowDirectDefaultBranchCheckinsForSlug(t, fx.db, "work")
 	ctx := context.Background()
 	binaryMain := binaryFixture(7)
 	mainSeedFiles := map[string][]byte{
