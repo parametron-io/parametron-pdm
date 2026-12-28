@@ -33,11 +33,13 @@ func forkSourceFixture(t *testing.T) (fixture, model.User, model.Project, model.
 
 func TestHardForkProvenanceIndependenceQuotaAndVisibility(t *testing.T) {
 	fx, owner, sourceProject, sourceRepo, sourceCommit := forkSourceFixture(t)
+	allowDirectDefaultBranchCheckinsForProject(t, fx.db, sourceProject.ID)
 	ctx := context.Background()
 	// Add durable artifact + record package context on source before fork.
 	if _, err := fx.service.CreateProject(ctx, owner, service.CreateProjectInput{Slug: "customer", Name: "Customer", Visibility: "public"}, apiMeta()); err != nil {
 		t.Fatalf("CreateProject customer: %v", err)
 	}
+	allowDirectDefaultBranchCheckinsForSlug(t, fx.db, "customer")
 	sourceDir := gitstore.BarePath(fx.gitRoot, sourceRepo.ID)
 	packageFixture := buildIngestPackage(t, fx, []byte("FORK-STEP\n"))
 	job, token := pickRecordJob(t, fx, sourceRepo.ID, sourceCommit)
@@ -160,7 +162,8 @@ func TestHardForkProvenanceIndependenceQuotaAndVisibility(t *testing.T) {
 }
 
 func TestForkSyncPreviewApplyIdempotenceRecordsAndConflictResolution(t *testing.T) {
-	fx, owner, _, sourceRepo, sourceCommit := forkSourceFixture(t)
+	fx, owner, sourceProject, sourceRepo, sourceCommit := forkSourceFixture(t)
+	allowDirectDefaultBranchCheckinsForProject(t, fx.db, sourceProject.ID)
 	ctx := context.Background()
 	initialPackage := buildIngestPackage(t, fx, []byte("INITIAL-STEP\n"))
 	initialJob, initialToken := pickRecordJob(t, fx, sourceRepo.ID, sourceCommit)
@@ -177,6 +180,7 @@ func TestForkSyncPreviewApplyIdempotenceRecordsAndConflictResolution(t *testing.
 	if _, err := fx.service.CreateProject(ctx, owner, service.CreateProjectInput{Slug: "customer", Name: "Customer"}, apiMeta()); err != nil {
 		t.Fatalf("CreateProject customer: %v", err)
 	}
+	allowDirectDefaultBranchCheckinsForSlug(t, fx.db, "customer")
 	forked, err := fx.service.ForkRepository(ctx, owner, sourceRepo.ID, service.ForkRepositoryInput{
 		Project: "customer", Slug: "part-x-fork",
 	}, apiMeta())

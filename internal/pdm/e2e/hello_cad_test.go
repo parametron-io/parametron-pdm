@@ -27,6 +27,7 @@ import (
 	"parametron/internal/pdm/httpapi"
 	"parametron/internal/pdm/model"
 	"parametron/internal/pdm/objstore"
+	"parametron/internal/pdm/policy"
 	"parametron/internal/pdm/runner"
 	"parametron/internal/pdm/service"
 	"parametron/internal/pdm/storage"
@@ -465,12 +466,44 @@ func (h *harness) getAuditEvents(t *testing.T, action string) []model.AuditEvent
 	return response.Events
 }
 
+func (h *harness) allowDirectDefaultBranchCheckins(t *testing.T, projectSlug string) {
+	t.Helper()
+	ctx := context.Background()
+	var projectID int64
+	if err := h.db.QueryRowContext(ctx, `SELECT id FROM projects WHERE slug = ?`, projectSlug).Scan(&projectID); err != nil {
+		t.Fatalf("load fixture project %q: %v", projectSlug, err)
+	}
+	var blob []byte
+	if err := h.db.QueryRowContext(ctx, `SELECT policy_blob_json FROM compiled_policies WHERE project_id = ?`, projectID).Scan(&blob); err != nil {
+		t.Fatalf("load compiled policy for fixture project %q: %v", projectSlug, err)
+	}
+	var compiled policy.CompiledPolicy
+	if err := json.Unmarshal(blob, &compiled); err != nil {
+		t.Fatalf("decode compiled policy for fixture project %q: %v", projectSlug, err)
+	}
+	needed := 0
+	askAgain := true
+	if compiled.Workflows.Approval == nil {
+		compiled.Workflows.Approval = &policy.ApprovalPolicy{}
+	}
+	compiled.Workflows.Approval.Needed = &needed
+	compiled.Workflows.Approval.AskAgain = &askAgain
+	updated, err := json.Marshal(compiled)
+	if err != nil {
+		t.Fatalf("encode compiled policy for fixture project %q: %v", projectSlug, err)
+	}
+	if _, err := h.db.ExecContext(ctx, `UPDATE compiled_policies SET policy_blob_json = ? WHERE project_id = ?`, string(updated), projectID); err != nil {
+		t.Fatalf("update compiled policy for fixture project %q: %v", projectSlug, err)
+	}
+}
+
 func TestHelloCADEndToEnd(t *testing.T) {
 	configureRuntime(t)
 	h := newHarness(t)
 	engine := engineBinary(t)
 	ctx := context.Background()
 	repoID := h.createProjectAndRepo(t)
+	h.allowDirectDefaultBranchCheckins(t, projectSlug)
 	repoBase := fmt.Sprintf("/api/v1/repos/%d", repoID)
 
 	// 1. Seed committed fixture project repository (DSL, tables, source input).

@@ -175,13 +175,29 @@ func TestPullRequestHTTPFlowAndConfigGating(t *testing.T) {
 	if rec = env.request(t, http.MethodPost, repoPath+"/branches", env.token, map[string]any{"name": "conflict"}); rec.Code != http.StatusCreated {
 		t.Fatalf("create conflict branch: %d", rec.Code)
 	}
-	_ = commitHTTPBranchFile(t, env, env.token, repoID, "main", "docs/a.txt", "main-conflict-a", []byte("main-a\n"), "modify")
 	_ = commitHTTPBranchFile(t, env, env.token, repoID, "conflict", "docs/a.txt", "branch-conflict-a", []byte("branch-a\n"), "modify")
 	rec = env.request(t, http.MethodPost, repoPath+"/pull-requests", env.token, map[string]any{
 		"title": "Conflict PR", "source_branch": "conflict", "target_branch": "main",
 	})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create conflict PR status = %d (body=%s)", rec.Code, rec.Body.String())
+	}
+	// Advance main through an approved PR (direct default-branch check-in is
+	// blocked under the default needed: 1 approval policy).
+	if rec = env.request(t, http.MethodPost, repoPath+"/branches", env.token, map[string]any{"name": "main-advance"}); rec.Code != http.StatusCreated {
+		t.Fatalf("create main-advance branch: %d", rec.Code)
+	}
+	_ = commitHTTPBranchFile(t, env, env.token, repoID, "main-advance", "docs/a.txt", "main-conflict-a", []byte("main-a\n"), "modify")
+	if rec = env.request(t, http.MethodPost, repoPath+"/pull-requests", env.token, map[string]any{
+		"title": "Advance main", "source_branch": "main-advance", "target_branch": "main",
+	}); rec.Code != http.StatusCreated {
+		t.Fatalf("create main-advance PR status = %d (body=%s)", rec.Code, rec.Body.String())
+	}
+	if rec = env.request(t, http.MethodPost, repoPath+"/pull-requests/3/reviews", "carol-token", map[string]any{"status": "approved"}); rec.Code != http.StatusCreated {
+		t.Fatalf("main-advance PR approval status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec = env.request(t, http.MethodPost, repoPath+"/pull-requests/3/release", env.token, map[string]any{}); rec.Code != http.StatusOK {
+		t.Fatalf("main-advance PR release status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	if rec = env.request(t, http.MethodPost, repoPath+"/pull-requests/2/reviews", env.token, map[string]any{"status": "approved"}); rec.Code != http.StatusBadRequest || decodeErrorCode(t, rec) != "self_review_not_allowed" {
 		t.Fatalf("author self-approval status=%d body=%s", rec.Code, rec.Body.String())

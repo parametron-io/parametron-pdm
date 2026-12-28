@@ -314,3 +314,95 @@ func TestHistoricalSelfApprovalIsNotCountedOnNormalRepo(t *testing.T) {
 		t.Fatalf("release with historical self approval code = %q, want approval_required", model.Code(err))
 	}
 }
+
+func TestHistoricalSelfApprovalNotCountedWhenLastCheckinByAnotherUser(t *testing.T) {
+	t.Run("normal repository", func(t *testing.T) {
+		fx, owner, alice, _, _, _, _, repo, _ := prFixture(t)
+		ctx := context.Background()
+		pr := openFeaturePR(t, fx, owner, repo.ID, "hist-other", "hist-other-owner", "docs/hist-owner.txt", []byte("owner\n"))
+		lastHead := commitBranchFile(t, fx, alice, repo.ID, "hist-other", "hist-other-alice", "docs/hist-alice.txt", []byte("alice\n"), "add")
+		// Simulate a historical self-approval row from the PR author at the current head.
+		if _, err := fx.store.AddWorkItemReview(ctx, store.AddWorkItemReviewParams{
+			RepoID: repo.ID, WorkItemID: pr.ID, Number: pr.Number, ReviewerID: owner.ID,
+			Status: "approved", CommitSHA: lastHead, Origin: audit.OriginAPI, IPAddress: "127.0.0.1",
+		}); err != nil {
+			t.Fatalf("insert author approval row: %v", err)
+		}
+		_, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta())
+		if model.Code(err) != "approval_required" {
+			t.Fatalf("author self-approval with other user last checkin code = %q, want approval_required", model.Code(err))
+		}
+		var domainErr *model.Error
+		if !errorsAs(err, &domainErr) || domainErr.Details["ineligibleApprovals"] != 1 || domainErr.Details["valid"] != 0 {
+			t.Fatalf("author self-approval blockers = %+v", domainErr)
+		}
+	})
+
+	t.Run("config repository", func(t *testing.T) {
+		fx := newFixture(t)
+		owner := rbacUser(t, fx, "owner")
+		bob := rbacUser(t, fx, "bob")
+		project := ownedProject(t, fx, owner, "histcfg", "private")
+		enablePolicyAdminManagersTeam(t, fx, owner, project)
+		assignTeamMembers(t, fx, owner, project.Slug, "managers", service.ReplaceTeamMembersInput{UserIDs: []int64{bob.ID}})
+		ctx := context.Background()
+		files, _ := policypkg.DefaultTemplateFiles()
+		lock12 := strings.Replace(string(files["policies/lock.yaml"]), "lease_hours: 24", "lease_hours: 12", 1)
+		lock48 := strings.Replace(string(files["policies/lock.yaml"]), "lease_hours: 24", "lease_hours: 48", 1)
+		pr, branch := createConfigPullRequest(t, fx, owner, project, "hist-cfg", "hist-config", lock12)
+		lastHead := commitBranchFile(t, fx, bob, project.ConfigRepoID, branch, "hist-config-bob", "policies/lock.yaml", []byte(lock48), "modify")
+		if _, err := fx.store.AddWorkItemReview(ctx, store.AddWorkItemReviewParams{
+			RepoID: project.ConfigRepoID, WorkItemID: pr.ID, Number: pr.Number, ReviewerID: owner.ID,
+			Status: "approved", CommitSHA: lastHead, Origin: audit.OriginAPI, IPAddress: "127.0.0.1",
+		}); err != nil {
+			t.Fatalf("insert config author approval row: %v", err)
+		}
+		if _, err := fx.service.ReleasePullRequest(ctx, owner, project.ConfigRepoID, pr.Number, service.ReleasePullRequestInput{}, apiMeta()); model.Code(err) != "approval_required" {
+			t.Fatalf("config author self-approval with bob last checkin code = %q, want approval_required", model.Code(err))
+		}
+	})
+}
+
+func TestDisabledReviewerApprovalNotCounted(t *testing.T) {
+	t.Run("normal repository", func(t *testing.T) {
+		fx, owner, _, _, carol, _, _, repo, _ := prFixture(t)
+		ctx := context.Background()
+		pr := openFeaturePR(t, fx, owner, repo.ID, "disabled-review", "disabled-review-1", "docs/disabled.txt", []byte("d\n"))
+		if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+			t.Fatalf("carol approval: %v", err)
+		}
+		if _, err := fx.service.SetUserDisabled(ctx, fx.user, carol.ID, true, apiMeta()); err != nil {
+			t.Fatalf("SetUserDisabled carol: %v", err)
+		}
+		_, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta())
+		if model.Code(err) != "approval_required" {
+			t.Fatalf("disabled reviewer release code = %q, want approval_required", model.Code(err))
+		}
+		var domainErr *model.Error
+		if !errorsAs(err, &domainErr) || domainErr.Details["ineligibleApprovals"] != 1 || domainErr.Details["valid"] != 0 {
+			t.Fatalf("disabled reviewer blockers = %+v", domainErr)
+		}
+	})
+
+	t.Run("config repository", func(t *testing.T) {
+		fx := newFixture(t)
+		owner := rbacUser(t, fx, "owner")
+		bob := rbacUser(t, fx, "bob")
+		project := ownedProject(t, fx, owner, "disabledcfg", "private")
+		enablePolicyAdminManagersTeam(t, fx, owner, project)
+		assignTeamMembers(t, fx, owner, project.Slug, "managers", service.ReplaceTeamMembersInput{UserIDs: []int64{bob.ID}})
+		ctx := context.Background()
+		files, _ := policypkg.DefaultTemplateFiles()
+		lock12 := strings.Replace(string(files["policies/lock.yaml"]), "lease_hours: 24", "lease_hours: 12", 1)
+		pr, _ := createConfigPullRequest(t, fx, owner, project, "disabled-cfg", "disabled-config", lock12)
+		if _, err := fx.service.AddPullRequestReview(ctx, bob, project.ConfigRepoID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+			t.Fatalf("bob config approval: %v", err)
+		}
+		if _, err := fx.service.SetUserDisabled(ctx, fx.user, bob.ID, true, apiMeta()); err != nil {
+			t.Fatalf("SetUserDisabled bob: %v", err)
+		}
+		if _, err := fx.service.ReleasePullRequest(ctx, owner, project.ConfigRepoID, pr.Number, service.ReleasePullRequestInput{}, apiMeta()); model.Code(err) != "approval_required" {
+			t.Fatalf("disabled config reviewer release code = %q, want approval_required", model.Code(err))
+		}
+	})
+}

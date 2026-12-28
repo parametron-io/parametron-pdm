@@ -131,6 +131,7 @@ func TestRBACPermissionMatrixAndProjectVisibility(t *testing.T) {
 	dave := rbacUser(t, fx, "dave")
 
 	project := ownedProject(t, fx, owner, "work", "private")
+	allowDirectDefaultBranchCheckinsForProject(t, fx.db, project.ID)
 	repo, err := fx.service.CreateRepository(ctx, owner, "work", service.CreateRepositoryInput{Slug: "part-x"}, apiMeta())
 	if err != nil {
 		t.Fatalf("owner CreateRepository: %v", err)

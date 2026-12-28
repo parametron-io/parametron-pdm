@@ -67,6 +67,7 @@ func checkinBrowseFiles(t *testing.T, fx fixture, actor model.User, repoID int64
 
 func TestRepositoryBrowseTreeFilesCommitHistoryAndDiffs(t *testing.T) {
 	fx, owner, alice, bob, dave, repo := workItemFixture(t)
+	allowDirectDefaultBranchCheckinsForSlug(t, fx.db, "work")
 	ctx := context.Background()
 	readme1 := []byte("line one\nline two\n")
 	spec1 := []byte("spec v1\n")

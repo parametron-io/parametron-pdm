@@ -42,6 +42,7 @@ func TestDependencyGraphCheckoutAppendAndLockPolicyAPIs(t *testing.T) {
 	}
 	tokens["alice-token"] = alice
 	repoID := createRepoForAPI(t, env)
+	allowDirectDefaultBranchForAPI(t, env, "customer-a")
 	repoPath := "/api/v1/repos/" + strconv.FormatInt(repoID, 10)
 	if rec := env.request(t, http.MethodPut, "/api/v1/projects/customer-a/teams/mechanical/members", env.token, map[string]any{
 		"user_ids": []int64{alice.ID},

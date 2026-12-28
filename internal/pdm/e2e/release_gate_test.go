@@ -484,13 +484,31 @@ func TestRealEngineFreeCADReleaseGate(t *testing.T) {
 		t.Fatal("release gate DSL edit marker was not found")
 	}
 	editedDigest := h.uploadObject(t, repoID, editedDSL)
-	editCheckout := h.checkout(t, repoID, "cube.project.dsl")
-	edit := h.checkin(t, repoID, seedCommit, "release-gate-edit", []map[string]any{{
-		"path": "cube.project.dsl", "action": "modify", "sha256": editedDigest,
-	}})
+	editBranch := "release-gate-edit"
+	body = h.do(t, "POST", repoBase+"/branches", bootstrapToken, map[string]any{
+		"name": editBranch, "start_point": "main",
+	})
+	body.expect(t, 201, "create release gate edit branch")
+	editCheckoutBody := h.do(t, "POST", repoBase+"/checkout", bootstrapToken, map[string]any{
+		"branch": editBranch, "paths": []string{"cube.project.dsl"},
+	})
+	editCheckoutBody.expect(t, 200, "checkout release gate edit branch")
+	var editCheckout checkoutHTTP
+	if err := json.Unmarshal(editCheckoutBody.body, &editCheckout); err != nil || editCheckout.Branch != editBranch {
+		t.Fatalf("decode release gate edit checkout: %+v err=%v", editCheckout, err)
+	}
+	editBody := h.do(t, "POST", repoBase+"/checkin", bootstrapToken, map[string]any{
+		"branch": editBranch, "base_commit_sha": seedCommit, "idempotency_key": "release-gate-edit",
+		"changes": []map[string]any{{"path": "cube.project.dsl", "action": "modify", "sha256": editedDigest}},
+	})
+	editBody.expect(t, 200, "checkin release gate edit branch")
+	var edit checkinHTTP
+	if err := json.Unmarshal(editBody.body, &edit); err != nil {
+		t.Fatalf("decode release gate edit checkin: %v", err)
+	}
 	h.releaseLocks(t, repoID, editCheckout.LockGroupID)
 	editCommit := edit.CommitSHA
-	if editCommit == seedCommit || len(edit.ChangedPaths) != 1 || edit.ChangedPaths[0] != "cube.project.dsl" {
+	if editCommit == seedCommit || edit.Branch != editBranch || len(edit.ChangedPaths) != 1 || edit.ChangedPaths[0] != "cube.project.dsl" {
 		t.Fatalf("release gate edit checkin malformed: %+v", edit)
 	}
 	checks["checkout_checkin_flow"] = true
@@ -508,6 +526,35 @@ func TestRealEngineFreeCADReleaseGate(t *testing.T) {
 	var issue model.WorkItem
 	if err := json.Unmarshal(body.body, &issue); err != nil || issue.Number != 1 {
 		t.Fatalf("decode release gate issue: %+v err=%v", issue, err)
+	}
+	reviewer, err := h.store.CreateUser(ctx, "release-gate-reviewer", "release-gate-reviewer@example.test", false)
+	if err != nil {
+		t.Fatalf("create release gate reviewer: %v", err)
+	}
+	if _, err := h.service.ReplaceTeamMembers(ctx, h.user, releaseGateProjectSlug, "managers", service.ReplaceTeamMembersInput{UserIDs: []int64{reviewer.ID}}, validationMeta()); err != nil {
+		t.Fatalf("assign release gate reviewer to managers: %v", err)
+	}
+	body = h.do(t, "POST", repoBase+"/pull-requests", bootstrapToken, map[string]any{
+		"title": "Release gate edit", "body": "Real release gate edit through PR approval",
+		"source_branch": editBranch, "target_branch": "main",
+	})
+	body.expect(t, 201, "create release gate pull request")
+	var pr model.WorkItem
+	if err := json.Unmarshal(body.body, &pr); err != nil || pr.Number <= 0 || pr.SourceBranch != editBranch || pr.HeadSHA != editCommit {
+		t.Fatalf("decode release gate pull request: %+v err=%v", pr, err)
+	}
+	if _, err := h.service.AddPullRequestReview(ctx, reviewer, repoID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, validationMeta()); err != nil {
+		t.Fatalf("approve release gate pull request: %v", err)
+	}
+	body = h.do(t, "POST", fmt.Sprintf("%s/pull-requests/%d/release", repoBase, pr.Number), bootstrapToken, map[string]any{})
+	body.expect(t, 200, "release gate pull request merge")
+	var released model.WorkItem
+	if err := json.Unmarshal(body.body, &released); err != nil || released.State != "released" {
+		t.Fatalf("decode release gate released pull request: %+v err=%v", released, err)
+	}
+	mainHead, exists, err := gitstore.Head(ctx, gitstore.BarePath(filepath.Join(h.dataDir, "git"), repoID), "main")
+	if err != nil || !exists || mainHead != editCommit {
+		t.Fatalf("release gate main head after merge=%q exists=%v err=%v want=%q", mainHead, exists, err, editCommit)
 	}
 	dispatch, err := h.service.DispatchNotifications(ctx, time.Now().UTC().Add(2*time.Hour), 100)
 	if err != nil || dispatch.Notifications < 1 {
