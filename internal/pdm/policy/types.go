@@ -109,7 +109,18 @@ type WorkItemMetadataSchema struct {
 type RepoWorkflow struct {
 	APIVersion string             `yaml:"apiVersion" json:"apiVersion"`
 	Kind       string             `yaml:"kind" json:"kind"`
+	Approval   *ApprovalPolicy    `yaml:"approval,omitempty" json:"approval,omitempty"`
 	Rules      []RepoWorkflowRule `yaml:"rules" json:"rules"`
+}
+
+// ApprovalPolicy is the workflows/repo-lifecycle.yaml approval section schema.
+// The pointer fields distinguish omitted required values from explicit zero
+// values during validation; compiled policies always contain concrete values
+// when the section is present.
+type ApprovalPolicy struct {
+	Team     string `yaml:"team" json:"team"`
+	Needed   *int   `yaml:"needed" json:"needed"`
+	AskAgain *bool  `yaml:"ask_again" json:"ask_again"`
 }
 
 // RepoWorkflowRule is one repository lifecycle rule.
@@ -249,6 +260,7 @@ type MetadataPolicy struct {
 
 // WorkflowPolicy is the compiled workflow section.
 type WorkflowPolicy struct {
+	Approval               *ApprovalPolicy        `json:"approval,omitempty"`
 	RepoLifecycle          []RepoWorkflowRule     `json:"repo_lifecycle"`
 	RepoLifecycleNarrowing RepoLifecycleNarrowing `json:"repo_lifecycle_narrowing"`
 	IssuesPR               []IssuePRWorkflowRule  `json:"issues_pr"`

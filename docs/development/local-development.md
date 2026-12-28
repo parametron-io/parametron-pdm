@@ -1155,10 +1155,13 @@ curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' \
 
 Send `{}` to validate the current `.parametron` head. The response contains
 `{"valid": bool, "diagnostics": [{code, file, path, message}]}` with
-deterministic ordering. Invalid committed config changes keep the last working
-compiled policy active, set `degradedPolicy=true`, and record a
-`policy_compile_failed` audit event with structured diagnostics; a later valid
-config check-in clears the degraded state and records `policy_compiled`.
+deterministic ordering. `workflows/repo-lifecycle.yaml` may declare an optional
+`approval` section (`team`, `needed` 0–3, `ask_again`); the default template
+includes `team: managers`, `needed: 1`, `ask_again: true`. Invalid committed
+config changes keep the last working compiled policy active, set
+`degradedPolicy=true`, and record a `policy_compile_failed` audit event with
+structured diagnostics; a later valid config check-in clears the degraded state
+and records `policy_compiled`.
 
 ### Hello CAD End-to-End Proof
 

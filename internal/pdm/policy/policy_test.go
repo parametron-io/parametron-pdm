@@ -55,7 +55,10 @@ func TestDefaultTemplateValidatesAndCompilesDeterministically(t *testing.T) {
 	}
 	if first.SchemaVersion != CompiledSchemaVersion || len(first.RBAC.Teams) != 3 || len(first.RBAC.Permissions) == 0 ||
 		first.Notifications.DebounceSeconds != 45 || first.LockPolicy.LeaseHours == nil ||
-		*first.LockPolicy.LeaseHours != 24 || len(first.Templates.Issue) == 0 || first.Templates.PR == "" {
+		*first.LockPolicy.LeaseHours != 24 || len(first.Templates.Issue) == 0 || first.Templates.PR == "" ||
+		first.Workflows.Approval == nil || first.Workflows.Approval.Team != "managers" ||
+		first.Workflows.Approval.Needed == nil || *first.Workflows.Approval.Needed != 1 ||
+		first.Workflows.Approval.AskAgain == nil || !*first.Workflows.Approval.AskAgain {
 		t.Fatalf("unexpected compiled policy: %+v", first)
 	}
 	narrowing := first.Workflows.RepoLifecycleNarrowing
@@ -72,6 +75,97 @@ func TestDefaultTemplateValidatesAndCompilesDeterministically(t *testing.T) {
 	}
 	if decoded.Metadata.Repo.Fields[0].Key != "status" {
 		t.Fatalf("unexpected compiled repo fields: %+v", decoded.Metadata.Repo.Fields)
+	}
+	if decoded.Workflows.Approval == nil || decoded.Workflows.Approval.Team != "managers" ||
+		decoded.Workflows.Approval.Needed == nil || *decoded.Workflows.Approval.Needed != 1 ||
+		decoded.Workflows.Approval.AskAgain == nil || !*decoded.Workflows.Approval.AskAgain {
+		t.Fatalf("unexpected decoded approval policy: %+v", decoded.Workflows.Approval)
+	}
+}
+
+func replaceApprovalBlock(t *testing.T, files map[string][]byte, block string) {
+	t.Helper()
+	workflow := string(files["workflows/repo-lifecycle.yaml"])
+	const marker = "approval:\n  team: managers\n  needed: 1\n  ask_again: true\n"
+	if !strings.Contains(workflow, marker) {
+		t.Fatal("default repo-lifecycle template missing approval block")
+	}
+	files["workflows/repo-lifecycle.yaml"] = []byte(strings.Replace(workflow, marker, block, 1))
+}
+
+func TestApprovalPolicyValidationAcceptsAndRejects(t *testing.T) {
+	allowed := []struct {
+		name     string
+		block    string
+		wantNil  bool
+		team     string
+		needed   int
+		askAgain bool
+	}{
+		{"absent", "", true, "", 0, false},
+		{"needed zero", "approval:\n  team: managers\n  needed: 0\n  ask_again: false\n", false, "managers", 0, false},
+		{"needed one", "approval:\n  team: managers\n  needed: 1\n  ask_again: true\n", false, "managers", 1, true},
+		{"needed two", "approval:\n  team: mechanical\n  needed: 2\n  ask_again: false\n", false, "mechanical", 2, false},
+		{"needed three", "approval:\n  team: product-team\n  needed: 3\n  ask_again: true\n", false, "product-team", 3, true},
+	}
+	for _, tc := range allowed {
+		t.Run(tc.name, func(t *testing.T) {
+			files := defaultFiles(t)
+			replaceApprovalBlock(t, files, tc.block)
+			compiled, result := Compile(files)
+			if !result.Valid {
+				t.Fatalf("expected valid compile, got diagnostics: %+v", result.Diagnostics)
+			}
+			if tc.wantNil {
+				if compiled.Workflows.Approval != nil {
+					t.Fatalf("expected nil approval, got %+v", compiled.Workflows.Approval)
+				}
+				return
+			}
+			approval := compiled.Workflows.Approval
+			if approval == nil || approval.Team != tc.team || approval.Needed == nil || *approval.Needed != tc.needed ||
+				approval.AskAgain == nil || *approval.AskAgain != tc.askAgain {
+				t.Fatalf("unexpected compiled approval: %+v", approval)
+			}
+		})
+	}
+
+	rejected := []struct {
+		name  string
+		block string
+		code  string
+		path  string
+	}{
+		{"needed negative", "approval:\n  team: managers\n  needed: -1\n  ask_again: true\n", "invalid_value", "approval.needed"},
+		{"needed too high", "approval:\n  team: managers\n  needed: 4\n  ask_again: true\n", "invalid_value", "approval.needed"},
+		{"needed non-integer", "approval:\n  team: managers\n  needed: one\n  ask_again: true\n", "invalid_value", "approval.needed"},
+		{"needed fractional positive", "approval:\n  team: managers\n  needed: 0.9\n  ask_again: true\n", "invalid_value", "approval.needed"},
+		{"needed fractional negative", "approval:\n  team: managers\n  needed: -0.9\n  ask_again: true\n", "invalid_value", "approval.needed"},
+		{"needed fractional mid", "approval:\n  team: managers\n  needed: 1.5\n  ask_again: true\n", "invalid_value", "approval.needed"},
+		{"needed fractional high", "approval:\n  team: managers\n  needed: 3.9\n  ask_again: true\n", "invalid_value", "approval.needed"},
+		{"empty approval", "approval:\n", "invalid_value", "approval"},
+		{"missing team", "approval:\n  needed: 1\n  ask_again: true\n", "missing_required", "approval.team"},
+		{"empty team", "approval:\n  team: \"  \"\n  needed: 1\n  ask_again: true\n", "missing_required", "approval.team"},
+		{"unknown team", "approval:\n  team: missing\n  needed: 1\n  ask_again: true\n", "unknown_reference", "approval.team"},
+		{"team with whitespace", "approval:\n  team: \" managers \"\n  needed: 1\n  ask_again: true\n", "unknown_reference", "approval.team"},
+		{"missing needed", "approval:\n  team: managers\n  ask_again: true\n", "missing_required", "approval.needed"},
+		{"missing ask_again", "approval:\n  team: managers\n  needed: 1\n", "missing_required", "approval.ask_again"},
+		{"non-bool ask_again", "approval:\n  team: managers\n  needed: 1\n  ask_again: sometimes\n", "invalid_value", "approval.ask_again"},
+		{"unknown field", "approval:\n  team: managers\n  needed: 1\n  ask_again: true\n  extra: true\n", "unknown_field", "approval.extra"},
+		{"non-object approval", "approval: managers\n", "invalid_value", "approval"},
+	}
+	for _, tc := range rejected {
+		t.Run(tc.name, func(t *testing.T) {
+			files := defaultFiles(t)
+			replaceApprovalBlock(t, files, tc.block)
+			result := Validate(files)
+			if result.Valid {
+				t.Fatalf("expected invalid result")
+			}
+			if !hasDiagnostic(result, tc.code, "workflows/repo-lifecycle.yaml", tc.path) {
+				t.Fatalf("missing diagnostic %s at %s, got %+v", tc.code, tc.path, result.Diagnostics)
+			}
+		})
 	}
 }
 

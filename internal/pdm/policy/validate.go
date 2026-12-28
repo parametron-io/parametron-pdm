@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"gopkg.in/yaml.v3"
 )
 
 var (
@@ -385,6 +387,7 @@ func validateRepoWorkflow(workflow *RepoWorkflow, repoFields map[string]FieldSch
 	if len(workflow.Rules) == 0 {
 		addDiag(diags, "missing_required", file, "rules", "at least one rule is required")
 	}
+	validateRepoWorkflowApproval(workflow.Approval, teams, diags)
 	names := map[string]struct{}{}
 	for i, rule := range workflow.Rules {
 		path := fmt.Sprintf("rules[%d]", i)
@@ -430,6 +433,73 @@ func validateRepoWorkflow(workflow *RepoWorkflow, repoFields map[string]FieldSch
 		}
 	}
 	return true
+}
+
+func validateRepoWorkflowApprovalYAML(data []byte, diags *[]Diagnostic) {
+	file := "workflows/repo-lifecycle.yaml"
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return
+	}
+	document := &root
+	if document.Kind == yaml.DocumentNode && len(document.Content) > 0 {
+		document = document.Content[0]
+	}
+	if document.Kind != yaml.MappingNode {
+		return
+	}
+	var approval *yaml.Node
+	for i := 0; i+1 < len(document.Content); i += 2 {
+		if document.Content[i].Value == "approval" {
+			approval = document.Content[i+1]
+			break
+		}
+	}
+	if approval == nil {
+		return
+	}
+	if approval.Kind == yaml.ScalarNode && approval.Tag == "!!null" {
+		addDiag(diags, "invalid_value", file, "approval", "approval must be a mapping with team, needed, and ask_again")
+		return
+	}
+	if approval.Kind != yaml.MappingNode {
+		return
+	}
+	for i := 0; i+1 < len(approval.Content); i += 2 {
+		if approval.Content[i].Value != "needed" {
+			continue
+		}
+		value := approval.Content[i+1]
+		if value.Kind == yaml.ScalarNode && (value.Tag == "!!float" || value.Tag == "!!null") {
+			addDiag(diags, "invalid_value", file, "approval.needed", "approval needed must be an integer between 0 and 3")
+		}
+		return
+	}
+}
+
+func validateRepoWorkflowApproval(approval *ApprovalPolicy, teams map[string]struct{}, diags *[]Diagnostic) {
+	if approval == nil {
+		return
+	}
+	file := "workflows/repo-lifecycle.yaml"
+	path := "approval"
+	team := approval.Team
+	if strings.TrimSpace(team) == "" {
+		addDiag(diags, "missing_required", file, path+".team", "approval team is required")
+	} else if len(teams) > 0 {
+		if _, exists := teams[team]; !exists {
+			addDiag(diags, "unknown_reference", file, path+".team",
+				fmt.Sprintf("team %q is not defined in rbac/teams.yaml", team))
+		}
+	}
+	if approval.Needed == nil {
+		addDiag(diags, "missing_required", file, path+".needed", "approval needed is required")
+	} else if *approval.Needed < 0 || *approval.Needed > 3 {
+		addDiag(diags, "invalid_value", file, path+".needed", "approval needed must be between 0 and 3")
+	}
+	if approval.AskAgain == nil {
+		addDiag(diags, "missing_required", file, path+".ask_again", "approval ask_again is required")
+	}
 }
 
 func validateIssuePRWorkflow(
