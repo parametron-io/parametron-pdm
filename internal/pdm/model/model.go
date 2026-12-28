@@ -81,6 +81,7 @@ var (
 	ErrInvalidComment              = NewError("invalid_comment", "comment is invalid")
 	ErrInvalidPullRequest          = NewError("invalid_pull_request", "pull request operation is invalid")
 	ErrInvalidReview               = NewError("invalid_review", "review is invalid")
+	ErrSelfReviewNotAllowed        = NewError("self_review_not_allowed", "pull request author cannot approve their own pull request")
 	ErrMergeConflict               = NewError("merge_conflict", "merge conflict requires explicit resolution")
 	ErrInvalidResolution           = NewError("invalid_resolution", "resolution must be source or target")
 	ErrApprovalRequired            = NewError("approval_required", "config repository pull request requires an approved review")

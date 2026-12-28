@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"parametron/internal/pdm/audit"
 	"parametron/internal/pdm/model"
 	"parametron/internal/pdm/service"
 )
@@ -72,10 +73,23 @@ func TestRepositoryMetadataAndWorkflowAutomationHTTP(t *testing.T) {
 
 	// PR open automation assigns a reviewer and sets card_status; approval
 	// transitions repo status to done and review submission moves card_status to done.
-	carol, err := env.st.CreateUser(ctx, "carol", "carol@example.test", false)
+	carol, err := env.service.CreateUser(ctx, env.user, service.CreateUserInput{
+		Username: "carol", Email: "carol@example.test", Password: "correct-horse-battery",
+	}, service.RequestMeta{Origin: audit.OriginAPI, IPAddress: "127.0.0.1"})
 	if err != nil {
 		t.Fatalf("CreateUser carol: %v", err)
 	}
+	loginRec := env.request(t, http.MethodPost, "/api/v1/auth/login", "", map[string]any{
+		"username": "carol", "password": "correct-horse-battery",
+	})
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("carol login status = %d body=%s", loginRec.Code, loginRec.Body.String())
+	}
+	var carolSession model.UserSession
+	if err := json.Unmarshal(loginRec.Body.Bytes(), &carolSession); err != nil || carolSession.Token == "" {
+		t.Fatalf("decode carol login: %+v err=%v", carolSession, err)
+	}
+	carolToken := carolSession.Token
 	if rec = env.request(t, http.MethodPut, "/api/v1/projects/customer-a/teams/managers/members", env.token, map[string]any{
 		"user_ids": []int64{carol.ID},
 	}); rec.Code != http.StatusOK {
@@ -98,7 +112,7 @@ func TestRepositoryMetadataAndWorkflowAutomationHTTP(t *testing.T) {
 	if string(pr.Fields["card_status"]) != `"in-review"` || string(pr.Fields["assignee"]) != `"carol"` {
 		t.Fatalf("PR workflow fields = %v", pr.Fields)
 	}
-	rec = env.request(t, http.MethodPost, repoPath+"/pull-requests/"+strconv.Itoa(pr.Number)+"/reviews", env.token, map[string]any{
+	rec = env.request(t, http.MethodPost, repoPath+"/pull-requests/"+strconv.Itoa(pr.Number)+"/reviews", carolToken, map[string]any{
 		"status": "approved",
 	})
 	if rec.Code != http.StatusCreated {

@@ -339,7 +339,7 @@ func TestNotificationHooksForIssuePRRepoLockMetadataAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreatePullRequest: %v", err)
 	}
-	if _, err := fx.service.AddPullRequestReview(ctx, owner, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+	if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
 		t.Fatalf("AddPullRequestReview: %v", err)
 	}
 	if _, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta()); err != nil {

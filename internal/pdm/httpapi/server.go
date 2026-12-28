@@ -1012,6 +1012,7 @@ func statusForCode(code string) int {
 		"invalid_dependency_graph", "invalid_transfer_target",
 		"invalid_issue_type", "invalid_work_item_fields", "invalid_relation", "invalid_comment",
 		"invalid_pull_request", "invalid_review", "invalid_resolution", "invalid_repo_metadata",
+		"self_review_not_allowed",
 		"record_package_invalid", "config_repo_fork_prohibited", "not_a_fork", "sync_confirmation_required",
 		"invalid_view", "invalid_view_filter", "invalid_webhook_endpoint",
 		"invalid_job_definition", "invalid_capabilities",

@@ -964,7 +964,13 @@ policies without an `approval` section use the read-only compatibility fallback
 (`needed: 1`, `ask_again: true`, reason `approval_policy_defaulted`; owner plus
 `managers` reviewers when that team exists, otherwise owners only). Invalid
 compiled approval policy data fails resolution instead of being treated as zero
-approvals. Events include
+approvals. PR authors cannot approve their own PR (`self_review_not_allowed`,
+HTTP 400); `.parametron` approvals must target the current source head and a
+sole active policy admin may use their own current-head approval with an
+audited `solePolicyAdminException` (active policy admins are the owner when
+project_owner grants `policy:admin`, plus members of teams whose role grants
+`policy:admin`, deduplicated and excluding disabled/instance-admin-only users;
+the count is recomputed at merge time). Events include
 `repo.first_checkin`, `manual.transition`, `pr.approved`,
 `issue.opened`, `issue.field_changed`, `issue.sub_issues_completed`,
 `pr.opened`, `pr.review_submitted`, `pr.ci_completed`, and `pr.merged`; PR

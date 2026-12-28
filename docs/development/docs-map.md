@@ -63,6 +63,7 @@ are maintained in `parametron-docs`:
 | Bounded opt-in load/failure/upgrade production validation stages | [ADR 0034](../decisions/0034-bounded-opt-in-production-validation-stages.md) |
 | Repository approval workflow policy schema | [ADR 0035](../decisions/0035-repository-approval-policy-schema.md) |
 | Approval policy compatibility fallback for legacy compiled policies | [ADR 0036](../decisions/0036-approval-policy-compatibility-fallback.md) |
+| Pull request self-approval rule and sole policy-admin exception | [ADR 0037](../decisions/0037-pull-request-self-approval-and-sole-policy-admin-exception.md) |
 | Production validation targets and CI stages | [Production Validation](production-validation.md) |
 | Read-only repository browsing, commit history, and diffs | [ADR 0031](../decisions/0031-read-only-repository-browsing.md) |
 | Project and repository lifecycle management (rename, archive, delete, retention) | [ADR 0032](../decisions/0032-project-repository-lifecycle.md) |
