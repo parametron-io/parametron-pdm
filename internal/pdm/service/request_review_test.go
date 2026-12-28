@@ -106,13 +106,19 @@ func TestRequestReviewRequiresNewCommitAndOnlyClearsOldRequests(t *testing.T) {
 	if len(blockers) != 1 || blockers[0]["reviewerId"] != bob.ID {
 		t.Fatalf("remaining blockers = %#v", domainErr.Details["blockers"])
 	}
-	// A new changes_requested after the request-review call blocks again; no
-	// second new commit exists, so asking again is rejected.
+	// A new changes_requested after the request-review call blocks again. With
+	// an existing request for the same head and no new dismissable old review,
+	// the call returns the existing marker without creating another row.
 	if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "changes_requested"}, apiMeta()); err != nil {
 		t.Fatalf("carol new changes_requested: %v", err)
 	}
-	if _, err := fx.service.RequestPullRequestReview(ctx, owner, repo.ID, pr.Number, apiMeta()); model.Code(err) != "new_commit_required" {
-		t.Fatalf("second request without new commit code = %q, want new_commit_required", model.Code(err))
+	repeated, err := fx.service.RequestPullRequestReview(ctx, owner, repo.ID, pr.Number, apiMeta())
+	if err != nil || repeated.ID != result.ID {
+		t.Fatalf("repeated same-head request = %+v err=%v, want existing id %d", repeated, err, result.ID)
+	}
+	var repeatedCount int
+	if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM work_item_review_requests WHERE work_item_id = ?`, pr.ID).Scan(&repeatedCount); err != nil || repeatedCount != 1 {
+		t.Fatalf("repeated same-head request count=%d err=%v, want 1", repeatedCount, err)
 	}
 	if _, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta()); model.Code(err) != "changes_requested_blocked" {
 		t.Fatalf("release after new changes_requested code = %q, want changes_requested_blocked", model.Code(err))
@@ -171,6 +177,120 @@ func TestRequestReviewAuthorizationStateAndAccess(t *testing.T) {
 		}
 		if _, err := fx.service.RequestPullRequestReview(ctx, owner, repo.ID, pr.Number, apiMeta()); model.Code(err) != "forbidden" {
 			t.Fatalf("disabled author request code = %q, want forbidden", model.Code(err))
+		}
+	})
+}
+
+func TestRequestReviewRequiresWorkItemsWriteAndIdempotentSameHead(t *testing.T) {
+	t.Run("archived repo rejected without request record", func(t *testing.T) {
+		fx, owner, _, _, carol, _, _, repo, _ := prFixture(t)
+		ctx := context.Background()
+		pr := openFeaturePR(t, fx, owner, repo.ID, "req-archived", "req-archived-owner", "docs/req-archived.txt", []byte("archived\n"))
+		if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "changes_requested"}, apiMeta()); err != nil {
+			t.Fatalf("carol changes_requested: %v", err)
+		}
+		_ = commitBranchFile(t, fx, owner, repo.ID, "req-archived", "req-archived-owner-2", "docs/req-archived-2.txt", []byte("new\n"), "add")
+		if _, err := fx.service.ArchiveRepository(ctx, owner, "work", "part-x", apiMeta()); err != nil {
+			t.Fatalf("ArchiveRepository: %v", err)
+		}
+		if _, err := fx.service.RequestPullRequestReview(ctx, owner, repo.ID, pr.Number, apiMeta()); model.Code(err) != "repository_archived" {
+			t.Fatalf("archived repo request code = %q, want repository_archived", model.Code(err))
+		}
+		var requests, audits int
+		if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM work_item_review_requests WHERE work_item_id = ?`, pr.ID).Scan(&requests); err != nil || requests != 0 {
+			t.Fatalf("archived repo request rows=%d err=%v, want 0", requests, err)
+		}
+		if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = 'pr.review_requested' AND scope_id = ?`, repo.ID).Scan(&audits); err != nil || audits != 0 {
+			t.Fatalf("archived repo request audits=%d err=%v, want 0", audits, err)
+		}
+	})
+
+	t.Run("read-only role owner cannot clear blocker", func(t *testing.T) {
+		fx, owner, alice, _, carol, _, project, repo, _ := prFixture(t)
+		ctx := context.Background()
+		if _, err := fx.service.CreateBranch(ctx, owner, repo.ID, service.CreateBranchInput{Name: "alice-readonly", StartPoint: "main"}, apiMeta()); err != nil {
+			t.Fatalf("CreateBranch: %v", err)
+		}
+		_ = commitBranchFile(t, fx, alice, repo.ID, "alice-readonly", "alice-readonly-1", "docs/ar-1.txt", []byte("one\n"), "add")
+		pr, err := fx.service.CreatePullRequest(ctx, alice, repo.ID, service.CreatePullRequestInput{
+			Title: "Alice PR", SourceBranch: "alice-readonly", TargetBranch: "main",
+		}, apiMeta())
+		if err != nil {
+			t.Fatalf("CreatePullRequest alice: %v", err)
+		}
+		if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "changes_requested"}, apiMeta()); err != nil {
+			t.Fatalf("carol changes_requested: %v", err)
+		}
+		_ = commitBranchFile(t, fx, alice, repo.ID, "alice-readonly", "alice-readonly-2", "docs/ar-2.txt", []byte("two\n"), "add")
+		files, _ := policypkg.DefaultTemplateFiles()
+		roles := string(files["rbac/roles.yaml"])
+		updated := strings.Replace(roles,
+			"  mechanical:\n    permissions:\n      - repo:read\n      - repo:checkout\n      - repo:checkin\n      - work-items:read\n      - work-items:write\n",
+			"  mechanical:\n    permissions:\n      - repo:read\n      - repo:checkout\n      - repo:checkin\n      - work-items:read\n", 1)
+		if updated == roles {
+			t.Fatal("failed to remove mechanical work-items:write")
+		}
+		updateConfigFile(t, fx, owner, project.ConfigRepoID, "rbac/roles.yaml", []byte(updated), "mechanical-read-only")
+		if _, err := fx.service.RequestPullRequestReview(ctx, alice, repo.ID, pr.Number, apiMeta()); model.Code(err) != "forbidden" {
+			t.Fatalf("read-only author request code = %q, want forbidden", model.Code(err))
+		}
+		var requests int
+		if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM work_item_review_requests WHERE work_item_id = ?`, pr.ID).Scan(&requests); err != nil || requests != 0 {
+			t.Fatalf("read-only request rows=%d err=%v, want 0", requests, err)
+		}
+		if _, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta()); model.Code(err) != "changes_requested_blocked" {
+			t.Fatalf("release after denied request code = %q, want changes_requested_blocked", model.Code(err))
+		}
+	})
+
+	t.Run("same head returns existing marker and new head creates new record", func(t *testing.T) {
+		fx, owner, _, bob, carol, _, _, repo, _ := prFixture(t)
+		ctx := context.Background()
+		assignTeamMembers(t, fx, owner, "work", "managers", service.ReplaceTeamMembersInput{UserIDs: []int64{carol.ID, bob.ID}})
+		pr := openFeaturePR(t, fx, owner, repo.ID, "req-idem", "req-idem-owner", "docs/ri-1.txt", []byte("one\n"))
+		if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "changes_requested"}, apiMeta()); err != nil {
+			t.Fatalf("carol changes_requested: %v", err)
+		}
+		head2 := commitBranchFile(t, fx, owner, repo.ID, "req-idem", "req-idem-owner-2", "docs/ri-2.txt", []byte("two\n"), "add")
+		first, err := fx.service.RequestPullRequestReview(ctx, owner, repo.ID, pr.Number, apiMeta())
+		if err != nil || first.DismissedCount != 1 {
+			t.Fatalf("first request = %+v err=%v", first, err)
+		}
+		second, err := fx.service.RequestPullRequestReview(ctx, owner, repo.ID, pr.Number, apiMeta())
+		if err != nil || second.ID != first.ID || second.DismissedCount != 1 || second.SourceHead != head2 {
+			t.Fatalf("second same-head request = %+v err=%v, want existing %+v", second, err, first)
+		}
+		var requestRows, auditRows int
+		if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM work_item_review_requests WHERE work_item_id = ?`, pr.ID).Scan(&requestRows); err != nil || requestRows != 1 {
+			t.Fatalf("same-head request rows=%d err=%v, want 1", requestRows, err)
+		}
+		if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = 'pr.review_requested' AND scope_id = ?`, repo.ID).Scan(&auditRows); err != nil || auditRows != 1 {
+			t.Fatalf("same-head request audits=%d err=%v, want 1", auditRows, err)
+		}
+		// New commit creates a new marker even with no dismissals.
+		head3 := commitBranchFile(t, fx, owner, repo.ID, "req-idem", "req-idem-owner-3", "docs/ri-3.txt", []byte("three\n"), "add")
+		third, err := fx.service.RequestPullRequestReview(ctx, owner, repo.ID, pr.Number, apiMeta())
+		if err != nil || third.ID == first.ID || third.SourceHead != head3 || third.DismissedCount != 0 {
+			t.Fatalf("new-head request = %+v err=%v", third, err)
+		}
+		if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM work_item_review_requests WHERE work_item_id = ?`, pr.ID).Scan(&requestRows); err != nil || requestRows != 2 {
+			t.Fatalf("new-head request rows=%d err=%v, want 2", requestRows, err)
+		}
+		// A newly appearing old-commit changes_requested on the same head creates
+		// another marker; a follow-up same-head call reuses it.
+		if _, err := fx.service.AddPullRequestReview(ctx, bob, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "changes_requested", CommitSHA: pr.HeadSHA}, apiMeta()); err != nil {
+			t.Fatalf("bob old commit changes_requested: %v", err)
+		}
+		fourth, err := fx.service.RequestPullRequestReview(ctx, owner, repo.ID, pr.Number, apiMeta())
+		if err != nil || fourth.ID == third.ID || fourth.DismissedCount != 1 || fourth.SourceHead != head3 {
+			t.Fatalf("new dismissable request = %+v err=%v", fourth, err)
+		}
+		fifth, err := fx.service.RequestPullRequestReview(ctx, owner, repo.ID, pr.Number, apiMeta())
+		if err != nil || fifth.ID != fourth.ID {
+			t.Fatalf("repeat after new dismissal = %+v err=%v, want existing id %d", fifth, err, fourth.ID)
+		}
+		if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM work_item_review_requests WHERE work_item_id = ?`, pr.ID).Scan(&requestRows); err != nil || requestRows != 3 {
+			t.Fatalf("final request rows=%d err=%v, want 3", requestRows, err)
 		}
 	})
 }

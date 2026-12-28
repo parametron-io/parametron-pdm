@@ -15,9 +15,10 @@ API and must also stop blocking merge.
 
 - Add `POST /api/v1/repos/{repo}/pull-requests/{number}/request-review`
   callable only by the PR author on an open PR whose account is active and
-  still has repository access; run state re-read, current source-head check,
-  dismissal computation, and persistence under the same per-branch lock used by
-  check-in and merge.
+  still has repository access; require `work-items:write` (same check as
+  opening a PR), reject archived repositories before persisting, and run state
+  re-read, current source-head check, dismissal computation, and persistence
+  under the same per-branch lock used by check-in and merge.
 - Persist review request markers in `work_item_review_requests` and exact
   dismissed review ids in `work_item_review_request_dismissals` (migration
   `0020_review_requests.sql`), with `pr.review_requested` audit metadata. Old
@@ -27,8 +28,10 @@ API and must also stop blocking merge.
   current-head blockers exist, return `new_commit_required` (HTTP 409). Mixed
   old/current blockers dismiss old ones and report remaining current-head ids.
   A later changes_requested review after the request is a new row and blocks
-  again. Repeated calls with no outstanding old blockers record a deterministic
-  no-op request marker.
+  again. Repeated calls for the same source head with no new dismissable
+  changes_requested return the existing request marker and write no new row or
+  audit event; a new source head or newly dismissable old request creates a new
+  marker.
 - On `.parametron` config PRs, a changes-requested requester needs current
   `policy:admin` as well as `repo:approve` to block; losing `policy:admin`
   ignores their request. Approval counting, approval `ask_again` staleness, and

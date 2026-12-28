@@ -4,6 +4,7 @@ CREATE TABLE work_item_review_requests (
     work_item_id INTEGER NOT NULL REFERENCES work_items(id),
     requested_by INTEGER NOT NULL REFERENCES users(id),
     source_head TEXT NOT NULL,
+    remaining_current_head_review_ids_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL
 );
 

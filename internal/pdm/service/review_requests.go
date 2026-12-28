@@ -39,13 +39,11 @@ func (s *Service) RequestPullRequestReview(
 	if loadedActor.Disabled {
 		return model.PullRequestReviewRequest{}, model.ErrForbidden
 	}
-	repo, _, decision, err := s.repoAccessForID(ctx, loadedActor, repoID)
+	wctx, err := s.loadWorkItemContext(ctx, loadedActor, repoID, PermissionWorkItemsWrite)
 	if err != nil {
 		return model.PullRequestReviewRequest{}, err
 	}
-	if !decision.allows(PermissionWorkItemsRead) {
-		return model.PullRequestReviewRequest{}, model.ErrForbidden
-	}
+	repo := wctx.repo
 	if number <= 0 {
 		return model.PullRequestReviewRequest{}, model.ErrWorkItemNotFound
 	}
@@ -108,17 +106,26 @@ func (s *Service) RequestPullRequestReview(
 		}
 		dismissIDs = append(dismissIDs, blocker.ReviewID)
 	}
+	if len(dismissIDs) == 0 {
+		existing, found, err := s.store.GetWorkItemReviewRequestBySourceHead(ctx, pr.ID, sourceHead)
+		if err != nil {
+			return model.PullRequestReviewRequest{}, model.NewError("storage_failed", "load existing review request failed")
+		}
+		if found {
+			return existing, nil
+		}
+		if len(currentHeadIDs) > 0 {
+			return model.PullRequestReviewRequest{}, model.NewErrorWithDetails(
+				"new_commit_required",
+				"a new source-branch commit is required before requesting review again",
+				map[string]any{
+					"sourceHead": sourceHead, "currentHeadReviewIds": currentHeadIDs, "blockers": currentHeadDetails,
+				},
+			)
+		}
+	}
 	dismissIDs = sortedReviewIDList(dismissIDs)
 	currentHeadIDs = sortedReviewIDList(currentHeadIDs)
-	if len(dismissIDs) == 0 && len(currentHeadIDs) > 0 {
-		return model.PullRequestReviewRequest{}, model.NewErrorWithDetails(
-			"new_commit_required",
-			"a new source-branch commit is required before requesting review again",
-			map[string]any{
-				"sourceHead": sourceHead, "currentHeadReviewIds": currentHeadIDs, "blockers": currentHeadDetails,
-			},
-		)
-	}
 	now := time.Now().UTC()
 	request, err := s.store.CreateWorkItemReviewRequest(ctx, store.CreateWorkItemReviewRequestParams{
 		RepoID: repo.ID, WorkItemID: pr.ID, Number: pr.Number, RequestedBy: loadedActor.ID,

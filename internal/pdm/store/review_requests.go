@@ -3,9 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"parametron/internal/pdm/audit"
@@ -25,6 +27,15 @@ type CreateWorkItemReviewRequestParams struct {
 	Origin                        audit.Origin
 	IPAddress                     string
 	Now                           time.Time
+}
+
+func canonicalReviewIDsJSON(ids []int64) string {
+	normalized := normalizeReviewIDs(ids)
+	encoded, err := json.Marshal(normalized)
+	if err != nil {
+		return "[]"
+	}
+	return string(encoded)
 }
 
 func normalizeReviewIDs(ids []int64) []int64 {
@@ -74,6 +85,59 @@ func (s *Store) ListWorkItemReviewDismissals(ctx context.Context, workItemID int
 	return dismissed, nil
 }
 
+// GetWorkItemReviewRequestBySourceHead loads the most recent request marker
+// for a work item and exact source head, if any, including its dismissed and
+// remaining current-head review ids.
+func (s *Store) GetWorkItemReviewRequestBySourceHead(ctx context.Context, workItemID int64, sourceHead string) (model.PullRequestReviewRequest, bool, error) {
+	var request model.PullRequestReviewRequest
+	var remainingJSON string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT r.id, r.repo_id, r.work_item_id, w.number, r.requested_by, u.username,
+		        r.source_head, r.remaining_current_head_review_ids_json, r.created_at
+		 FROM work_item_review_requests r
+		 JOIN work_items w ON w.id = r.work_item_id
+		 JOIN users u ON u.id = r.requested_by
+		 WHERE r.work_item_id = ? AND r.source_head = ?
+		 ORDER BY r.id DESC LIMIT 1`, workItemID, sourceHead,
+	).Scan(&request.ID, &request.RepoID, &request.WorkItemID, &request.PullRequestNumber,
+		&request.RequestedBy, &request.RequestedByUsername, &request.SourceHead, &remainingJSON, &request.CreatedAt)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.PullRequestReviewRequest{}, false, nil
+		}
+		return model.PullRequestReviewRequest{}, false, fmt.Errorf("load review request by source head: %w", err)
+	}
+	dismissedIDs := make([]int64, 0)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT review_id FROM work_item_review_request_dismissals WHERE request_id = ? ORDER BY review_id ASC`, request.ID)
+	if err != nil {
+		return model.PullRequestReviewRequest{}, false, fmt.Errorf("load review request dismissals: %w", err)
+	}
+	for rows.Next() {
+		var reviewID int64
+		if err := rows.Scan(&reviewID); err != nil {
+			rows.Close()
+			return model.PullRequestReviewRequest{}, false, fmt.Errorf("scan review request dismissal: %w", err)
+		}
+		dismissedIDs = append(dismissedIDs, reviewID)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return model.PullRequestReviewRequest{}, false, fmt.Errorf("iterate review request dismissals: %w", err)
+	}
+	rows.Close()
+	remainingIDs := make([]int64, 0)
+	if strings.TrimSpace(remainingJSON) != "" {
+		if err := json.Unmarshal([]byte(remainingJSON), &remainingIDs); err != nil {
+			return model.PullRequestReviewRequest{}, false, fmt.Errorf("decode review request remaining ids: %w", err)
+		}
+	}
+	request.DismissedReviewIDs = normalizeReviewIDs(dismissedIDs)
+	request.DismissedCount = len(request.DismissedReviewIDs)
+	request.RemainingCurrentHeadReviewIDs = normalizeReviewIDs(remainingIDs)
+	return request, true, nil
+}
+
 // CreateWorkItemReviewRequest persists a review request marker, its review
 // dismissals, and the pr.review_requested audit event atomically. Existing
 // review rows are never modified or deleted.
@@ -109,9 +173,9 @@ func (s *Store) CreateWorkItemReviewRequest(ctx context.Context, params CreateWo
 		return model.PullRequestReviewRequest{}, model.NewErrorWithDetails("invalid_pull_request", "work item is not a pull request", map[string]any{"number": params.Number})
 	}
 	result, err := tx.ExecContext(ctx,
-		`INSERT INTO work_item_review_requests (repo_id, work_item_id, requested_by, source_head, created_at)
-		 VALUES (?, ?, ?, ?, ?)`,
-		params.RepoID, params.WorkItemID, params.RequestedBy, params.SourceHead, createdAt,
+		`INSERT INTO work_item_review_requests (repo_id, work_item_id, requested_by, source_head, remaining_current_head_review_ids_json, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		params.RepoID, params.WorkItemID, params.RequestedBy, params.SourceHead, canonicalReviewIDsJSON(remainingIDs), createdAt,
 	)
 	if err != nil {
 		return model.PullRequestReviewRequest{}, fmt.Errorf("insert review request: %w", err)
