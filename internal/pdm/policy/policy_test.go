@@ -93,6 +93,31 @@ func replaceApprovalBlock(t *testing.T, files map[string][]byte, block string) {
 	files["workflows/repo-lifecycle.yaml"] = []byte(strings.Replace(workflow, marker, block, 1))
 }
 
+func TestDefaultWorkflowDoesNotRequireCIPassed(t *testing.T) {
+	files := defaultFiles(t)
+	compiled, result := Compile(files)
+	if !result.Valid {
+		t.Fatalf("default template invalid: %+v", result.Diagnostics)
+	}
+	for _, rule := range compiled.Workflows.RepoLifecycle {
+		for _, guard := range rule.Guards {
+			if guard == "ci_passed" {
+				t.Fatalf("default rule %q must not include ci_passed guard", rule.Name)
+			}
+		}
+	}
+
+	workflow := string(files["workflows/repo-lifecycle.yaml"])
+	const marker = "  - name: submit-for-review\n    event: manual.transition\n    when:\n      field: status\n      equals: in-progress\n    guards:\n      - locks_empty\n"
+	if !strings.Contains(workflow, marker) {
+		t.Fatal("default repo-lifecycle template missing submit-for-review guard block")
+	}
+	files["workflows/repo-lifecycle.yaml"] = []byte(strings.Replace(workflow, marker, marker+"      - ci_passed\n", 1))
+	if result := Validate(files); !result.Valid {
+		t.Fatalf("explicit ci_passed guard should remain valid: %+v", result.Diagnostics)
+	}
+}
+
 func TestApprovalPolicyValidationAcceptsAndRejects(t *testing.T) {
 	allowed := []struct {
 		name     string

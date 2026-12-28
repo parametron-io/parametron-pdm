@@ -49,7 +49,7 @@ func workflowRepoFixture(t *testing.T) (fixture, model.User, model.User, model.U
 }
 
 func TestRepoLifecycleWorkflowTransitionsGuardsAndVisibility(t *testing.T) {
-	fx, owner, alice, bob, _, dave, _, repo, commit := workflowRepoFixture(t)
+	fx, owner, alice, bob, _, dave, _, repo, _ := workflowRepoFixture(t)
 	ctx := context.Background()
 
 	// repo.first_checkin fired during seed and transitions planned -> in-progress.
@@ -95,17 +95,7 @@ func TestRepoLifecycleWorkflowTransitionsGuardsAndVisibility(t *testing.T) {
 		t.Fatalf("unexpected guard failure audit: %s", guardAudit.Metadata)
 	}
 
-	// Guard failure ci_passed blocks transition when no passed job exists.
-	if _, err := fx.service.UpdateRepositoryMetadata(ctx, owner, repo.ID, service.UpdateRepositoryMetadataInput{
-		Fields: map[string]json.RawMessage{"status": json.RawMessage(`"in-review"`)},
-	}, apiMeta()); model.Code(err) != "workflow_guard_failed" {
-		t.Fatalf("transition without ci code = %q", model.Code(err))
-	} else if !errors.As(err, &guardErr) || guardErr.Details["guard"] != "ci_passed" {
-		t.Fatalf("ci guard context = %+v", guardErr)
-	}
-	_ = passedJob(t, fx, owner, repo.ID, commit)
-
-	// Passing transition in-progress -> in-review through compiled rules.
+	// Default workflow has no ci_passed guard: transition succeeds without a passed job.
 	updated, err := fx.service.UpdateRepositoryMetadata(ctx, owner, repo.ID, service.UpdateRepositoryMetadataInput{
 		Fields: map[string]json.RawMessage{"status": json.RawMessage(`"in-review"`)},
 	}, apiMeta())
@@ -241,6 +231,69 @@ func TestRepoLifecycleWorkflowTransitionsGuardsAndVisibility(t *testing.T) {
 type metadataAuditRow struct {
 	Action   string
 	Metadata string
+}
+
+func TestExplicitCIPassedGuardRequiresPassedJob(t *testing.T) {
+	fx, owner, _, _, _, _, project, repo, commit := workflowRepoFixture(t)
+	ctx := context.Background()
+
+	files, err := policypkg.DefaultTemplateFiles()
+	if err != nil {
+		t.Fatalf("DefaultTemplateFiles: %v", err)
+	}
+	workflow := string(files["workflows/repo-lifecycle.yaml"])
+	const marker = "  - name: submit-for-review\n    event: manual.transition\n    when:\n      field: status\n      equals: in-progress\n    guards:\n      - locks_empty\n"
+	if !strings.Contains(workflow, marker) {
+		t.Fatal("default repo-lifecycle template missing submit-for-review guard block")
+	}
+	workflow = strings.Replace(workflow, marker, marker+"      - ci_passed\n", 1)
+	updateConfigFile(t, fx, owner, project.ConfigRepoID, "workflows/repo-lifecycle.yaml", []byte(workflow), "explicit-ci-guard")
+
+	updateStatus := func() error {
+		_, updateErr := fx.service.UpdateRepositoryMetadata(ctx, owner, repo.ID, service.UpdateRepositoryMetadataInput{
+			Fields: map[string]json.RawMessage{"status": json.RawMessage(`"in-review"`)},
+		}, apiMeta())
+		return updateErr
+	}
+
+	// No job: explicit ci_passed guard rejects transition.
+	err = updateStatus()
+	if model.Code(err) != "workflow_guard_failed" {
+		t.Fatalf("transition with explicit ci guard and no job code = %q, want workflow_guard_failed (err=%v)", model.Code(err), err)
+	}
+	var guardErr *model.Error
+	if !errors.As(err, &guardErr) || guardErr.Details["guard"] != "ci_passed" || guardErr.Details["rule"] != "submit-for-review" {
+		t.Fatalf("explicit ci guard details = %+v", guardErr)
+	}
+
+	// Failed latest job: explicit ci_passed guard rejects transition.
+	failedJob, err := fx.service.CreateJob(ctx, owner, repo.ID, service.CreateJobInput{CommitSHA: commit}, apiMeta())
+	if err != nil {
+		t.Fatalf("CreateJob failed: %v", err)
+	}
+	if _, err := fx.db.Exec(`UPDATE jobs SET status = 'failed', exit_code = 1, finished_at = ? WHERE id = ?`,
+		time.Now().UTC().Format(time.RFC3339Nano), failedJob.ID); err != nil {
+		t.Fatalf("mark job failed: %v", err)
+	}
+	err = updateStatus()
+	if model.Code(err) != "workflow_guard_failed" {
+		t.Fatalf("transition with explicit ci guard and failed job code = %q, want workflow_guard_failed (err=%v)", model.Code(err), err)
+	}
+	if !errors.As(err, &guardErr) || guardErr.Details["guard"] != "ci_passed" {
+		t.Fatalf("explicit ci guard failed-job details = %+v", guardErr)
+	}
+
+	// Passed latest job: explicit ci_passed guard allows transition.
+	_ = passedJob(t, fx, owner, repo.ID, commit)
+	updated, err := fx.service.UpdateRepositoryMetadata(ctx, owner, repo.ID, service.UpdateRepositoryMetadataInput{
+		Fields: map[string]json.RawMessage{"status": json.RawMessage(`"in-review"`)},
+	}, apiMeta())
+	if err != nil {
+		t.Fatalf("transition with explicit ci guard and passed job: %v", err)
+	}
+	if decodeMetadataString(t, updated.Fields["status"]) != "in-review" {
+		t.Fatalf("status = %s, want in-review", updated.Fields["status"])
+	}
 }
 
 func decodeMetadataString(t *testing.T, raw json.RawMessage) string {
