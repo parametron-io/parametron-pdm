@@ -193,8 +193,44 @@ func lockActiveAt(lock model.FileLock, now time.Time) bool {
 	return parsed.After(now)
 }
 
-// CheckoutAppend extends an existing lock group using cached graph resolution
-// without requiring clients to compute dependencies themselves.
+func lockGroupExpiry(activeLocks []model.FileLock) (*time.Time, *string, error) {
+	if len(activeLocks) == 0 {
+		return nil, nil, nil
+	}
+	var earliest *time.Time
+	earliestText := ""
+	for _, lock := range activeLocks {
+		if lock.ExpiresAt == nil {
+			continue
+		}
+		parsed, err := time.Parse(time.RFC3339Nano, *lock.ExpiresAt)
+		if err != nil {
+			return nil, nil, model.NewError("storage_failed", "parse lock expiry failed")
+		}
+		if earliest == nil || parsed.Before(*earliest) || (parsed.Equal(*earliest) && (earliestText == "" || *lock.ExpiresAt < earliestText)) {
+			candidate := parsed
+			earliest = &candidate
+			earliestText = *lock.ExpiresAt
+		}
+	}
+	if earliest == nil {
+		return nil, nil, nil
+	}
+	return earliest, &earliestText, nil
+}
+
+func cloneStringPtr(value *string) *string {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
+
+// CheckoutAppend extends an existing lock group. For file-scope groups only
+// explicitly requested paths are added; dependencies-scope groups keep cached
+// graph expansion with policy exclude paths. The original group expiry is
+// preserved for all locks and returned as lock_expires_at.
 func (s *Service) CheckoutAppend(
 	ctx context.Context,
 	actor model.User,
@@ -221,6 +257,15 @@ func (s *Service) CheckoutAppend(
 		}
 		requestedPaths = validated
 	}
+	branchForLock := strings.TrimSpace(input.Branch)
+	if branchForLock == "" {
+		branchForLock = repo.DefaultBranch
+	}
+	if err := model.ValidateBranchName(branchForLock); err != nil {
+		return CheckoutResult{}, err
+	}
+	unlock := s.locks.lock(fmt.Sprintf("%d/%s", repo.ID, branchForLock))
+	defer unlock()
 	branch, headSHA, headExists, err := s.resolveBranchSelection(ctx, repo, input.Branch)
 	if err != nil {
 		return CheckoutResult{}, err
@@ -249,54 +294,82 @@ func (s *Service) CheckoutAppend(
 	groupLocks, err := s.store.GetLockGroup(ctx, repo.ID, groupID)
 	if err != nil {
 		if model.Code(err) == "not_found" {
-			return CheckoutResult{}, model.ErrNotFound
+			return CheckoutResult{}, model.NewErrorWithDetails("not_found", "lock group is released or expired", map[string]any{"lockGroupId": groupID})
 		}
 		return CheckoutResult{}, model.NewError("storage_failed", "load lock group failed")
 	}
+	activeLocks := make([]model.FileLock, 0, len(groupLocks))
 	for _, lock := range groupLocks {
 		if lock.OwnerID != actor.ID {
 			return CheckoutResult{}, model.ErrForbidden
 		}
 	}
-	existingSet := map[string]struct{}{}
-	roots := make([]string, 0, len(groupLocks)+len(requestedPaths))
 	for _, lock := range groupLocks {
 		if lockActiveAt(lock, now) {
-			existingSet[lock.Path] = struct{}{}
-			roots = append(roots, lock.Path)
+			activeLocks = append(activeLocks, lock)
 		}
 	}
-	roots = append(roots, requestedPaths...)
-	sort.Strings(roots)
-	roots = uniqueStrings(roots)
+	if len(activeLocks) == 0 || len(activeLocks) != len(groupLocks) {
+		// Expired or partially expired groups are closed and never revived.
+		return CheckoutResult{}, model.NewErrorWithDetails("not_found", "lock group is released or expired", map[string]any{"lockGroupId": groupID})
+	}
+	groupExpiryTime, groupExpiryText, err := lockGroupExpiry(activeLocks)
+	if err != nil {
+		return CheckoutResult{}, err
+	}
+	existingSet := map[string]struct{}{}
+	for _, lock := range activeLocks {
+		existingSet[lock.Path] = struct{}{}
+	}
 
 	policy, err := s.lockPolicyForProject(ctx, repo.ProjectID)
 	if err != nil {
 		return CheckoutResult{}, err
 	}
-	graph, err := s.latestDependencyGraphOptional(ctx, repo.ID)
-	if err != nil {
-		return CheckoutResult{}, err
+	scope := strings.TrimSpace(groupLocks[0].Scope)
+	if scope == "" {
+		scope = "file"
 	}
-	expanded, excludedPaths := resolveDependencyLockPaths(graph, roots, policy.ExcludePaths)
 	newCandidates := make([]string, 0)
-	for _, candidate := range expanded {
-		if _, exists := existingSet[candidate]; !exists {
-			newCandidates = append(newCandidates, candidate)
+	excludedPaths := []string{}
+	if scope == "dependencies" {
+		roots := make([]string, 0, len(activeLocks)+len(requestedPaths))
+		for _, lock := range activeLocks {
+			roots = append(roots, lock.Path)
+		}
+		roots = append(roots, requestedPaths...)
+		sort.Strings(roots)
+		roots = uniqueStrings(roots)
+		graph, err := s.latestDependencyGraphOptional(ctx, repo.ID)
+		if err != nil {
+			return CheckoutResult{}, err
+		}
+		expanded, excluded := resolveDependencyLockPaths(graph, roots, policy.ExcludePaths)
+		excludedPaths = excluded
+		for _, candidate := range expanded {
+			if _, exists := existingSet[candidate]; !exists {
+				newCandidates = append(newCandidates, candidate)
+			}
+		}
+	} else {
+		// File-scope groups only gain explicitly requested files; no graph
+		// expansion and no dependency exclude processing.
+		for _, candidate := range requestedPaths {
+			if _, exists := existingSet[candidate]; !exists {
+				newCandidates = append(newCandidates, candidate)
+			}
 		}
 	}
 	if len(newCandidates) > 0 {
-		scope := strings.TrimSpace(groupLocks[0].Scope)
-		if scope == "" {
-			scope = "file"
-		}
-		expiry := leaseExpiry(policy, now)
 		acquired, conflicts, err := s.store.AcquireFileLocksWithOptions(ctx, store.AcquireFileLocksParams{
 			RepoID: repo.ID, OwnerID: actor.ID, LockGroupID: groupID, Branch: branch,
-			Scope: scope, Paths: newCandidates, ExpiresAt: expiry,
+			Scope: scope, Paths: newCandidates, ExpiresAt: groupExpiryTime,
 			Origin: meta.Origin, IPAddress: meta.IPAddress, Now: now,
 		}, store.AcquireLocksOptions{Partial: input.Partial, AppendToGroup: true})
 		if err != nil {
+			if model.Code(err) == "not_found" {
+				return CheckoutResult{}, model.NewErrorWithDetails("not_found", "lock group is released or expired", map[string]any{"lockGroupId": groupID})
+			}
 			return CheckoutResult{}, err
 		}
 		if len(acquired) > 0 {
@@ -315,14 +388,20 @@ func (s *Service) CheckoutAppend(
 			}, now)
 		}
 		if input.Partial {
-			return s.buildCheckoutResult(ctx, repo, actor, branch, baseCommitSHA, scope, groupID, treeFiles, now, true, conflicts, excludedPaths)
+			result, err := s.buildCheckoutResult(ctx, repo, actor, branch, baseCommitSHA, scope, groupID, treeFiles, now, true, conflicts, excludedPaths)
+			if err != nil {
+				return CheckoutResult{}, err
+			}
+			result.LockExpiresAt = cloneStringPtr(groupExpiryText)
+			return result, nil
 		}
 	}
-	scope := strings.TrimSpace(groupLocks[0].Scope)
-	if scope == "" {
-		scope = "file"
+	result, err := s.buildCheckoutResult(ctx, repo, actor, branch, baseCommitSHA, scope, groupID, treeFiles, now, input.Partial, nil, excludedPaths)
+	if err != nil {
+		return CheckoutResult{}, err
 	}
-	return s.buildCheckoutResult(ctx, repo, actor, branch, baseCommitSHA, scope, groupID, treeFiles, now, input.Partial, nil, excludedPaths)
+	result.LockExpiresAt = cloneStringPtr(groupExpiryText)
+	return result, nil
 }
 
 func (s *Service) latestDependencyGraphOptional(ctx context.Context, repoID int64) (*model.DependencyGraph, error) {

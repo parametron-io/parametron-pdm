@@ -73,6 +73,7 @@ type CheckoutResult struct {
 	BaseCommitSHA string               `json:"base_commit_sha"`
 	LockScope     string               `json:"lock_scope"`
 	LockGroupID   string               `json:"lock_group_id"`
+	LockExpiresAt *string              `json:"lock_expires_at"`
 	Files         []CheckoutFile       `json:"files"`
 	Partial       bool                 `json:"partial,omitempty"`
 	Conflicts     []model.LockConflict `json:"conflicts,omitempty"`
@@ -285,6 +286,7 @@ func (s *Service) Checkout(
 	}
 	conflicts := []model.LockConflict{}
 	acquiredPaths := []string{}
+	var groupLockExpiresAt *string
 	createdBranch := false
 	rollback := func(cause error) (CheckoutResult, error) {
 		cleanupCtx := context.WithoutCancel(ctx)
@@ -320,6 +322,9 @@ func (s *Service) Checkout(
 		conflicts = conflictRows
 		for _, lock := range acquired {
 			acquiredPaths = append(acquiredPaths, lock.Path)
+		}
+		if len(acquired) > 0 && acquired[0].ExpiresAt != nil {
+			groupLockExpiresAt = cloneStringPtr(acquired[0].ExpiresAt)
 		}
 		if len(acquired) == 0 {
 			lockGroupID = ""
@@ -385,6 +390,7 @@ func (s *Service) Checkout(
 			},
 		}, now)
 	}
+	result.LockExpiresAt = cloneStringPtr(groupLockExpiresAt)
 	return result, nil
 }
 

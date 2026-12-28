@@ -1030,7 +1030,11 @@ branch deletion with `merge_in_progress` while pending. Checkout accepts
 `create_branch`/`start_point` to create the named branch under `repo:checkout`
 (without `repo:write`); locks are acquired first and branch creation/failures
 roll back atomically, with the same pending-merge name guard under the branch
-lock. Events include
+lock. Checkout and checkout-append responses include `lock_expires_at` (exact
+stored group expiry or null when no lease applies); append is scope-aware
+(file groups add only requested paths, dependency groups expand the graph),
+preserves the group expiry, rejects expired/released groups, and keeps
+conflicts atomic/partial as specified. Events include
 `repo.first_checkin`, `manual.transition`, `pr.approved`,
 `issue.opened`, `issue.field_changed`, `issue.sub_issues_completed`,
 `pr.opened`, `pr.review_submitted`, `pr.ci_completed`, and `pr.merged`; PR
