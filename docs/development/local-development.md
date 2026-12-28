@@ -993,7 +993,13 @@ locks (guards checked before ref mutation, metadata committed after successful
 merge; guard failure leaves main/PR/repo state unchanged; non-default merges do
 not complete the repo); approved unmerged PRs stay writable and accept source
 check-ins, while legacy compiled policies explicitly bound to `pr.approved`
-keep evaluating on approval until migrated via #87. Events include
+keep evaluating on approval until migrated via #87. Normal-repository PR release
+requires current `repo:checkin` (`.parametron` keeps `repo:approve` +
+`policy:admin`), and read-only lifecycle states still deny merge. The default
+repo-lifecycle template also includes `resubmit-for-review`
+(`in-revision -> in-review`, guard `locks_empty`) so repeated revisions reach
+`done` again and restore product-team visibility; legacy projects need the #87
+config migration. Events include
 `repo.first_checkin`, `manual.transition`, `pr.approved`,
 `issue.opened`, `issue.field_changed`, `issue.sub_issues_completed`,
 `pr.opened`, `pr.review_submitted`, `pr.ci_completed`, and `pr.merged`; PR

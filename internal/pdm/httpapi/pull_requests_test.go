@@ -232,13 +232,13 @@ func TestPullRequestHTTPFlowAndConfigGating(t *testing.T) {
 		t.Fatalf("conflict source branch get status = %d, want 404", rec.Code)
 	}
 
-	// Release feature PR: forbidden for alice; allowed for manager carol.
-	if rec = env.request(t, http.MethodPost, repoPath+"/pull-requests/1/release", "alice-token", map[string]any{}); rec.Code != http.StatusForbidden {
-		t.Fatalf("alice release status = %d, want 403", rec.Code)
+	// Release feature PR: forbidden for manager carol (no check-in permission); allowed for alice (check-in permission).
+	if rec = env.request(t, http.MethodPost, repoPath+"/pull-requests/1/release", "carol-token", map[string]any{}); rec.Code != http.StatusForbidden {
+		t.Fatalf("carol release status = %d, want 403", rec.Code)
 	}
-	rec = env.request(t, http.MethodPost, repoPath+"/pull-requests/1/release", "carol-token", map[string]any{})
+	rec = env.request(t, http.MethodPost, repoPath+"/pull-requests/1/release", "alice-token", map[string]any{})
 	if rec.Code != http.StatusOK {
-		t.Fatalf("carol release status = %d (body=%s)", rec.Code, rec.Body.String())
+		t.Fatalf("alice release status = %d (body=%s)", rec.Code, rec.Body.String())
 	}
 	var released model.WorkItem
 	if err := json.Unmarshal(rec.Body.Bytes(), &released); err != nil || released.State != "released" ||

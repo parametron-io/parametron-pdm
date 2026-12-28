@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -125,6 +126,80 @@ func TestRepoMergedWorkflowOnlyCompletesOnDefaultBranchTarget(t *testing.T) {
 		`SELECT COUNT(*) FROM audit_events WHERE action = 'workflow.rule_applied' AND scope_id = ? AND metadata_json LIKE '%"rule":"approve-release"%'`, repo.ID,
 	).Scan(&applied); err != nil || applied != 0 {
 		t.Fatalf("approve-release rule applied count after non-default merge = %d err=%v, want 0", applied, err)
+	}
+}
+
+func TestRevisionResubmitWorkflowAndSecondMergeCompletion(t *testing.T) {
+	fx, owner, alice, bob, carol, _, _, repo, _ := workflowRepoFixture(t)
+	ctx := context.Background()
+	if _, err := fx.service.UpdateRepositoryMetadata(ctx, owner, repo.ID, service.UpdateRepositoryMetadataInput{
+		Fields: map[string]json.RawMessage{"status": json.RawMessage(`"in-review"`)},
+	}, apiMeta()); err != nil {
+		t.Fatalf("first submit-for-review: %v", err)
+	}
+	firstPR := openFeaturePR(t, fx, owner, repo.ID, "revision-v1", "revision-v1", "docs/revision-v1.txt", []byte("v1\n"))
+	if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, firstPR.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+		t.Fatalf("approve first revision: %v", err)
+	}
+	if _, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, firstPR.Number, service.ReleasePullRequestInput{}, apiMeta()); err != nil {
+		t.Fatalf("merge first revision: %v", err)
+	}
+	meta, err := fx.service.GetRepositoryMetadata(ctx, owner, repo.ID)
+	if err != nil || decodeMetadataString(t, meta.Fields["status"]) != "done" {
+		t.Fatalf("status after first merge = %+v err=%v, want done", meta, err)
+	}
+	if _, err := fx.service.GetRepository(ctx, bob, "work", "part-x"); err != nil {
+		t.Fatalf("product-team should see done repo: %v", err)
+	}
+	// done -> in-revision hides product-team.
+	if _, err := fx.service.UpdateRepositoryMetadata(ctx, owner, repo.ID, service.UpdateRepositoryMetadataInput{
+		Fields: map[string]json.RawMessage{"status": json.RawMessage(`"in-revision"`)},
+	}, apiMeta()); err != nil {
+		t.Fatalf("start revision: %v", err)
+	}
+	if _, err := fx.service.GetRepository(ctx, bob, "work", "part-x"); model.Code(err) != "forbidden" {
+		t.Fatalf("product-team in-revision visibility code = %q, want forbidden", model.Code(err))
+	}
+	// resubmit-for-review keeps locks_empty guard and leaves status intact on failure.
+	lockCheckout := mustCheckout(t, fx, alice, repo.ID, "docs/a.txt")
+	_, err = fx.service.UpdateRepositoryMetadata(ctx, owner, repo.ID, service.UpdateRepositoryMetadataInput{
+		Fields: map[string]json.RawMessage{"status": json.RawMessage(`"in-review"`)},
+	}, apiMeta())
+	if model.Code(err) != "workflow_guard_failed" {
+		t.Fatalf("resubmit with lock code = %q, want workflow_guard_failed (err=%v)", model.Code(err), err)
+	}
+	var wfErr *model.Error
+	if !errors.As(err, &wfErr) || wfErr.Details["rule"] != "resubmit-for-review" || wfErr.Details["guard"] != "locks_empty" ||
+		wfErr.Details["event"] != "manual.transition" {
+		t.Fatalf("resubmit guard context = %+v", wfErr)
+	}
+	meta, err = fx.service.GetRepositoryMetadata(ctx, owner, repo.ID)
+	if err != nil || decodeMetadataString(t, meta.Fields["status"]) != "in-revision" {
+		t.Fatalf("status after blocked resubmit = %+v err=%v, want in-revision", meta, err)
+	}
+	mustRelease(t, fx, alice, repo.ID, lockCheckout.LockGroupID)
+	// in-revision -> in-review succeeds and restores product-team visibility.
+	if _, err := fx.service.UpdateRepositoryMetadata(ctx, owner, repo.ID, service.UpdateRepositoryMetadataInput{
+		Fields: map[string]json.RawMessage{"status": json.RawMessage(`"in-review"`)},
+	}, apiMeta()); err != nil {
+		t.Fatalf("resubmit-for-review: %v", err)
+	}
+	if _, err := fx.service.GetRepository(ctx, bob, "work", "part-x"); err != nil {
+		t.Fatalf("product-team should see repo again after resubmit: %v", err)
+	}
+	secondPR := openFeaturePR(t, fx, owner, repo.ID, "revision-v2", "revision-v2", "docs/revision-v2.txt", []byte("v2\n"))
+	if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, secondPR.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+		t.Fatalf("approve second revision: %v", err)
+	}
+	if _, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, secondPR.Number, service.ReleasePullRequestInput{}, apiMeta()); err != nil {
+		t.Fatalf("merge second revision: %v", err)
+	}
+	meta, err = fx.service.GetRepositoryMetadata(ctx, owner, repo.ID)
+	if err != nil || decodeMetadataString(t, meta.Fields["status"]) != "done" {
+		t.Fatalf("status after second merge = %+v err=%v, want done", meta, err)
+	}
+	if _, err := fx.service.GetRepository(ctx, bob, "work", "part-x"); err != nil {
+		t.Fatalf("product-team should see repo after second done: %v", err)
 	}
 }
 
