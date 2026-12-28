@@ -1,9 +1,11 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"time"
 
@@ -46,25 +48,59 @@ func (s *Service) cleanupMergeSourceBranch(
 	return nil
 }
 
-func (s *Service) repoMetadataAlreadyMatches(
-	ctx context.Context,
-	repoID int64,
-	before, working map[string]json.RawMessage,
-) (bool, error) {
-	changedKey := ""
-	for key, target := range working {
-		if !jsonRawEqual(before[key], target) {
-			changedKey = key
-			break
+func rawMetadataValuesEqual(a, b []byte) bool {
+	normalize := func(raw []byte) []byte {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			return nil
 		}
+		return trimmed
 	}
-	if changedKey == "" {
-		return false, nil
-	}
-	current, err := s.store.GetRepoMetadataValues(ctx, repoID)
+	return bytes.Equal(normalize(a), normalize(b))
+}
+
+// mergeConfigPolicyCompileHead returns the current default-branch head and
+// whether policy compilation is needed. Recovery always compiles the latest
+// config default-branch head and never downgrades a compiled policy that is at
+// or ahead of that head.
+func (s *Service) mergeConfigPolicyCompileHead(ctx context.Context, repo model.Repository, repoDir string) (string, bool, error) {
+	viewHead, exists, err := gitstore.Head(ctx, repoDir, repo.DefaultBranch)
 	if err != nil {
-		return false, model.NewError("storage_failed", "load repository metadata failed")
+		return "", false, model.NewError("storage_failed", "read config default branch head failed")
 	}
+	if !exists || viewHead == "" {
+		return "", false, mergeRecoveryAmbiguous("config repository default branch is missing", map[string]any{
+			"repoId": repo.ID, "defaultBranch": repo.DefaultBranch,
+		})
+	}
+	compiled, err := s.store.GetCompiledPolicy(ctx, repo.ProjectID)
+	if err != nil {
+		if model.Code(err) == "not_found" {
+			return viewHead, true, nil
+		}
+		return "", false, wrapPolicyStorageError(err)
+	}
+	if compiled.ConfigCommitSHA == viewHead {
+		return viewHead, false, nil
+	}
+	newerCompiled, err := gitstore.IsAncestor(ctx, repoDir, viewHead, compiled.ConfigCommitSHA)
+	if err != nil {
+		return "", false, model.NewError("storage_failed", "verify compiled policy ancestry failed")
+	}
+	if newerCompiled {
+		return viewHead, false, nil
+	}
+	return viewHead, true, nil
+}
+
+// repoMetadataStageDecision classifies repository metadata state relative to
+// the intent's before/working snapshots.
+func (s *Service) repoMetadataStageDecision(
+	ctx context.Context,
+	repo model.Repository,
+	before, working map[string]json.RawMessage,
+) (alreadyApplied bool, changedAfterIntent bool, err error) {
+	changedKeys := make([]string, 0)
 	keySet := map[string]struct{}{}
 	for key := range before {
 		keySet[key] = struct{}{}
@@ -73,19 +109,44 @@ func (s *Service) repoMetadataAlreadyMatches(
 		keySet[key] = struct{}{}
 	}
 	for key := range keySet {
-		expected, okTarget := working[key]
-		actual, okActual := current[key]
-		if !okTarget || len(expected) == 0 || string(expected) == "null" {
-			if okActual {
-				return false, nil
-			}
-			continue
-		}
-		if !okActual || !jsonRawEqual(expected, actual) {
-			return false, nil
+		if !rawMetadataValuesEqual(before[key], working[key]) {
+			changedKeys = append(changedKeys, key)
 		}
 	}
-	return true, nil
+	if len(changedKeys) == 0 {
+		return false, false, nil
+	}
+	current := map[string]json.RawMessage{}
+	stored, storeErr := s.store.GetRepoMetadataValues(ctx, repo.ID)
+	if storeErr != nil {
+		return false, false, model.NewError("storage_failed", "load repository metadata failed")
+	}
+	compiled, compiledErr := s.loadCompiledPolicy(ctx, repo.ProjectID)
+	if compiledErr == nil {
+		current = s.effectiveRepoMetadata(compiled, stored)
+	} else if model.Code(compiledErr) == "not_found" {
+		current = stored
+	} else {
+		return false, false, wrapPolicyStorageError(compiledErr)
+	}
+	allBefore, allWorking := true, true
+	for _, key := range changedKeys {
+		if !rawMetadataValuesEqual(current[key], before[key]) {
+			allBefore = false
+		}
+		if !rawMetadataValuesEqual(current[key], working[key]) {
+			allWorking = false
+		}
+	}
+	if allWorking {
+		return true, false, nil
+	}
+	if allBefore {
+		return false, false, nil
+	}
+	// Metadata was changed by another operation after this merge was
+	// interrupted; never overwrite the newer metadata during recovery.
+	return false, true, nil
 }
 
 // finalizeMergeIntent completes all post-ref-update work from a durable merge
@@ -183,17 +244,16 @@ func (s *Service) finalizeMergeIntent(
 		return model.WorkItem{}, err
 	}
 
-	// 3. Config repository policy compile exactly once.
+	// 3. Config repository policy compile exactly once, at the current default
+	// branch head. Never downgrade a newer compiled policy to an older intent
+	// commit when another config PR merged after the interruption.
 	if repo.IsConfigRepo && !intent.PolicyCommitted {
-		alreadyCompiled := false
-		compiled, compileErr := s.store.GetCompiledPolicy(ctx, repo.ProjectID)
-		if compileErr == nil && compiled.ConfigCommitSHA == intent.MergeCommitSHA {
-			alreadyCompiled = true
-		} else if compileErr != nil && model.Code(compileErr) != "not_found" {
-			return model.WorkItem{}, wrapPolicyStorageError(compileErr)
+		compileHead, needCompile, err := s.mergeConfigPolicyCompileHead(ctx, repo, repoDir)
+		if err != nil {
+			return model.WorkItem{}, err
 		}
-		if !alreadyCompiled {
-			if _, err := s.compileConfigRepoCommitAt(ctx, repo.ProjectID, repo.ID, intent.MergeCommitSHA, intent.ActorID, meta, mergedAt); err != nil {
+		if needCompile {
+			if _, err := s.compileConfigRepoCommitAt(ctx, repo.ProjectID, repo.ID, compileHead, intent.ActorID, meta, mergedAt); err != nil {
 				return model.WorkItem{}, err
 			}
 		}
@@ -205,26 +265,32 @@ func (s *Service) finalizeMergeIntent(
 		return model.WorkItem{}, err
 	}
 
-	// 4. Repo metadata (for example done/readonly) exactly once.
+	// 4. Repo metadata (for example done/readonly) exactly once. Skip when
+	// another operation changed this metadata after the interruption instead
+	// of overwriting newer state; the metadata write and stage marker commit
+	// in one database transaction.
 	if intent.RepoWorkflowApplied && !intent.MetadataCommitted {
-		alreadyMatches, err := s.repoMetadataAlreadyMatches(ctx, repo.ID, repoBefore, repoWorking)
+		alreadyApplied, changedAfterIntent, err := s.repoMetadataStageDecision(ctx, repo, repoBefore, repoWorking)
 		if err != nil {
 			return model.WorkItem{}, err
 		}
-		if !alreadyMatches {
-			if err := s.commitRepoMetadataChanges(ctx, repo, repoBefore, repoWorking, repoRuleEvents, intent.ActorID, meta, mergedAt); err != nil {
+		if !alreadyApplied && !changedAfterIntent {
+			if err := s.commitRepoMetadataChangesWithIntent(ctx, repo, repoBefore, repoWorking, repoRuleEvents, intent.ActorID, meta, mergedAt, intent.ID); err != nil {
 				return model.WorkItem{}, err
 			}
-		}
-		if err := s.store.MarkMergeIntentStage(ctx, intent.ID, "metadata", time.Now().UTC()); err != nil {
-			return model.WorkItem{}, model.NewError("storage_failed", "mark merge metadata stage failed")
+		} else {
+			if err := s.store.MarkMergeIntentStage(ctx, intent.ID, "metadata", time.Now().UTC()); err != nil {
+				return model.WorkItem{}, model.NewError("storage_failed", "mark merge metadata stage failed")
+			}
 		}
 	}
 	if err := callHook("after_repo_metadata"); err != nil {
 		return model.WorkItem{}, err
 	}
 
-	// 5. Issue/PR workflow outcome fields and audit events exactly once.
+	// 5. Issue/PR workflow outcome fields and audit events exactly once; the
+	// work item/audit write and workflow stage marker commit in one database
+	// transaction so a cut between them cannot duplicate workflow.rule_applied.
 	if !intent.WorkflowApplied {
 		if len(outcome.ChangedFields) > 0 || len(outcome.Events) > 0 {
 			reloaded, err := s.store.GetWorkItemByNumber(ctx, repo.ID, intent.WorkItemNumber)
@@ -236,12 +302,13 @@ func (s *Service) finalizeMergeIntent(
 				return model.WorkItem{}, err
 			}
 			wctx := workItemContext{repo: repo}
-			if _, err := s.applyIssuePRWorkflowOutcome(ctx, wctx, hydrated, outcome, mergedAt); err != nil {
+			if _, err := s.applyIssuePRWorkflowOutcomeWithIntent(ctx, wctx, hydrated, outcome, mergedAt, intent.ID); err != nil {
 				return model.WorkItem{}, err
 			}
-		}
-		if err := s.store.MarkMergeIntentStage(ctx, intent.ID, "workflow", time.Now().UTC()); err != nil {
-			return model.WorkItem{}, model.NewError("storage_failed", "mark merge workflow stage failed")
+		} else {
+			if err := s.store.MarkMergeIntentStage(ctx, intent.ID, "workflow", time.Now().UTC()); err != nil {
+				return model.WorkItem{}, model.NewError("storage_failed", "mark merge workflow stage failed")
+			}
 		}
 	}
 	if err := callHook("after_workflow"); err != nil {
@@ -284,10 +351,10 @@ func (s *Service) finalizeMergeIntent(
 
 // recoverMergeIntents processes pending durable merge records under the same
 // source/target branch locks as normal releases.
-func (s *Service) recoverMergeIntents(ctx context.Context, opts RecoveryOptions) (recovered, cancelled int, err error) {
+func (s *Service) recoverMergeIntents(ctx context.Context, opts RecoveryOptions) (recovered, cancelled, failed int, err error) {
 	intents, err := s.store.ListPendingMergeIntents(ctx)
 	if err != nil {
-		return 0, 0, model.NewError("storage_failed", "list pending merge intents failed")
+		return 0, 0, 0, model.NewError("storage_failed", "list pending merge intents failed")
 	}
 	for _, listed := range intents {
 		lockKeys := []string{
@@ -301,21 +368,29 @@ func (s *Service) recoverMergeIntents(ctx context.Context, opts RecoveryOptions)
 		for _, key := range lockKeys {
 			unlocks = append(unlocks, s.locks.lock(key))
 		}
-		intent, allErr := s.recoverOneMergeIntent(ctx, listed.ID, opts)
+		outcome, oneErr := s.recoverOneMergeIntent(ctx, listed.ID, opts)
 		for i := len(unlocks) - 1; i >= 0; i-- {
 			unlocks[i]()
 		}
-		if allErr != nil {
-			return recovered, cancelled, allErr
+		if oneErr != nil {
+			// A single problematic merge record must not block other merge
+			// recoveries, orphan cleanup, or server startup. Leave the record
+			// prepared so its objects stay referenced and log the diagnostic.
+			failed++
+			slog.Warn("merge recovery skipped problematic record",
+				"intentId", listed.ID, "repoId", listed.RepoID,
+				"sourceBranch", listed.SourceBranch, "targetBranch", listed.TargetBranch,
+				"error", oneErr)
+			continue
 		}
-		switch intent {
+		switch outcome {
 		case "recovered":
 			recovered++
 		case "cancelled":
 			cancelled++
 		}
 	}
-	return recovered, cancelled, nil
+	return recovered, cancelled, failed, nil
 }
 
 func (s *Service) recoverOneMergeIntent(ctx context.Context, intentID int64, opts RecoveryOptions) (string, error) {

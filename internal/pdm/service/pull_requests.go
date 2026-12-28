@@ -759,15 +759,18 @@ func (s *Service) ReleasePullRequest(
 	if err := s.callMergeCrashHook("after_intent_created"); err != nil {
 		return model.WorkItem{}, err
 	}
+	// Once the durable merge record exists, finish the merge independent of the
+	// client request context so a disconnected client cannot interrupt it.
+	detachedCtx := context.WithoutCancel(ctx)
 	if needsRefUpdate {
-		if err := gitstore.UpdateRefCAS(ctx, repoDir, targetBranch, mergeCommit, targetHead); err != nil {
-			currentHead, _, _ := gitstore.Head(ctx, repoDir, targetBranch)
-			_ = s.store.CancelMergeIntent(ctx, intent.ID, time.Now().UTC())
+		if err := gitstore.UpdateRefCAS(detachedCtx, repoDir, targetBranch, mergeCommit, targetHead); err != nil {
+			currentHead, _, _ := gitstore.Head(detachedCtx, repoDir, targetBranch)
+			_ = s.store.CancelMergeIntent(detachedCtx, intent.ID, time.Now().UTC())
 			return model.WorkItem{}, staleBaseError(currentHead, nil)
 		}
 	}
 	if err := s.callMergeCrashHook("after_ref_update"); err != nil {
 		return model.WorkItem{}, err
 	}
-	return s.finalizeMergeIntent(ctx, repo, intent, false, meta, s.callMergeCrashHook)
+	return s.finalizeMergeIntent(detachedCtx, repo, intent, false, meta, s.callMergeCrashHook)
 }

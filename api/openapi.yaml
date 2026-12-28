@@ -1617,8 +1617,9 @@ paths:
         workflow_guard_failed rule in order issues-pr then repo-lifecycle,
         merge_conflict) and `mergeable: true` with an empty list when ready. A
         pending durable merge intent/recovery marks merge_in_progress and
-        blocks new merge attempts, source-branch check-ins, and source-branch
-        deletion until RunRecovery completes or cancels the record. A viewer
+        blocks new merge attempts, PR closing, source-branch check-ins,
+        source-branch deletion, and target-branch deletion until RunRecovery
+        completes or cancels the record. A viewer
         without merge permission sees a `forbidden` blocker while still reading
         all other blockers.
         Config-repo approval blockers report real `staleApprovals` and

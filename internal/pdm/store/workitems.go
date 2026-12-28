@@ -338,6 +338,9 @@ type UpdateWorkItemParams struct {
 	ClosedAt   *string
 	UpdatedAt  time.Time
 	Events     []audit.Event
+	// MergeIntentID, when non-zero, marks the workflow stage of that prepared
+	// merge intent in the same transaction as the work item/audit writes.
+	MergeIntentID int64
 }
 
 // UpdateWorkItem updates core fields, replaces typed metadata values, and
@@ -394,6 +397,11 @@ func (s *Store) UpdateWorkItem(ctx context.Context, params UpdateWorkItemParams)
 	}
 	for _, event := range params.Events {
 		if err := audit.Record(ctx, tx, event); err != nil {
+			return err
+		}
+	}
+	if params.MergeIntentID > 0 {
+		if err := markMergeIntentStageTx(ctx, tx, params.MergeIntentID, "workflow", updatedAt); err != nil {
 			return err
 		}
 	}

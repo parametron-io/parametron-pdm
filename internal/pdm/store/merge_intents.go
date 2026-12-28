@@ -225,6 +225,19 @@ func (s *Store) HasPendingMergeIntentForBranch(ctx context.Context, repoID int64
 	return count > 0, nil
 }
 
+// HasPendingMergeIntentForTargetBranch reports whether the repository target
+// branch has a pending merge intent.
+func (s *Store) HasPendingMergeIntentForTargetBranch(ctx context.Context, repoID int64, branch string) (bool, error) {
+	var count int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM merge_intents WHERE repo_id = ? AND target_branch = ? AND status = 'prepared'`,
+		repoID, branch,
+	).Scan(&count); err != nil {
+		return false, fmt.Errorf("check pending merge intent for target branch: %w", err)
+	}
+	return count > 0, nil
+}
+
 // MarkMergeIntentStage marks one finalization stage complete on a prepared
 // merge intent.
 func (s *Store) MarkMergeIntentStage(ctx context.Context, id int64, stage string, now time.Time) error {
@@ -345,13 +358,18 @@ func (s *Store) HasPRMergedNotification(ctx context.Context, repoID int64, numbe
 	if count > 0 {
 		return true, nil
 	}
-	needle := `"target_id":"` + strconv.Itoa(number) + `"`
-	if err := s.db.QueryRowContext(ctx,
+	// Match this repository and PR specifically: another repository in the
+	// same project can legitimately have a pr.merged notification for the same
+	// PR number.
+	err := s.db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM notification_outbox
 		 WHERE project_id = (SELECT project_id FROM repositories WHERE id = ?)
-		   AND event_type = 'pr.merged' AND payload_json LIKE ?`,
-		repoID, "%"+needle+"%",
-	).Scan(&count); err != nil {
+		   AND event_type = 'pr.merged'
+		   AND CAST(json_extract(payload_json, '$.repo_id') AS INTEGER) = ?
+		   AND json_extract(payload_json, '$.target_id') = ?`,
+		repoID, repoID, strconv.Itoa(number),
+	).Scan(&count)
+	if err != nil {
 		return false, fmt.Errorf("check pr.merged notification outbox: %w", err)
 	}
 	return count > 0, nil

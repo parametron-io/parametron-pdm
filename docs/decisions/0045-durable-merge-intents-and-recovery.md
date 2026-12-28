@@ -31,6 +31,11 @@ fields, or the `pr.merged` notification.
   `completed`. PR release/audit uses the stored original actor, time, and
   sole-admin flag (with `recovered: true` when recovery finalizes it); recovery
   never re-evaluates approval rules.
+- Recovery never overwrites newer state. Config-repository policy compilation
+  reads the current default-branch head rather than the intent's original
+  merge commit and refuses to downgrade a compiled policy whose config commit
+  is at or ahead of that head. Repository metadata commits are skipped when
+  metadata changed after the interruption instead of overwriting newer state.
 - `RunRecovery` processes pending merge intents under the same sorted
   source/target branch locks as normal release, so normal merge and recovery
   serialize. If a ref update was required and the recorded merge commit is not
@@ -38,18 +43,37 @@ fields, or the `pr.merged` notification.
   open. If target advanced after a successful ref update, ancestry still
   confirms completion and the target is never rewound. Already-merged records
   need no ref update and complete once source ancestry is confirmed.
-  Ambiguous states (missing target, moved source branch without applied merge,
-  unexpected PR state) fail with `merge_recovery_ambiguous` without mutating
-  refs/DB.
-- Pending merge intents block new release attempts for the same PR, check-ins
-  to the source branch, and source-branch deletion with `merge_in_progress`.
+  Ambiguous/problematic records are logged with `slog.Warn`, counted as
+  `merges_failed`, skipped without mutation, and left `prepared` so their
+  objects stay referenced; they never stop other merge recoveries, orphan
+  cleanup, or server startup.
+- Pending merge intents block new release attempts for the same PR, PR
+  closing, check-ins to the source branch, source-branch deletion, and
+  target-branch deletion with `merge_in_progress`.
 - `ListReferencedObjectSHAs` treats objects referenced by `prepared` and
   `completed` merge intents as live in addition to `lfs_objects`, protecting
-  three-way merged content from orphan cleanup across long grace periods and
-  recovery.
+  three-way merged content from orphan cleanup across long grace periods,
+  skipped critical records, and recovery.
+- Metadata and issue/PR workflow outcome writes mark their respective merge
+  intent stages in the same database transaction (`CommitRepoMetadataStage`,
+  `UpdateWorkItem`/`RecordAuditEventsWithMergeIntentStage`), so a cut between
+  write and stage marker rolls back both and cannot duplicate
+  `workflow.rule_applied` audit after recovery.
+- The `pr.merged` notification duplicate check matches the specific repository
+  and PR number (both notifications and outbox payload `repo_id`), so another
+  repository in the same project with the same PR number still receives its
+  own merge notification.
+- Once the durable merge intent is written, `ReleasePullRequest` continues
+  under `context.WithoutCancel(ctx)` so client disconnect/cancellation cannot
+  interrupt ref update or finalization.
+- Server startup runs one synchronous recovery pass before accepting HTTP
+  requests, then continues with the minute recovery loop; initial recovery
+  errors are logged without blocking startup, and problematic records are
+  skipped inside `RunRecovery`.
 
 ## Consequences
 
 - Recovery deterministically finishes or cancels interrupted merges without a
-  second merge commit, duplicate audit/notification, or reverted main history.
+  second merge commit, duplicate audit/notification, reverted main history, or
+  overwriting newer config policy/metadata state.
 - Migration, upgrade, and backup/restore preserve pending merge intent rows.

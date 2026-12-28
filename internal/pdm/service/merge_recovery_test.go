@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -73,6 +74,400 @@ func runMergeRecovery(t *testing.T, fx fixture, now time.Time, orphanGrace time.
 		t.Fatalf("RunRecovery: %v", err)
 	}
 	return result
+}
+
+func TestMergeRecoveryNotificationIsRepositorySpecific(t *testing.T) {
+	fx, owner, _, _, carol, _, _, repoA, _ := prFixture(t)
+	ctx := context.Background()
+	repoB, err := fx.service.CreateRepository(ctx, owner, "work", service.CreateRepositoryInput{Slug: "part-y"}, apiMeta())
+	if err != nil {
+		t.Fatalf("CreateRepository part-y: %v", err)
+	}
+	_ = seedFilesBatch(t, fx, owner, repoB.ID, "seed-repo-b", map[string][]byte{"docs/a.txt": []byte("alpha\n")})
+	if _, err := fx.db.ExecContext(ctx, `DELETE FROM notification_outbox`); err != nil {
+		t.Fatalf("clear outbox: %v", err)
+	}
+	if _, err := fx.db.ExecContext(ctx, `DELETE FROM notifications`); err != nil {
+		t.Fatalf("clear notifications: %v", err)
+	}
+	prA := openFeaturePR(t, fx, owner, repoA.ID, "same-num-a", "same-num-a-1", "docs/same-a.txt", []byte("a\n"))
+	prB := openFeaturePR(t, fx, owner, repoB.ID, "same-num-b", "same-num-b-1", "docs/same-b.txt", []byte("b\n"))
+	if prA.Number != 1 || prB.Number != 1 {
+		t.Fatalf("expected same PR number 1 in both repos, got %d and %d", prA.Number, prB.Number)
+	}
+	for _, pair := range []struct {
+		repoID int64
+		number int
+	}{{repoA.ID, prA.Number}, {repoB.ID, prB.Number}} {
+		if _, err := fx.service.AddPullRequestReview(ctx, carol, pair.repoID, pair.number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+			t.Fatalf("approve repo %d: %v", pair.repoID, err)
+		}
+	}
+	if _, err := fx.service.ReleasePullRequest(ctx, owner, repoA.ID, prA.Number, service.ReleasePullRequestInput{}, apiMeta()); err != nil {
+		t.Fatalf("release repo A PR: %v", err)
+	}
+	if _, err := fx.service.DispatchNotifications(ctx, time.Now().UTC().Add(2*time.Minute), 100); err != nil {
+		t.Fatalf("dispatch after repo A: %v", err)
+	}
+	if _, err := fx.service.ReleasePullRequest(ctx, owner, repoB.ID, prB.Number, service.ReleasePullRequestInput{}, apiMeta()); err != nil {
+		t.Fatalf("release repo B PR: %v", err)
+	}
+	var outboxBSpecific int
+	if err := fx.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM notification_outbox
+		 WHERE event_type = 'pr.merged'
+		   AND CAST(json_extract(payload_json, '$.repo_id') AS INTEGER) = ?
+		   AND json_extract(payload_json, '$.target_id') = ?`,
+		repoB.ID, "1",
+	).Scan(&outboxBSpecific); err != nil || outboxBSpecific == 0 {
+		t.Fatalf("repo B pr.merged notification was not enqueued: outbox=%d err=%v", outboxBSpecific, err)
+	}
+	if _, err := fx.service.DispatchNotifications(ctx, time.Now().UTC().Add(4*time.Minute), 100); err != nil {
+		t.Fatalf("dispatch after repo B: %v", err)
+	}
+	var count int
+	for _, repoID := range []int64{repoA.ID, repoB.ID} {
+		if err := fx.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM notifications WHERE repo_id = ? AND event_type = 'pr.merged' AND target_type = 'work_item' AND target_id = ?`,
+			repoID, "1",
+		).Scan(&count); err != nil || count == 0 {
+			t.Fatalf("repo %d pr.merged notifications count=%d err=%v, want >0", repoID, count, err)
+		}
+	}
+}
+
+func TestMergeRecoveryDoesNotOverwriteNewerConfigPolicyOrMetadata(t *testing.T) {
+	t.Run("config policy current default head", func(t *testing.T) {
+		fx, owner, _, _, _, _, project, _, _ := prFixture(t)
+		ctx := context.Background()
+		files, _ := policypkg.DefaultTemplateFiles()
+		lockA := strings.Replace(string(files["policies/lock.yaml"]), "lease_hours: 24", "lease_hours: 11", 1)
+		lockB := strings.Replace(string(files["policies/lock.yaml"]), "lease_hours: 24", "lease_hours: 22", 1)
+		prA, _ := createConfigPullRequest(t, fx, owner, project, "cfg-policy-a", "cfg-policy-a-1", lockA)
+		if _, err := fx.service.AddPullRequestReview(ctx, owner, project.ConfigRepoID, prA.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+			t.Fatalf("approve config A: %v", err)
+		}
+		installCrashAt(t, fx, "after_pr_release")
+		releasePullRequestExpectingCrash(t, fx, owner, project.ConfigRepoID, prA.Number)
+		service.SetMergeCrashHookForTest(fx.service, nil)
+		intentA := pendingMergeIntent(t, fx)
+		// B merges successfully after A was interrupted.
+		prB, _ := createConfigPullRequest(t, fx, owner, project, "cfg-policy-b", "cfg-policy-b-1", lockB)
+		if _, err := fx.service.AddPullRequestReview(ctx, owner, project.ConfigRepoID, prB.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+			t.Fatalf("approve config B: %v", err)
+		}
+		if _, err := fx.service.ReleasePullRequest(ctx, owner, project.ConfigRepoID, prB.Number, service.ReleasePullRequestInput{}, apiMeta()); err != nil {
+			t.Fatalf("release config B: %v", err)
+		}
+		headAfterB := branchHead(t, fx, project.ConfigRepoID, "main")
+		compiledAfterB, err := fx.store.GetCompiledPolicy(ctx, project.ID)
+		if err != nil || compiledAfterB.ConfigCommitSHA != headAfterB {
+			t.Fatalf("compiled policy after B = %+v err=%v, want head %s", compiledAfterB, err, headAfterB)
+		}
+		if headAfterB == intentA.MergeCommitSHA {
+			t.Fatal("test setup expected B to advance config default branch beyond A")
+		}
+		result := runMergeRecovery(t, fx, time.Now().UTC().Add(time.Hour), time.Hour)
+		if result.MergesRecovered != 1 {
+			t.Fatalf("A recovery result = %+v", result)
+		}
+		compiledAfterRecovery, err := fx.store.GetCompiledPolicy(ctx, project.ID)
+		if err != nil || compiledAfterRecovery.ConfigCommitSHA != headAfterB || compiledAfterRecovery.ConfigCommitSHA == intentA.MergeCommitSHA {
+			t.Fatalf("recovery overwrote newer config policy: compiled=%s want %s oldA=%s err=%v",
+				compiledAfterRecovery.ConfigCommitSHA, headAfterB, intentA.MergeCommitSHA, err)
+		}
+		if len(compiledAfterRecovery.PolicyBlob) == 0 {
+			t.Fatal("compiled policy blob is empty after recovery")
+		}
+	})
+
+	t.Run("metadata changed after interruption", func(t *testing.T) {
+		fx, owner, _, _, carol, _, _, repo, _ := prFixture(t)
+		ctx := context.Background()
+		setRepositoryWorkflowStatus(t, fx, owner, repo.ID, "in-review")
+		pr := openFeaturePR(t, fx, owner, repo.ID, "meta-race", "meta-race-1", "docs/meta-race.txt", []byte("m\n"))
+		if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+			t.Fatalf("approve: %v", err)
+		}
+		installCrashAt(t, fx, "after_pr_release")
+		releasePullRequestExpectingCrash(t, fx, owner, repo.ID, pr.Number)
+		service.SetMergeCrashHookForTest(fx.service, nil)
+		if _, err := fx.db.ExecContext(ctx,
+			`UPDATE repo_metadata_values SET value_json = ? WHERE repo_id = ? AND field_key = 'status'`,
+			`"in-revision"`, repo.ID,
+		); err != nil {
+			t.Fatalf("simulate newer metadata change: %v", err)
+		}
+		result := runMergeRecovery(t, fx, time.Now().UTC().Add(time.Hour), time.Hour)
+		if result.MergesRecovered != 1 {
+			t.Fatalf("recovery result = %+v", result)
+		}
+		metadata, err := fx.service.GetRepositoryMetadata(ctx, owner, repo.ID)
+		if err != nil || decodeMetadataString(t, metadata.Fields["status"]) != "in-revision" {
+			t.Fatalf("recovery overwrote newer metadata: %+v err=%v", metadata, err)
+		}
+	})
+}
+
+func TestMergeRecoverySkipsAmbiguousContinuesAndProtectsPreparedObjects(t *testing.T) {
+	fx, owner, _, _, carol, _, _, repoA, _ := prFixture(t)
+	ctx := context.Background()
+	repoB, err := fx.service.CreateRepository(ctx, owner, "work", service.CreateRepositoryInput{Slug: "orphan-repo"}, apiMeta())
+	if err != nil {
+		t.Fatalf("CreateRepository: %v", err)
+	}
+	_ = seedFilesBatch(t, fx, owner, repoB.ID, "seed-orphan-repo", map[string][]byte{"docs/a.txt": []byte("alpha\n")})
+
+	// Ambiguous record A: intent created, ref never updated, source branch missing.
+	prA := openFeaturePR(t, fx, owner, repoA.ID, "ambiguous-orphan", "ambiguous-orphan-1", "docs/ambiguous-orphan.txt", []byte("a\n"))
+	if _, err := fx.service.AddPullRequestReview(ctx, carol, repoA.ID, prA.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+		t.Fatalf("approve A: %v", err)
+	}
+	installCrashAt(t, fx, "after_intent_created")
+	releasePullRequestExpectingCrash(t, fx, owner, repoA.ID, prA.Number)
+	service.SetMergeCrashHookForTest(fx.service, nil)
+	intentA := pendingMergeIntent(t, fx)
+	sourceHead, exists, err := gitstore.Head(ctx, gitstore.BarePath(fx.gitRoot, repoA.ID), "ambiguous-orphan")
+	if err != nil || !exists {
+		t.Fatalf("read source A: %v %v %v", sourceHead, exists, err)
+	}
+	if err := gitstore.DeleteRefCAS(ctx, gitstore.BarePath(fx.gitRoot, repoA.ID), "ambiguous-orphan", sourceHead); err != nil {
+		t.Fatalf("delete source A: %v", err)
+	}
+	protectedDigest := uploadObject(t, fx, []byte("ambiguous merge object must survive\n"))
+	objectsJSON := fmt.Sprintf(`[{"SHA256":%q,"SizeBytes":%d}]`, protectedDigest, len("ambiguous merge object must survive\n"))
+	if _, err := fx.db.ExecContext(ctx, `UPDATE merge_intents SET objects_json = ? WHERE id = ?`, objectsJSON, intentA.ID); err != nil {
+		t.Fatalf("attach objects to ambiguous intent: %v", err)
+	}
+
+	// Healthy record B: target ref updated, source branch still exists.
+	prB := openFeaturePR(t, fx, owner, repoB.ID, "healthy-orphan", "healthy-orphan-1", "docs/healthy-orphan.txt", []byte("b\n"))
+	if _, err := fx.service.AddPullRequestReview(ctx, carol, repoB.ID, prB.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+		t.Fatalf("approve B: %v", err)
+	}
+	installCrashAt(t, fx, "after_ref_update")
+	releasePullRequestExpectingCrash(t, fx, owner, repoB.ID, prB.Number)
+	service.SetMergeCrashHookForTest(fx.service, nil)
+
+	orphanDigest := uploadObject(t, fx, []byte("unreferenced orphan object\n"))
+	futureNow := time.Now().UTC().Add(72 * time.Hour)
+	result := runMergeRecovery(t, fx, futureNow, 0)
+	if result.MergesFailed != 1 || result.MergesRecovered != 1 {
+		t.Fatalf("recovery result = %+v, want 1 failed + 1 recovered", result)
+	}
+	if result.OrphanObjectsDeleted == 0 {
+		t.Fatal("orphan cleanup did not run after ambiguous merge record")
+	}
+	stillPending, err := fx.store.GetMergeIntentByID(ctx, intentA.ID)
+	if err != nil || stillPending.Status != "prepared" {
+		t.Fatalf("ambiguous intent mutated = %+v err=%v", stillPending, err)
+	}
+	releasedB, err := fx.service.GetPullRequest(ctx, owner, repoB.ID, prB.Number)
+	if err != nil || releasedB.State != "released" {
+		t.Fatalf("healthy merge was not recovered after ambiguous record: %+v err=%v", releasedB, err)
+	}
+	if _, err := fx.objects.Read(ctx, protectedDigest); err != nil {
+		t.Fatalf("prepared merge intent object was deleted by orphan cleanup: %v", err)
+	}
+	if _, err := fx.objects.Read(ctx, orphanDigest); err == nil {
+		t.Fatal("unreferenced orphan object was not deleted")
+	}
+}
+
+func TestMergeRecoveryAtomicMetadataWorkflowStageMarkers(t *testing.T) {
+	t.Run("metadata write and marker atomic", func(t *testing.T) {
+		fx, owner, _, _, carol, _, _, repo, _ := prFixture(t)
+		ctx := context.Background()
+		setRepositoryWorkflowStatus(t, fx, owner, repo.ID, "in-review")
+		pr := openFeaturePR(t, fx, owner, repo.ID, "atomic-meta", "atomic-meta-1", "docs/atomic-meta.txt", []byte("m\n"))
+		if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+			t.Fatalf("approve: %v", err)
+		}
+		if _, err := fx.db.ExecContext(ctx,
+			`CREATE TRIGGER cut_merge_metadata_marker BEFORE UPDATE OF metadata_committed ON merge_intents
+			 WHEN NEW.metadata_committed = 1 BEGIN SELECT RAISE(ABORT, 'cut after metadata write before marker'); END`,
+		); err != nil {
+			t.Fatalf("create metadata marker trigger: %v", err)
+		}
+		ruleBefore := countAuditAction(t, fx, "workflow.rule_applied")
+		_, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta())
+		if err == nil {
+			t.Fatal("expected metadata marker cut error")
+		}
+		if _, err := fx.db.ExecContext(ctx, `DROP TRIGGER cut_merge_metadata_marker`); err != nil {
+			t.Fatalf("drop trigger: %v", err)
+		}
+		metaAfterCut, err := fx.service.GetRepositoryMetadata(ctx, owner, repo.ID)
+		if err != nil || decodeMetadataString(t, metaAfterCut.Fields["status"]) != "in-review" {
+			t.Fatalf("metadata write was not rolled back with marker: %+v err=%v", metaAfterCut, err)
+		}
+		if countAuditAction(t, fx, "workflow.rule_applied") != ruleBefore {
+			t.Fatal("metadata cut left workflow.rule_applied audit behind")
+		}
+		intent := pendingMergeIntent(t, fx)
+		if intent.MetadataCommitted {
+			t.Fatal("metadata marker committed despite cut")
+		}
+		result := runMergeRecovery(t, fx, time.Now().UTC().Add(time.Hour), time.Hour)
+		if result.MergesRecovered != 1 {
+			t.Fatalf("metadata recovery result = %+v", result)
+		}
+		metaAfter, err := fx.service.GetRepositoryMetadata(ctx, owner, repo.ID)
+		if err != nil || decodeMetadataString(t, metaAfter.Fields["status"]) != "done" {
+			t.Fatalf("metadata after recovery = %+v err=%v", metaAfter, err)
+		}
+		ruleAfter := countAuditAction(t, fx, "workflow.rule_applied")
+		// Recovery commits the repo metadata rule plus the default issues-pr
+		// pr.merged rule once each (the cut release stopped before workflow).
+		if ruleAfter != ruleBefore+2 {
+			t.Fatalf("workflow.rule_applied count after metadata recovery = %d, want %d", ruleAfter, ruleBefore+2)
+		}
+		second := runMergeRecovery(t, fx, time.Now().UTC().Add(2*time.Hour), time.Hour)
+		if second.MergesRecovered != 0 || countAuditAction(t, fx, "workflow.rule_applied") != ruleAfter {
+			t.Fatal("second metadata recovery duplicated workflow audit")
+		}
+	})
+
+	t.Run("workflow write and marker atomic", func(t *testing.T) {
+		fx, owner, _, _, carol, _, project, repo, _ := prFixture(t)
+		ctx := context.Background()
+		custom := `apiVersion: parametron.pdm/v1
+kind: IssuePRWorkflow
+rules:
+  - name: marker-card-done
+    event: pr.merged
+    actions:
+      - type: set-work-item-field
+        field: card_status
+        value: done
+`
+		_ = updateConfigFile(t, fx, owner, project.ConfigRepoID, "workflows/issues-pr.yaml", []byte(custom), "marker-workflow")
+		pr := openFeaturePR(t, fx, owner, repo.ID, "atomic-flow", "atomic-flow-1", "docs/atomic-flow.txt", []byte("f\n"))
+		if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+			t.Fatalf("approve: %v", err)
+		}
+		if _, err := fx.db.ExecContext(ctx,
+			`CREATE TRIGGER cut_merge_workflow_marker BEFORE UPDATE OF workflow_applied ON merge_intents
+			 WHEN NEW.workflow_applied = 1 BEGIN SELECT RAISE(ABORT, 'cut after workflow write before marker'); END`,
+		); err != nil {
+			t.Fatalf("create workflow marker trigger: %v", err)
+		}
+		ruleBefore, err := countWorkflowRuleAudits(t, fx, repo.ID, "marker-card-done")
+		if err != nil {
+			t.Fatalf("count rule audits before: %v", err)
+		}
+		_, err = fx.service.ReleasePullRequest(ctx, owner, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta())
+		if err == nil {
+			t.Fatal("expected workflow marker cut error")
+		}
+		if _, err := fx.db.ExecContext(ctx, `DROP TRIGGER cut_merge_workflow_marker`); err != nil {
+			t.Fatalf("drop trigger: %v", err)
+		}
+		itemAfterCut, err := fx.service.GetPullRequest(ctx, owner, repo.ID, pr.Number)
+		if err != nil || decodeMetadataString(t, itemAfterCut.Fields["card_status"]) == "done" {
+			t.Fatalf("workflow field was not rolled back with marker: %+v err=%v", itemAfterCut, err)
+		}
+		if count, _ := countWorkflowRuleAudits(t, fx, repo.ID, "marker-card-done"); count != ruleBefore {
+			t.Fatalf("workflow marker cut left audit count=%d want %d", count, ruleBefore)
+		}
+		intent := pendingMergeIntent(t, fx)
+		if intent.WorkflowApplied {
+			t.Fatal("workflow marker committed despite cut")
+		}
+		result := runMergeRecovery(t, fx, time.Now().UTC().Add(time.Hour), time.Hour)
+		if result.MergesRecovered != 1 {
+			t.Fatalf("workflow recovery result = %+v", result)
+		}
+		itemAfter, err := fx.service.GetPullRequest(ctx, owner, repo.ID, pr.Number)
+		if err != nil || decodeMetadataString(t, itemAfter.Fields["card_status"]) != "done" {
+			t.Fatalf("workflow field after recovery = %+v err=%v", itemAfter, err)
+		}
+		countAfter, err := countWorkflowRuleAudits(t, fx, repo.ID, "marker-card-done")
+		if err != nil || countAfter != ruleBefore+1 {
+			t.Fatalf("workflow rule audit count after recovery=%d want %d err=%v", countAfter, ruleBefore+1, err)
+		}
+		second := runMergeRecovery(t, fx, time.Now().UTC().Add(2*time.Hour), time.Hour)
+		if second.MergesRecovered != 0 {
+			t.Fatalf("second workflow recovery = %+v", second)
+		}
+		if count, _ := countWorkflowRuleAudits(t, fx, repo.ID, "marker-card-done"); count != countAfter {
+			t.Fatalf("second workflow recovery duplicated rule audit: %d want %d", count, countAfter)
+		}
+	})
+}
+
+func countWorkflowRuleAudits(t *testing.T, fx fixture, repoID int64, rule string) (int, error) {
+	t.Helper()
+	var count int
+	err := fx.db.QueryRowContext(context.Background(),
+		`SELECT COUNT(*) FROM audit_events WHERE action = 'workflow.rule_applied' AND scope_id = ? AND metadata_json LIKE ?`,
+		repoID, `%"rule":"`+rule+`"%`,
+	).Scan(&count)
+	return count, err
+}
+
+func TestReleasePullRequestContinuesAfterClientCancellation(t *testing.T) {
+	fx, owner, _, _, carol, _, _, repo, _ := prFixture(t)
+	pr := openFeaturePR(t, fx, owner, repo.ID, "cancel-client", "cancel-client-1", "docs/cancel-client.txt", []byte("c\n"))
+	if _, err := fx.service.AddPullRequestReview(context.Background(), carol, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	service.SetMergeCrashHookForTest(fx.service, func(stage string) error {
+		if stage == "after_intent_created" {
+			cancel()
+		}
+		return nil
+	})
+	defer service.SetMergeCrashHookForTest(fx.service, nil)
+	released, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta())
+	if err != nil || released.State != "released" {
+		t.Fatalf("release after client cancellation = %+v err=%v, want released", released, err)
+	}
+	intents, err := fx.store.ListPendingMergeIntents(context.Background())
+	if err != nil || len(intents) != 0 {
+		t.Fatalf("pending intents after canceled client release = %+v err=%v", intents, err)
+	}
+}
+
+func TestMergeRecoveryBlocksTargetBranchDeleteAndPRClose(t *testing.T) {
+	fx, owner, _, _, carol, _, _, repo, _ := prFixture(t)
+	ctx := context.Background()
+	if _, err := fx.service.CreateBranch(ctx, owner, repo.ID, service.CreateBranchInput{Name: "release-target", StartPoint: "main"}, apiMeta()); err != nil {
+		t.Fatalf("CreateBranch release-target: %v", err)
+	}
+	if _, err := fx.service.CreateBranch(ctx, owner, repo.ID, service.CreateBranchInput{Name: "release-source", StartPoint: "release-target"}, apiMeta()); err != nil {
+		t.Fatalf("CreateBranch release-source: %v", err)
+	}
+	_ = commitBranchFile(t, fx, owner, repo.ID, "release-source", "release-source-1", "docs/release-source.txt", []byte("r\n"), "add")
+	pr, err := fx.service.CreatePullRequest(ctx, owner, repo.ID, service.CreatePullRequestInput{Title: "Release target PR", SourceBranch: "release-source", TargetBranch: "release-target"}, apiMeta())
+	if err != nil {
+		t.Fatalf("CreatePullRequest: %v", err)
+	}
+	if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	installCrashAt(t, fx, "after_ref_update")
+	releasePullRequestExpectingCrash(t, fx, owner, repo.ID, pr.Number)
+	service.SetMergeCrashHookForTest(fx.service, nil)
+	if _, err := fx.service.DeleteBranch(ctx, owner, repo.ID, "release-target", apiMeta()); model.Code(err) != "merge_in_progress" {
+		t.Fatalf("delete target branch during pending merge = %q, want merge_in_progress", model.Code(err))
+	}
+	if _, err := fx.service.DeleteBranch(ctx, owner, repo.ID, "release-source", apiMeta()); model.Code(err) != "merge_in_progress" {
+		t.Fatalf("delete source branch during pending merge = %q, want merge_in_progress", model.Code(err))
+	}
+	if _, err := fx.service.CloseWorkItem(ctx, owner, repo.ID, pr.Number, apiMeta()); model.Code(err) != "merge_in_progress" {
+		t.Fatalf("close PR during pending merge = %q, want merge_in_progress", model.Code(err))
+	}
+	result := runMergeRecovery(t, fx, time.Now().UTC().Add(time.Hour), time.Hour)
+	if result.MergesRecovered != 1 {
+		t.Fatalf("recovery result = %+v", result)
+	}
+	released, err := fx.service.GetPullRequest(ctx, owner, repo.ID, pr.Number)
+	if err != nil || released.State != "released" {
+		t.Fatalf("PR after target recovery = %+v err=%v", released, err)
+	}
 }
 
 func TestMergeRecoveryFastForwardAtRefUpdateAndSourceDeleteCuts(t *testing.T) {
@@ -563,11 +958,13 @@ func TestMergeRecoveryHandlesMainAdvanceApprovalLossAndConcurrencyAndAmbiguity(t
 		if err := gitstore.DeleteRefCAS(ctx, gitstore.BarePath(fx.gitRoot, repo.ID), "ambiguous", sourceHead); err != nil {
 			t.Fatalf("delete source branch for ambiguous state: %v", err)
 		}
-		_, err = fx.service.RunRecovery(ctx, service.RecoveryOptions{
-			Now: time.Now().UTC().Add(time.Hour), IntentStaleAfter: time.Hour, OrphanGrace: time.Hour,
-		})
-		if model.Code(err) != "merge_recovery_ambiguous" {
-			t.Fatalf("ambiguous recovery code = %q, detail=%v", model.Code(err), err)
+		closed := "closed"
+		if _, err := fx.service.PatchWorkItem(ctx, owner, repo.ID, pr.Number, service.PatchWorkItemInput{State: &closed}, apiMeta()); model.Code(err) != "merge_in_progress" {
+			t.Fatalf("close PR during pending merge code = %q, want merge_in_progress", model.Code(err))
+		}
+		result := runMergeRecovery(t, fx, time.Now().UTC().Add(time.Hour), time.Hour)
+		if result.MergesFailed != 1 || result.MergesRecovered != 0 {
+			t.Fatalf("ambiguous recovery result = %+v, want mergesFailed=1", result)
 		}
 		stillPending, getErr := fx.store.GetMergeIntentByID(ctx, intent.ID)
 		if getErr != nil || stillPending.Status != "prepared" {

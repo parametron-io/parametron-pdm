@@ -116,6 +116,10 @@ func run(args []string) error {
 	}); err != nil {
 		return fmt.Errorf("configure notification delivery: %w", err)
 	}
+	// Run one recovery pass synchronously before accepting requests so
+	// interrupted merges/locks are reconciled first; problematic records are
+	// logged and skipped inside RunRecovery and never block startup.
+	runInitialRecovery(ctx, pdmService)
 	go runRecoveryLoop(ctx, pdmService)
 	go runNotificationLoop(ctx, pdmService)
 
@@ -249,6 +253,39 @@ func serveHTTPServer(ctx context.Context, server *http.Server, listener net.List
 	}
 }
 
+func logRecoveryResult(result service.RecoveryResult) {
+	if result.ExpiredLocks > 0 || result.IntentsCommitted > 0 || result.IntentsFailed > 0 || result.OrphanObjectsDeleted > 0 ||
+		result.RunnersMarkedStale > 0 || result.RunnersMarkedOffline > 0 || result.JobsRequeued > 0 || result.JobsFailed > 0 ||
+		result.MergesRecovered > 0 || result.MergesCancelled > 0 || result.MergesFailed > 0 {
+		slog.Info("recovery pass",
+			"expiredLocks", result.ExpiredLocks,
+			"intentsCommitted", result.IntentsCommitted,
+			"intentsFailed", result.IntentsFailed,
+			"orphanObjectsDeleted", result.OrphanObjectsDeleted,
+			"runnersMarkedStale", result.RunnersMarkedStale,
+			"runnersMarkedOffline", result.RunnersMarkedOffline,
+			"jobsRequeued", result.JobsRequeued,
+			"jobsFailed", result.JobsFailed,
+			"mergesRecovered", result.MergesRecovered,
+			"mergesCancelled", result.MergesCancelled,
+			"mergesFailed", result.MergesFailed,
+		)
+	}
+}
+
+func runInitialRecovery(ctx context.Context, svc *service.Service) {
+	result, err := svc.RunRecovery(ctx, service.RecoveryOptions{
+		Now:              time.Now().UTC(),
+		IntentStaleAfter: staleIntentAge,
+		OrphanGrace:      orphanObjectGrace,
+	})
+	if err != nil {
+		slog.Warn("initial recovery pass failed", "error", err)
+		return
+	}
+	logRecoveryResult(result)
+}
+
 func runRecoveryLoop(ctx context.Context, svc *service.Service) {
 	ticker := time.NewTicker(recoveryInterval)
 	defer ticker.Stop()
@@ -266,19 +303,7 @@ func runRecoveryLoop(ctx context.Context, svc *service.Service) {
 				slog.Warn("recovery pass failed", "error", err)
 				continue
 			}
-			if result.ExpiredLocks > 0 || result.IntentsCommitted > 0 || result.IntentsFailed > 0 || result.OrphanObjectsDeleted > 0 ||
-				result.RunnersMarkedStale > 0 || result.RunnersMarkedOffline > 0 || result.JobsRequeued > 0 || result.JobsFailed > 0 {
-				slog.Info("recovery pass",
-					"expiredLocks", result.ExpiredLocks,
-					"intentsCommitted", result.IntentsCommitted,
-					"intentsFailed", result.IntentsFailed,
-					"orphanObjectsDeleted", result.OrphanObjectsDeleted,
-					"runnersMarkedStale", result.RunnersMarkedStale,
-					"runnersMarkedOffline", result.RunnersMarkedOffline,
-					"jobsRequeued", result.JobsRequeued,
-					"jobsFailed", result.JobsFailed,
-				)
-			}
+			logRecoveryResult(result)
 		}
 	}
 }

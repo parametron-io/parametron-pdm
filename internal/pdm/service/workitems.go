@@ -687,6 +687,15 @@ func (s *Service) PatchWorkItem(ctx context.Context, actor model.User, repoID in
 			}
 		}
 	}
+	if existing.Kind == "pr" && stateChanged && newState == "closed" {
+		pendingMerge, pendingErr := s.store.HasPendingMergeIntentForWorkItem(ctx, existing.ID)
+		if pendingErr != nil {
+			return model.WorkItem{}, model.NewError("storage_failed", "check pending merge intent failed")
+		}
+		if pendingMerge {
+			return model.WorkItem{}, model.ErrMergeInProgress
+		}
+	}
 	if !titleChanged && !bodyChanged && !labelsChanged && !fieldsChanged && !stateChanged {
 		return existing, nil
 	}
