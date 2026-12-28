@@ -40,9 +40,11 @@ widening RBAC/visibility ceilings.
   release; `pr.ci_completed` runs best-effort when a runner job linked to a PR
   completes.
 - **Guards:** `locks_empty` checks active non-expired locks (with the
-  first-checkin actor exclusion above); `ci_passed` requires the latest job
-  for the PR WorkItem (falling back to the latest repository job) to have
-  status `passed`; `metadata_required` requires every required
+  first-checkin actor exclusion above); `ci_passed` is opt-in and requires the
+  latest job for the PR WorkItem (falling back to the latest repository job) to
+  have status `passed`; the default repository workflow template does not
+  include `ci_passed`, so runnerless projects can transition without a job;
+  `metadata_required` requires every required
   `metadata/repo.yaml` field to have a non-empty effective value;
   `blocking-issues-closed` fails when any related `blocks` issue is not
   `closed`; `sub-issues-completed` fails when outgoing related `sub_issue`

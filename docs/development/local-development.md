@@ -958,7 +958,9 @@ return `400 invalid_repo_metadata` diagnostics. Guards are `locks_empty`,
 `blocking-issues-closed`, and `sub-issues-completed`. Actions are
 `set-repo-metadata`, `set-repo-readonly`, `hide-repo-from-teams`,
 `set-work-item-field`, and `assign-reviewer` (first team member by user id).
-Events include `repo.first_checkin`, `manual.transition`, `pr.approved`,
+`ci_passed` is opt-in; the default repository workflow template does not
+require it, so runnerless projects can transition without a job. Events include
+`repo.first_checkin`, `manual.transition`, `pr.approved`,
 `issue.opened`, `issue.field_changed`, `issue.sub_issues_completed`,
 `pr.opened`, `pr.review_submitted`, `pr.ci_completed`, and `pr.merged`; PR
 release is blocked by open blocking issues or sub-issues via compiled guards;

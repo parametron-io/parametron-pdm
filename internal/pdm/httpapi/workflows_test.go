@@ -7,12 +7,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
-	"parametron/internal/pdm/audit"
 	"parametron/internal/pdm/model"
 	"parametron/internal/pdm/service"
-	"parametron/internal/pdm/store"
 )
 
 func TestRepositoryMetadataAndWorkflowAutomationHTTP(t *testing.T) {
@@ -20,7 +17,7 @@ func TestRepositoryMetadataAndWorkflowAutomationHTTP(t *testing.T) {
 	ctx := context.Background()
 	repoID := createRepoForAPI(t, env)
 	repoPath := "/api/v1/repos/" + strconv.FormatInt(repoID, 10)
-	mainCommit := seedHTTPMainCommit(t, env, repoID, "docs/a.txt", "main-workflow-seed", []byte("alpha\n"))
+	seedHTTPMainCommit(t, env, repoID, "docs/a.txt", "main-workflow-seed", []byte("alpha\n"))
 
 	// First check-in workflow transitions planned -> in-progress.
 	rec := env.request(t, http.MethodGet, repoPath+"/metadata", env.token, nil)
@@ -42,30 +39,7 @@ func TestRepositoryMetadataAndWorkflowAutomationHTTP(t *testing.T) {
 	if rec = env.request(t, http.MethodPatch, repoPath+"/metadata", env.token, map[string]any{"priority": "mega"}); rec.Code != http.StatusBadRequest || decodeErrorCode(t, rec) != "invalid_repo_metadata" {
 		t.Fatalf("invalid metadata option status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	// Missing passed job fails ci_passed guard with rule context.
-	rec = env.request(t, http.MethodPatch, repoPath+"/metadata", env.token, map[string]any{"status": "in-review"})
-	if rec.Code != http.StatusConflict || decodeErrorCode(t, rec) != "workflow_guard_failed" {
-		t.Fatalf("transition without ci status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var guardEnvelope errorEnvelope
-	if err := json.Unmarshal(rec.Body.Bytes(), &guardEnvelope); err != nil {
-		t.Fatalf("decode guard error: %v", err)
-	}
-	if guardEnvelope.Error.Details["guard"] != "ci_passed" || guardEnvelope.Error.Details["rule"] != "submit-for-review" {
-		t.Fatalf("guard details = %+v", guardEnvelope.Error.Details)
-	}
-	job, err := env.st.CreateJob(ctx, store.CreateJobParams{
-		RepoID: repoID, CommitSHA: mainCommit, TriggerEvent: "manual", WorkflowName: "engine",
-		ActorID: env.user.ID, Origin: audit.OriginAPI, IPAddress: "127.0.0.1", Now: time.Now().UTC(),
-	})
-	if err != nil {
-		t.Fatalf("CreateJob: %v", err)
-	}
-	if _, err := env.db.Exec(`UPDATE jobs SET status = 'passed', exit_code = 0, finished_at = ? WHERE id = ?`,
-		time.Now().UTC().Format(time.RFC3339Nano), job.ID); err != nil {
-		t.Fatalf("mark job passed: %v", err)
-	}
-	// Passing transition with wrapped and flat payloads via compiled rules.
+	// Default workflow has no ci_passed guard: transition succeeds without a passed job.
 	rec = env.request(t, http.MethodPatch, repoPath+"/metadata", env.token, map[string]any{
 		"fields": map[string]any{"status": "in-review", "priority": "high"},
 	})
