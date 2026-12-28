@@ -64,7 +64,9 @@ real CAD runtime, an external database, or network access.
   keyring continuity, restored DB/Git integrity, and restore audit. The
   wrapper `scripts/run_production_validation.py` runs documented stages in
   `.github/workflows/production-validation.yml`; default suite skips these
-  targets and remains hermetic.
+  targets and remains hermetic. Any PR that changes check-in, pull request, or
+  merge behavior must also run both `scripts/run_production_validation.py` and
+  `scripts/run_real_release_gate.py` and report their results.
 - Real Engine+FreeCAD release gate coverage:
   `internal/pdm/e2e/release_gate_test.go` skips by default and fails explicitly
   when `PARAMETRON_RELEASE_GATE=1` prerequisites are missing; when enabled it

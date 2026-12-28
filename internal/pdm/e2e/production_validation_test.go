@@ -177,6 +177,7 @@ func TestLoadSoakValidation(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 	project, repo := validationSetupProject(t, h, "load-project", "load-repo")
+	h.allowDirectDefaultBranchCheckins(t, "load-project")
 	if _, err := h.service.ReplaceTeamMembers(ctx, h.user, "load-project", "mechanical", service.ReplaceTeamMembersInput{UserIDs: []int64{h.user.ID}}, validationMeta()); err != nil {
 		t.Fatalf("assign load project owner to mechanical: %v", err)
 	}
