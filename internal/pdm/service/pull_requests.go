@@ -178,6 +178,9 @@ func (s *Service) AddPullRequestReview(ctx context.Context, actor model.User, re
 	default:
 		return model.WorkItemReview{}, model.NewErrorWithDetails("invalid_review", "review status must be approved, changes_requested, or commented", map[string]any{"status": status})
 	}
+	if status == "changes_requested" && actor.ID == pr.AuthorID {
+		return model.WorkItemReview{}, model.ErrSelfReviewNotAllowed
+	}
 	sourceHead, sourceExists, err := s.liveBranchHead(ctx, repo, pr.SourceBranch)
 	if err != nil {
 		return model.WorkItemReview{}, err
@@ -608,6 +611,15 @@ func (s *Service) ReleasePullRequest(
 	lastCheckinActorID, hasLastCheckinActor, err := s.store.LastCheckinActorID(ctx, repo.ID, sourceBranch)
 	if err != nil {
 		return model.WorkItem{}, model.NewError("storage_failed", "load last check-in actor failed")
+	}
+	changesBlockers, err := s.unresolvedChangesRequestedBlockers(ctx, repo, project, pr)
+	if err != nil {
+		return model.WorkItem{}, err
+	}
+	if len(changesBlockers) > 0 {
+		return model.WorkItem{}, model.NewErrorWithDetails("changes_requested_blocked", "pull request has unresolved changes-requested reviews", map[string]any{
+			"sourceHead": sourceHead, "unresolvedCount": len(changesBlockers), "blockers": changesBlockers,
+		})
 	}
 	configSolePolicyAdminException := false
 	if repo.IsConfigRepo {

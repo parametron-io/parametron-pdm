@@ -1677,7 +1677,10 @@ paths:
         `.parametron` approvals must reference the current source head.
         Approved reviews from the PR author return self_review_not_allowed
         except the audited sole active policy-admin exception on `.parametron`
-        PRs. `commented` reviews do not change an existing approval decision.
+        PRs. PR-author `changes_requested` reviews are always rejected with
+        self_review_not_allowed (no sole-policy-admin exception). `commented`
+        reviews do not change an existing approval or changes-requested
+        decision.
         Emits pr.review_submitted and, for approved, pr.approved events
         (sole-policy-admin exception is recorded in audit metadata).
       requestBody:
@@ -1694,7 +1697,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/PullRequestReview"
         "400":
-          description: Invalid review/status/commit or author self-approval (invalid_review, invalid_commit, self_review_not_allowed)
+          description: Invalid review/status/commit or author self-review (invalid_review, invalid_commit, self_review_not_allowed; self-review covers approved and changes_requested)
           content:
             application/json:
               schema:
@@ -1747,7 +1750,18 @@ paths:
         excluding disabled users and not counting instance-admin-only users.
         A sole active policy admin may use their own current-head approval
         with an audited solePolicyAdminException; the count is recomputed at
-        merge time. Comments do not override an approval decision. Text files use
+        merge time. Comments do not override an approval decision. After branch
+        locks and sourceHead resolution, unresolved valid changes_requested
+        decisions block release on normal and `.parametron` PRs even with
+        `needed: 0` or sufficient approvals, returning `changes_requested_blocked`
+        with `sourceHead`, `unresolvedCount`, and deterministic `blockers`
+        (`reviewerId`, `reviewerUsername`, `commitSha`) details. A reviewer's
+        later non-commented `approved` decision resolves their own earlier
+        request; comments never clear it. Author changes-requested rows,
+        disabled requesters, and requesters without current repo:approve are
+        ignored; the `.parametron` sole policy-admin exception does not bypass
+        an unresolved valid changes-requested blocker.
+        Text files use
         real three-way Git merge; binary content is copied from source when
         unconflicted. Conflicts return 409 merge_conflict with deterministic
         entries requiring explicit resolution source or target (never silent
@@ -1789,7 +1803,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: Merge conflict, approval requirement, workflow guard/transition failure, invalid state, branch busy, or stale base (merge_conflict, approval_required with structured details, workflow_guard_failed, invalid_work_item_state, branch_in_use, stale_base)
+          description: Merge conflict, approval or changes-requested blocker, workflow guard/transition failure, invalid state, branch busy, or stale base (merge_conflict, approval_required with structured details, changes_requested_blocked with reviewer/commit blockers, workflow_guard_failed, invalid_work_item_state, branch_in_use, stale_base)
           content:
             application/json:
               schema:
