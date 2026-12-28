@@ -120,6 +120,59 @@ func evaluateConfigRepoApproval(
 	return false, false, validCount
 }
 
+// unresolvedChangesRequestedBlockers returns the current unresolved
+// changes-requested review blockers for a PR. The latest non-commented
+// decision per reviewer is used, so a later same-reviewer approval resolves
+// that reviewer's earlier request while comments never clear it. Author
+// requests (legacy rows), disabled requesters, and requesters who no longer
+// have current repo:approve permission are ignored.
+func (s *Service) unresolvedChangesRequestedBlockers(
+	ctx context.Context,
+	repo model.Repository,
+	project model.Project,
+	pr model.WorkItem,
+) ([]map[string]any, error) {
+	_ = project
+	reviews, err := s.store.ListWorkItemReviews(ctx, pr.ID)
+	if err != nil {
+		return nil, wrapWorkItemStorage(err)
+	}
+	latestDecision := latestDecisionReviews(reviews)
+	blockers := make([]map[string]any, 0)
+	for _, reviewerID := range sortedReviewerIDs(latestDecision) {
+		review := latestDecision[reviewerID]
+		if review.Status != "changes_requested" {
+			continue
+		}
+		if reviewerID == pr.AuthorID {
+			continue
+		}
+		user, err := s.store.GetUserByID(ctx, reviewerID)
+		if err != nil {
+			if model.Code(err) == "user_not_found" {
+				continue
+			}
+			return nil, model.NewError("storage_failed", "load changes-requested reviewer failed")
+		}
+		if user.Disabled {
+			continue
+		}
+		decision, err := s.repoAccessDecisionForRepo(ctx, user, repo)
+		if err != nil {
+			return nil, wrapPolicyStorageError(err)
+		}
+		if !decision.allows(PermissionRepoApprove) {
+			continue
+		}
+		blockers = append(blockers, map[string]any{
+			"reviewerId":       reviewerID,
+			"reviewerUsername": user.Username,
+			"commitSha":        review.CommitSHA,
+		})
+	}
+	return blockers, nil
+}
+
 func (s *Service) approvalReviewerEligible(ctx context.Context, repo model.Repository, project model.Project, approvalTeam string, reviewerID int64) (bool, error) {
 	isOwner := reviewerID == project.OwnerID
 	if !isOwner {

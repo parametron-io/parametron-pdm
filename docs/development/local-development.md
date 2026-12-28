@@ -981,7 +981,12 @@ normal repository's default branch is rejected with
 `default_branch_checkin_blocked` (HTTP 409) after the per-branch lock when the
 effective approval policy requires `needed >= 1` (including legacy fallback);
 empty-repo first check-ins, non-default branches, and `needed: 0` remain
-allowed, and completed idempotency-key replays return the original result. Events include
+allowed, and completed idempotency-key replays return the original result. After branch
+locks, valid unresolved `changes_requested` reviews block release with
+`changes_requested_blocked` (reviewer/commit blocker details) on normal and
+`.parametron` PRs even with `needed: 0` or sufficient approvals; a same-reviewer
+later approval resolves it, comments never clear it, author/disabled/no-permission
+requesters are ignored, and the sole policy-admin exception does not bypass it. Events include
 `repo.first_checkin`, `manual.transition`, `pr.approved`,
 `issue.opened`, `issue.field_changed`, `issue.sub_issues_completed`,
 `pr.opened`, `pr.review_submitted`, `pr.ci_completed`, and `pr.merged`; PR
