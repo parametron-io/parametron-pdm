@@ -174,12 +174,24 @@ func (s *Service) checkWorkflowGuards(ctx context.Context, gc workflowGuardConte
 			if gc.ignoreOwn {
 				excludeOwner = gc.actor.ID
 			}
-			active, err := s.store.HasActiveLocks(ctx, gc.repo.ID, excludeOwner, gc.now)
+			activeLocks, err := s.store.ListActiveLocks(ctx, gc.repo.ID, excludeOwner, gc.now)
 			if err != nil {
 				return nil, model.NewError("storage_failed", "check repository locks failed")
 			}
-			if active {
-				failures = append(failures, workflowGuardFailure{Guard: guard, Details: map[string]any{"activeLocks": true}})
+			if len(activeLocks) > 0 {
+				locks := make([]map[string]any, 0, len(activeLocks))
+				for _, lock := range activeLocks {
+					entry := map[string]any{
+						"path": lock.Path, "ownerId": lock.OwnerID, "lockGroupId": lock.LockGroupID,
+					}
+					if lock.ExpiresAt != nil {
+						entry["expiresAt"] = *lock.ExpiresAt
+					}
+					locks = append(locks, entry)
+				}
+				failures = append(failures, workflowGuardFailure{Guard: guard, Details: map[string]any{
+					"activeLocks": true, "activeLockCount": len(activeLocks), "locks": locks,
+				}})
 			}
 		case "ci_passed":
 			workItemID := int64(0)
@@ -351,6 +363,34 @@ func (s *Service) recordWorkflowGuardFailure(
 	return nil
 }
 
+func (s *Service) recordWorkflowGuardFailureFromBlocker(
+	ctx context.Context,
+	repoID, actorID int64,
+	blocker model.PullRequestBlocker,
+	meta RequestMeta,
+	now time.Time,
+) error {
+	metadata := map[string]any{}
+	for _, key := range []string{"workflow", "event", "rule", "guard", "failedGuards", "details"} {
+		if value, ok := blocker.Details[key]; ok {
+			metadata[key] = value
+		}
+	}
+	if err := s.store.RecordAuditEvent(ctx, audit.Event{
+		Action:    "workflow.guard_failed",
+		ActorID:   audit.Ptr(actorID),
+		ScopeType: audit.ScopeRepo,
+		ScopeID:   audit.Ptr(repoID),
+		Origin:    normalizeMetaOrigin(meta),
+		IPAddress: meta.IPAddress,
+		Metadata:  metadata,
+		CreatedAt: now,
+	}); err != nil {
+		return model.NewError("storage_failed", "record workflow guard failure failed")
+	}
+	return nil
+}
+
 func (s *Service) validateRepoWorkflowFieldValue(
 	ctx context.Context,
 	wctx workItemContext,
@@ -383,6 +423,7 @@ func (s *Service) evaluateRepoWorkflowRules(
 	now time.Time,
 	ignoreOwnLocks bool,
 	workItem *model.WorkItem,
+	recordGuardFailures bool,
 ) ([]workflowAppliedRule, []audit.Event, error) {
 	applied := make([]workflowAppliedRule, 0)
 	events := make([]audit.Event, 0)
@@ -407,8 +448,10 @@ func (s *Service) evaluateRepoWorkflowRules(
 			return applied, events, err
 		}
 		if len(failures) > 0 {
-			if err := s.recordWorkflowGuardFailure(ctx, "repo-lifecycle", event, rule.Name, failures, wctx.repo.ID, actor.ID, meta, now); err != nil {
-				return applied, events, err
+			if recordGuardFailures {
+				if err := s.recordWorkflowGuardFailure(ctx, "repo-lifecycle", event, rule.Name, failures, wctx.repo.ID, actor.ID, meta, now); err != nil {
+					return applied, events, err
+				}
 			}
 			return applied, events, workflowGuardError("repo-lifecycle", event, rule.Name, failures)
 		}
@@ -538,6 +581,7 @@ func (s *Service) evaluateIssuePRWorkflowRules(
 	actor model.User,
 	meta RequestMeta,
 	now time.Time,
+	recordGuardFailures bool,
 ) (issuePRWorkflowOutcome, error) {
 	working := copyRawMap(item.Fields)
 	if working == nil {
@@ -573,8 +617,10 @@ func (s *Service) evaluateIssuePRWorkflowRules(
 			return outcome, err
 		}
 		if len(failures) > 0 {
-			if err := s.recordWorkflowGuardFailure(ctx, "issues-pr", event, rule.Name, failures, wctx.repo.ID, actor.ID, meta, now); err != nil {
-				return outcome, err
+			if recordGuardFailures {
+				if err := s.recordWorkflowGuardFailure(ctx, "issues-pr", event, rule.Name, failures, wctx.repo.ID, actor.ID, meta, now); err != nil {
+					return outcome, err
+				}
 			}
 			return outcome, workflowGuardError("issues-pr", event, rule.Name, failures)
 		}
@@ -768,7 +814,7 @@ func (s *Service) processIssuePRWorkflowEvent(
 	meta RequestMeta,
 	now time.Time,
 ) (model.WorkItem, issuePRWorkflowOutcome, error) {
-	outcome, err := s.evaluateIssuePRWorkflowRules(ctx, wctx, item, event, actor, meta, now)
+	outcome, err := s.evaluateIssuePRWorkflowRules(ctx, wctx, item, event, actor, meta, now, true)
 	if err != nil {
 		return item, outcome, err
 	}
@@ -804,7 +850,7 @@ func (s *Service) processFirstCheckinWorkflow(ctx context.Context, repo model.Re
 		return err
 	}
 	working := copyRawMap(before)
-	_, events, err := s.evaluateRepoWorkflowRules(ctx, wctx, "repo.first_checkin", working, actor, meta, now, true, nil)
+	_, events, err := s.evaluateRepoWorkflowRules(ctx, wctx, "repo.first_checkin", working, actor, meta, now, true, nil, true)
 	if err != nil {
 		if model.Code(err) == "workflow_guard_failed" {
 			return nil
@@ -916,7 +962,7 @@ func (s *Service) processJobCIWorkflow(ctx context.Context, job model.Job, meta 
 		return
 	}
 	now := time.Now().UTC()
-	outcome, err := s.evaluateIssuePRWorkflowRules(ctx, wctx, hydrated, "pr.ci_completed", model.User{}, meta, now)
+	outcome, err := s.evaluateIssuePRWorkflowRules(ctx, wctx, hydrated, "pr.ci_completed", model.User{}, meta, now, true)
 	if err != nil {
 		return
 	}

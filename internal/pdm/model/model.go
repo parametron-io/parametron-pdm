@@ -1197,6 +1197,7 @@ type WorkItem struct {
 	CreatedAt     string                     `json:"created_at"`
 	UpdatedAt     string                     `json:"updated_at"`
 	ClosedAt      *string                    `json:"closed_at,omitempty"`
+	Mergeability  *PullRequestMergeability   `json:"mergeability,omitempty"`
 }
 
 // RepoTreeEntry is one read-only repository tree file or directory entry.
@@ -1382,9 +1383,26 @@ type PullRequestReviewRequest struct {
 
 // MergeConflict is one deterministic hybrid merge conflict entry.
 type MergeConflict struct {
-	Path   string `json:"path"`
-	Kind   string `json:"kind"`
-	Reason string `json:"reason"`
+	Path                   string   `json:"path"`
+	Kind                   string   `json:"kind"`
+	Reason                 string   `json:"reason"`
+	ResolvableByResolution bool     `json:"resolvable_by_resolution"`
+	ResolutionOptions      []string `json:"resolution_options,omitempty"`
+}
+
+// PullRequestBlocker is one ordered mergeability blocker with a stable code
+// and deterministic details.
+type PullRequestBlocker struct {
+	Code    string         `json:"code"`
+	Message string         `json:"message"`
+	Details map[string]any `json:"details,omitempty"`
+}
+
+// PullRequestMergeability is the PDM-computed merger checklist for one open
+// pull request detail response.
+type PullRequestMergeability struct {
+	Mergeable bool                 `json:"mergeable"`
+	Blockers  []PullRequestBlocker `json:"blockers"`
 }
 
 // WorkItemRelation is one directed typed relation between work items.

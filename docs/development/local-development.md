@@ -1014,7 +1014,13 @@ are tracked in migration 0020 request/dismissal tables, approval counting and
 `policy:admin` no longer block. Legacy compiled-policy migration and recovery of
 a repository stuck at `done` read-only after approval are documented in
 [Legacy Policy Migration Guide](legacy-policy-migration.md); migration is always
-performed through a `.parametron` config PR with no silent rewrite. Events include
+performed through a `.parametron` config PR with no silent rewrite. Open PR
+detail responses include PDM-computed `mergeability` blockers from the same
+shared evaluator used by release (fixed order: archived, read-only, forbidden,
+branch missing/in-use, changes requested, approval, workflow guards with
+rule/guard and `locks_empty` active-lock context, resolvable merge conflict);
+closed/released PRs omit mergeability, lists never compute it, reads write
+nothing, and release re-evaluates everything under branch locks. Events include
 `repo.first_checkin`, `manual.transition`, `pr.approved`,
 `issue.opened`, `issue.field_changed`, `issue.sub_issues_completed`,
 `pr.opened`, `pr.review_submitted`, `pr.ci_completed`, and `pr.merged`; PR

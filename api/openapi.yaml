@@ -1605,7 +1605,24 @@ paths:
       - $ref: "#/components/parameters/workItemNumber"
     get:
       operationId: getPullRequest
-      summary: Get one pull request with live head SHA and reviews
+      summary: Get one pull request with live head SHA, reviews, and mergeability
+      description: |
+        Returns the hydrated pull request detail. Open PRs include a
+        view-independent-plus-viewer-specific `mergeability` object computed
+        with the same shared evaluator as release: deterministic blockers in
+        fixed order (repository_archived, repository_read_only, forbidden,
+        branch_not_found, branch_in_use, changes_requested_blocked,
+        approval_required, workflow_guard_failed, merge_conflict) and
+        `mergeable: true` with an empty list when ready. A viewer without merge
+        permission sees a `forbidden` blocker while still reading all other
+        blockers. Config-repo approval blockers report real `staleApprovals`
+        and `ineligibleApprovals` counts. Workflow guard blockers include
+        workflow/event/rule/guard/failedGuards context and active-lock context
+        for `locks_empty`; resolvable merge conflicts include
+        `resolvable_by_resolution`/`resolution_options`. Closed/released PRs
+        omit mergeability; PR list responses never compute or include
+        mergeability or conflicts; every read performs no ref, PR, metadata,
+        audit, notification, or object-store writes.
       responses:
         "200":
           description: Pull request WorkItem
@@ -1818,7 +1835,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: Merge conflict, approval or changes-requested blocker, workflow guard/transition failure, invalid state, branch busy, or stale base (merge_conflict, approval_required with structured details, changes_requested_blocked with reviewer/commit blockers, workflow_guard_failed, invalid_work_item_state, branch_in_use, stale_base)
+          description: Merge conflict (resolvable_by_resolution marker and resolution_options), approval or changes-requested blocker, repository read-only/archived state, workflow guard/transition failure with rule/guard context, invalid state, branch busy, or stale base (merge_conflict, approval_required, changes_requested_blocked, repository_read_only, repository_archived, workflow_guard_failed, invalid_work_item_state, branch_in_use, stale_base)
           content:
             application/json:
               schema:
@@ -6201,7 +6218,7 @@ components:
           description: Required when hybrid merge reports conflicts; never applied silently
     MergeConflict:
       type: object
-      required: [path, kind, reason]
+      required: [path, kind, reason, resolvable_by_resolution]
       properties:
         path:
           type: string
@@ -6210,6 +6227,37 @@ components:
           enum: [text, binary, file, branch]
         reason:
           type: string
+        resolvable_by_resolution:
+          type: boolean
+          description: True when release can proceed by supplying resolution source or target
+        resolution_options:
+          type: array
+          items:
+            type: string
+            enum: [source, target]
+    PullRequestBlocker:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: Stable blocker code aligned with release error codes (repository_archived, repository_read_only, forbidden, branch_not_found, branch_in_use, changes_requested_blocked, approval_required, workflow_guard_failed, merge_conflict)
+        message:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+    PullRequestMergeability:
+      type: object
+      required: [mergeable, blockers]
+      properties:
+        mergeable:
+          type: boolean
+        blockers:
+          type: array
+          description: Ordered deterministic blockers; workflow_guard_failed entries include workflow, event, rule, guard, failedGuards and guard details (including locks_empty active lock context)
+          items:
+            $ref: "#/components/schemas/PullRequestBlocker"
     Notification:
       type: object
       required: [id, project_id, recipient_user_id, event_type, target_type, target_id, summary_payload, is_read, created_at]
@@ -6603,6 +6651,9 @@ components:
         closed_at:
           type: string
           format: date-time
+        mergeability:
+          $ref: "#/components/schemas/PullRequestMergeability"
+          description: Presence only on open pull request detail responses; never present in list responses or closed/released PRs
     WorkItemAttachmentRequest:
       type: object
       additionalProperties: false

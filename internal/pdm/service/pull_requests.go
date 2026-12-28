@@ -134,16 +134,37 @@ func (s *Service) ListPullRequests(ctx context.Context, actor model.User, repoID
 	return s.ListWorkItems(ctx, actor, repoID, WorkItemListFilter{Kind: "pr", State: state})
 }
 
-// GetPullRequest loads one pull request by number.
+// GetPullRequest loads one pull request by number. Detail responses include
+// mergeability only for open PRs; closed/released PRs skip all mergeability
+// computation. Reads never mutate state.
 func (s *Service) GetPullRequest(ctx context.Context, actor model.User, repoID int64, number int) (model.WorkItem, error) {
-	item, err := s.GetWorkItem(ctx, actor, repoID, number)
+	wctx, err := s.loadWorkItemContext(ctx, actor, repoID, PermissionWorkItemsRead)
 	if err != nil {
 		return model.WorkItem{}, err
 	}
-	if item.Kind != "pr" {
+	if number <= 0 {
+		return model.WorkItem{}, model.ErrWorkItemNotFound
+	}
+	pr, err := s.store.GetWorkItemByNumber(ctx, wctx.repo.ID, number)
+	if err != nil {
+		return model.WorkItem{}, wrapWorkItemStorage(err)
+	}
+	if pr.Kind != "pr" {
 		return model.WorkItem{}, model.NewErrorWithDetails("invalid_pull_request", "work item is not a pull request", map[string]any{"number": number})
 	}
-	return item, nil
+	hydrated, err := s.hydrateWorkItem(ctx, pr)
+	if err != nil {
+		return model.WorkItem{}, err
+	}
+	if hydrated.State != "open" {
+		return hydrated, nil
+	}
+	evaluation, err := s.evaluateMergeReadiness(ctx, actor, wctx.repo, wctx.project, wctx.access, wctx.compiled, hydrated, "", RequestMeta{})
+	if err != nil {
+		return model.WorkItem{}, err
+	}
+	hydrated.Mergeability = buildMergeabilityResponse(evaluation.Blockers)
+	return hydrated, nil
 }
 
 // AddPullRequestReview records a review with repo:approve permission (and
@@ -249,7 +270,7 @@ func (s *Service) AddPullRequestReview(ctx context.Context, actor model.User, re
 			return model.WorkItemReview{}, err
 		}
 		repoWorking = copyRawMap(repoBefore)
-		_, repoEvents, err = s.evaluateRepoWorkflowRules(ctx, wctx, "pr.approved", repoWorking, actor, meta, now, false, &pr)
+		_, repoEvents, err = s.evaluateRepoWorkflowRules(ctx, wctx, "pr.approved", repoWorking, actor, meta, now, false, &pr, true)
 		if err != nil {
 			return model.WorkItemReview{}, err
 		}
@@ -361,6 +382,7 @@ func (s *Service) planHybridMerge(
 	ctx context.Context,
 	repoDir string,
 	baseHead, targetHead, sourceHead, resolution string,
+	writeMergedObjects bool,
 ) ([]gitstore.CommitChange, []store.CheckinObject, []model.MergeConflict, error) {
 	baseFiles, err := gitstore.ListTreeFiles(ctx, repoDir, baseHead)
 	if err != nil {
@@ -454,8 +476,10 @@ func (s *Service) planHybridMerge(
 						sum := sha256.Sum256(merged)
 						digest := hex.EncodeToString(sum[:])
 						if digest != target.sha256 {
-							if _, err := s.objects.Put(ctx, digest, bytes.NewReader(merged)); err != nil {
-								return nil, nil, nil, model.NewError("storage_failed", "store merged content failed")
+							if writeMergedObjects {
+								if _, err := s.objects.Put(ctx, digest, bytes.NewReader(merged)); err != nil {
+									return nil, nil, nil, model.NewError("storage_failed", "store merged content failed")
+								}
 							}
 							changes = append(changes, gitstore.CommitChange{Path: path, Action: string(model.ActionModify), Content: merged, SHA256: digest})
 							objectSizes[digest] = int64(len(merged))
@@ -476,7 +500,10 @@ func (s *Service) planHybridMerge(
 				conflictKind = "file"
 			}
 			if resolution == "" {
-				conflicts = append(conflicts, model.MergeConflict{Path: path, Kind: conflictKind, Reason: conflictReason})
+				conflicts = append(conflicts, model.MergeConflict{
+					Path: path, Kind: conflictKind, Reason: conflictReason,
+					ResolvableByResolution: true, ResolutionOptions: []string{"source", "target"},
+				})
 				continue
 			}
 			chosen := source
@@ -514,19 +541,16 @@ func (s *Service) ReleasePullRequest(
 	input ReleasePullRequestInput,
 	meta RequestMeta,
 ) (model.WorkItem, error) {
-	repo, project, decision, err := s.repoAccessForID(ctx, actor, repoID)
-	if err != nil {
-		return model.WorkItem{}, err
-	}
-	if repo.IsConfigRepo {
-		if !decision.allows(PermissionRepoApprove) || !decision.allows(PermissionPolicyAdmin) {
-			return model.WorkItem{}, model.ErrForbidden
-		}
-	} else if !decision.allows(PermissionRepoCheckin) {
-		return model.WorkItem{}, model.ErrForbidden
-	}
 	if number <= 0 {
 		return model.WorkItem{}, model.ErrWorkItemNotFound
+	}
+	resolution := strings.TrimSpace(input.Resolution)
+	if resolution != "" && resolution != "source" && resolution != "target" {
+		return model.WorkItem{}, model.NewErrorWithDetails("invalid_resolution", "resolution must be source or target", map[string]any{"resolution": resolution})
+	}
+	repo, err := s.store.GetRepositoryByID(ctx, repoID)
+	if err != nil {
+		return model.WorkItem{}, err
 	}
 	pr, err := s.store.GetWorkItemByNumber(ctx, repo.ID, number)
 	if err != nil {
@@ -537,10 +561,6 @@ func (s *Service) ReleasePullRequest(
 	}
 	if pr.State != "open" {
 		return model.WorkItem{}, model.NewErrorWithDetails("invalid_work_item_state", "only open pull requests can be released", map[string]any{"state": pr.State})
-	}
-	resolution := strings.TrimSpace(input.Resolution)
-	if resolution != "" && resolution != "source" && resolution != "target" {
-		return model.WorkItem{}, model.NewErrorWithDetails("invalid_resolution", "resolution must be source or target", map[string]any{"resolution": resolution})
 	}
 	sourceBranch := strings.TrimSpace(pr.SourceBranch)
 	targetBranch := strings.TrimSpace(pr.TargetBranch)
@@ -553,26 +573,9 @@ func (s *Service) ReleasePullRequest(
 	if sourceBranch == targetBranch {
 		return model.WorkItem{}, model.NewError("invalid_pull_request", "source and target branches must differ")
 	}
-	if repo.IsConfigRepo {
-		if targetBranch != repo.DefaultBranch {
-			return model.WorkItem{}, model.NewErrorWithDetails("invalid_pull_request", "config repository pull requests must target the default branch", map[string]any{"targetBranch": targetBranch})
-		}
+	if repo.IsConfigRepo && targetBranch != repo.DefaultBranch {
+		return model.WorkItem{}, model.NewErrorWithDetails("invalid_pull_request", "config repository pull requests must target the default branch", map[string]any{"targetBranch": targetBranch})
 	}
-
-	compiled, err := s.loadCompiledPolicy(ctx, project.ID)
-	if err != nil {
-		return model.WorkItem{}, wrapPolicyStorageError(err)
-	}
-	wctx := workItemContext{repo: repo, project: project, compiled: compiled, access: decision}
-	hydratedPR, err := s.hydrateWorkItem(ctx, pr)
-	if err != nil {
-		return model.WorkItem{}, err
-	}
-	workflowOutcome, err := s.evaluateIssuePRWorkflowRules(ctx, wctx, hydratedPR, "pr.merged", actor, meta, time.Now().UTC())
-	if err != nil {
-		return model.WorkItem{}, err
-	}
-
 	lockKeys := []string{
 		fmt.Sprintf("%d/%s", repo.ID, sourceBranch),
 		fmt.Sprintf("%d/%s", repo.ID, targetBranch),
@@ -588,109 +591,59 @@ func (s *Service) ReleasePullRequest(
 		}
 	}()
 
-	sourceHead, sourceExists, err := s.liveBranchHead(ctx, repo, sourceBranch)
+	// Re-read and re-check every merge condition under the source/target branch
+	// locks; never trust an earlier mergeability computation.
+	repo, project, decision, err := s.repoAccessForID(ctx, actor, repoID)
 	if err != nil {
 		return model.WorkItem{}, err
 	}
-	if !sourceExists || sourceHead == "" {
-		return model.WorkItem{}, model.NewErrorWithDetails("branch_not_found", "source branch does not exist or has no commits", map[string]any{"branch": sourceBranch})
+	compiled, err := s.loadCompiledPolicy(ctx, project.ID)
+	if err != nil {
+		return model.WorkItem{}, wrapPolicyStorageError(err)
 	}
-	targetHead, targetExists, err := s.liveBranchHead(ctx, repo, targetBranch)
+	pr, err = s.store.GetWorkItemByNumber(ctx, repo.ID, number)
+	if err != nil {
+		return model.WorkItem{}, wrapWorkItemStorage(err)
+	}
+	if pr.Kind != "pr" {
+		return model.WorkItem{}, model.NewErrorWithDetails("invalid_pull_request", "work item is not a pull request", map[string]any{"number": number})
+	}
+	if pr.State != "open" {
+		return model.WorkItem{}, model.NewErrorWithDetails("invalid_work_item_state", "only open pull requests can be released", map[string]any{"state": pr.State})
+	}
+	if strings.TrimSpace(pr.SourceBranch) != sourceBranch || strings.TrimSpace(pr.TargetBranch) != targetBranch {
+		return model.WorkItem{}, model.NewError("invalid_pull_request", "pull request branches changed while releasing; retry")
+	}
+	hydratedPR, err := s.hydrateWorkItem(ctx, pr)
 	if err != nil {
 		return model.WorkItem{}, err
 	}
-	if !targetExists || targetHead == "" {
-		return model.WorkItem{}, model.NewErrorWithDetails("branch_not_found", "target branch does not exist or has no commits", map[string]any{"branch": targetBranch})
-	}
-	hasPrepared, err := s.store.HasPreparedCheckinIntentForBranch(ctx, repo.ID, sourceBranch)
-	if err != nil {
-		return model.WorkItem{}, model.NewError("storage_failed", "check source branch intents failed")
-	}
-	if hasPrepared {
-		return model.WorkItem{}, model.ErrBranchInUse
-	}
-	lastCheckinActorID, hasLastCheckinActor, err := s.store.LastCheckinActorID(ctx, repo.ID, sourceBranch)
-	if err != nil {
-		return model.WorkItem{}, model.NewError("storage_failed", "load last check-in actor failed")
-	}
-	changesBlockers, err := s.unresolvedChangesRequestedBlockers(ctx, repo, pr)
+	evaluation, err := s.evaluateMergeReadiness(ctx, actor, repo, project, decision, compiled, hydratedPR, resolution, meta)
 	if err != nil {
 		return model.WorkItem{}, err
 	}
-	if len(changesBlockers) > 0 {
-		return model.WorkItem{}, model.NewErrorWithDetails("changes_requested_blocked", "pull request has unresolved changes-requested reviews", map[string]any{
-			"sourceHead": sourceHead, "unresolvedCount": len(changesBlockers), "blockers": changesBlockers,
-		})
-	}
-	configSolePolicyAdminException := false
-	if repo.IsConfigRepo {
-		reviews, err := s.store.ListWorkItemReviews(ctx, pr.ID)
-		if err != nil {
-			return model.WorkItem{}, wrapWorkItemStorage(err)
-		}
-		activeAdmins, err := s.activePolicyAdminUserIDs(ctx, compiled, project)
-		if err != nil {
-			return model.WorkItem{}, err
-		}
-		effective, err := s.effectiveApprovalPolicyForProject(ctx, project.ID)
-		if err != nil {
-			return model.WorkItem{}, err
-		}
-		required := effective.Needed
-		if required < 1 {
-			required = 1
-		}
-		approved, soleException, validCount := evaluateConfigRepoApproval(
-			reviews, pr.AuthorID, actor.ID, lastCheckinActorID, hasLastCheckinActor,
-			sourceHead, activeAdmins, required,
-		)
-		if !approved {
-			details := map[string]any{
-				"required":            required,
-				"valid":               validCount,
-				"missing":             required - validCount,
-				"ineligibleApprovals": 0,
-				"defaulted":           effective.Defaulted,
+	if len(evaluation.Blockers) > 0 {
+		first := evaluation.Blockers[0]
+		if first.Code == "workflow_guard_failed" {
+			if err := s.recordWorkflowGuardFailureFromBlocker(ctx, repo.ID, actor.ID, first, meta, time.Now().UTC()); err != nil {
+				return model.WorkItem{}, err
 			}
-			if effective.Reason != "" {
-				details["reason"] = effective.Reason
-			}
-			return model.WorkItem{}, model.NewErrorWithDetails("approval_required", "config repository pull request requires approved policy-admin reviews", details)
 		}
-		configSolePolicyAdminException = soleException
-	} else {
-		approved, blockers, err := s.evaluateNormalRepoApproval(ctx, repo, project, pr, sourceHead)
-		if err != nil {
-			return model.WorkItem{}, err
-		}
-		if !approved {
-			return model.WorkItem{}, model.NewErrorWithDetails("approval_required", "pull request requires additional valid approvals", blockers)
-		}
+		return model.WorkItem{}, blockerDomainError(first)
 	}
+	sourceHead, targetHead, baseHead := evaluation.SourceHead, evaluation.TargetHead, evaluation.BaseHead
+	configSolePolicyAdminException := evaluation.ConfigSolePolicyAdminException
+	repoWorkflowApplied := evaluation.RepoWorkflowApplied
+	repoBefore := evaluation.RepoBefore
+	repoWorking := evaluation.RepoWorking
+	repoRuleEvents := evaluation.RepoRuleEvents
+	workflowOutcome := evaluation.IssueWorkflowOutcome
+	wctx := workItemContext{repo: repo, project: project, compiled: compiled, access: decision}
 	now := time.Now().UTC()
-	repoWorkflowApplied := false
-	var repoBefore, repoWorking map[string]json.RawMessage
-	var repoRuleEvents []audit.Event
-	if targetBranch == repo.DefaultBranch {
-		repoBefore, err = s.loadEffectiveRepoMetadata(ctx, repo.ID, compiled)
-		if err != nil {
-			return model.WorkItem{}, err
-		}
-		repoWorking = copyRawMap(repoBefore)
-		_, repoRuleEvents, err = s.evaluateRepoWorkflowRules(ctx, wctx, "pr.merged", repoWorking, actor, meta, now, false, &pr)
-		if err != nil {
-			return model.WorkItem{}, err
-		}
-		repoWorkflowApplied = true
-	}
 	repoDir := gitstore.BarePath(s.gitRoot, repo.ID)
-	baseHead, err := gitstore.MergeBase(ctx, repoDir, targetHead, sourceHead)
-	if err != nil {
-		return model.WorkItem{}, model.NewError("storage_failed", "compute merge base failed")
-	}
 	if baseHead == "" {
 		return model.WorkItem{}, model.NewErrorWithDetails("merge_conflict", "source and target branches have no common ancestor", map[string]any{
-			"conflicts": []model.MergeConflict{{Path: "", Kind: "branch", Reason: "no_merge_base"}},
+			"conflicts": []model.MergeConflict{{Path: "", Kind: "branch", Reason: "no_merge_base", ResolvableByResolution: false}},
 		})
 	}
 
@@ -712,7 +665,7 @@ func (s *Service) ReleasePullRequest(
 		mergeCommit = sourceHead
 		mergeType = "fast_forward"
 	default:
-		changes, mergedObjects, conflicts, err := s.planHybridMerge(ctx, repoDir, baseHead, targetHead, sourceHead, resolution)
+		changes, mergedObjects, conflicts, err := s.planHybridMerge(ctx, repoDir, baseHead, targetHead, sourceHead, resolution, true)
 		if err != nil {
 			return model.WorkItem{}, err
 		}

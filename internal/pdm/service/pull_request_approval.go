@@ -73,6 +73,14 @@ func sortedReviewerIDs(decisions map[int64]model.WorkItemReview) []int64 {
 	return ids
 }
 
+// approvalEvaluation is the shared structured result of approval counting for
+// both normal and `.parametron` repositories.
+type approvalEvaluation struct {
+	Approved                 bool
+	SolePolicyAdminException bool
+	Details                  map[string]any
+}
+
 // evaluateConfigRepoApproval evaluates the .parametron config-repository
 // approval rule at merge time. Latest non-comment review decision per reviewer
 // is used (a comment never changes an established decision). A normal approval
@@ -87,37 +95,61 @@ func evaluateConfigRepoApproval(
 	sourceHead string,
 	activeAdmins map[int64]struct{},
 	required int,
-) (approved bool, solePolicyAdminException bool, validCount int) {
+	defaulted bool,
+	reason string,
+) approvalEvaluation {
 	if required < 1 {
 		required = 1
 	}
 	latestDecision := latestDecisionReviews(reviews)
+	validCount := 0
+	staleCount := 0
+	ineligibleCount := 0
 	for _, reviewerID := range sortedReviewerIDs(latestDecision) {
 		review := latestDecision[reviewerID]
+		if review.Status != "approved" {
+			continue
+		}
+		if review.CommitSHA != sourceHead {
+			staleCount++
+			continue
+		}
 		if reviewerID == authorID {
+			ineligibleCount++
 			continue
 		}
 		if hasLastCheckinActor && reviewerID == lastCheckinActorID {
+			ineligibleCount++
 			continue
 		}
-		if review.Status != "approved" || review.CommitSHA != sourceHead {
+		if _, active := activeAdmins[reviewerID]; !active {
+			ineligibleCount++
 			continue
 		}
-		if _, active := activeAdmins[reviewerID]; active {
-			validCount++
-		}
+		validCount++
 	}
 	if validCount >= required {
-		return true, false, validCount
+		return approvalEvaluation{Approved: true}
 	}
 	if actorID == authorID && len(activeAdmins) == 1 {
 		if _, active := activeAdmins[actorID]; active {
 			if review, exists := latestDecision[actorID]; exists && review.Status == "approved" && review.CommitSHA == sourceHead {
-				return true, true, validCount
+				return approvalEvaluation{Approved: true, SolePolicyAdminException: true}
 			}
 		}
 	}
-	return false, false, validCount
+	details := map[string]any{
+		"required":            required,
+		"valid":               validCount,
+		"missing":             required - validCount,
+		"staleApprovals":      staleCount,
+		"ineligibleApprovals": ineligibleCount,
+		"defaulted":           defaulted,
+	}
+	if reason != "" {
+		details["reason"] = reason
+	}
+	return approvalEvaluation{Details: details}
 }
 
 type changesRequestedBlocker struct {

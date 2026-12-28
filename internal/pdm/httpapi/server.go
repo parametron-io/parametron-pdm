@@ -1047,7 +1047,7 @@ func statusForCode(code string) int {
 		"sync_up_to_date", "sync_plan_not_pending", "sync_base_invalid", "webhook_endpoint_exists",
 		"user_exists", "runner_exists", "runner_not_online",
 		"attachment_exists", "attachment_object_missing",
-		"force_required", "config_repo_protected", "project_archived", "repository_archived",
+		"force_required", "config_repo_protected", "project_archived", "repository_archived", "repository_read_only",
 		"repository_has_active_locks", "repository_has_active_jobs", "repository_has_open_pull_requests",
 		"project_has_active_locks", "project_has_active_jobs", "project_has_open_pull_requests":
 		return http.StatusConflict

@@ -183,7 +183,7 @@ func (s *Service) UpdateRepositoryMetadata(
 				ruleWorking[key] = append(json.RawMessage(nil), raw...)
 			}
 		}
-		applied, events, err := s.evaluateRepoWorkflowRules(ctx, wctx, "manual.transition", ruleWorking, actor, meta, now, false, nil)
+		applied, events, err := s.evaluateRepoWorkflowRules(ctx, wctx, "manual.transition", ruleWorking, actor, meta, now, false, nil, true)
 		if err != nil {
 			return RepositoryMetadata{}, err
 		}
