@@ -51,8 +51,8 @@ func TestMigrateCreatesCoreSchemaAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&applied); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if applied != 21 {
-		t.Fatalf("schema_migrations count = %d, want 21", applied)
+	if applied != 22 {
+		t.Fatalf("schema_migrations count = %d, want 22", applied)
 	}
 }
 
@@ -174,6 +174,83 @@ func TestMigration0021UpgradesLegacySchemaWithMergeIntents(t *testing.T) {
 	var legacyUsers int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE username = 'legacy-user'`).Scan(&legacyUsers); err != nil || legacyUsers != 1 {
 		t.Fatalf("legacy user preserved count=%d err=%v", legacyUsers, err)
+	}
+}
+
+func TestMigration0022UpgradesLegacyNotificationDedupKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy-0021.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open legacy DB: %v", err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	versions, err := ExpectedMigrationVersions()
+	if err != nil || len(versions) < 2 {
+		t.Fatalf("ExpectedMigrationVersions = %v err=%v", versions, err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatalf("create legacy schema_migrations: %v", err)
+	}
+	for _, version := range versions[:len(versions)-1] {
+		content, readErr := migrationFS.ReadFile("migrations/" + version)
+		if readErr != nil {
+			t.Fatalf("read migration %s: %v", version, readErr)
+		}
+		if _, execErr := db.ExecContext(ctx, string(content)); execErr != nil {
+			t.Fatalf("apply legacy migration %s: %v", version, execErr)
+		}
+		if _, insertErr := db.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`, version, "2026-01-01T00:00:00Z"); insertErr != nil {
+			t.Fatalf("record legacy migration %s: %v", version, insertErr)
+		}
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO users (username, email, password_hash, is_instance_admin, created_at)
+		 VALUES ('legacy-user', 'legacy-user@example.test', 'hash', 0, '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("seed legacy user: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO projects (slug, name, owner_id, visibility, created_at)
+		 VALUES ('legacy-proj', 'Legacy', 1, 'private', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("seed legacy project: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO notification_outbox
+			(project_id, event_type, dedup_key, payload_json, debounce_until, status, retry_count, last_error, created_at, updated_at)
+		 VALUES
+			(1, 'pr.merged', 'project:1:rule:pr-updates:event:pr.merged:actor:1:target:work_item:1',
+			 '{"event_type":"pr.merged","project_id":1,"repo_id":7,"actor_id":1,"target_type":"work_item","target_id":"1","rule_name":"pr-updates"}',
+			 '2026-01-01T00:00:45Z', 'pending', 0, '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+			(1, 'project.updated', 'project:1:rule:project-updates:event:project.updated:actor:1:target:project:1',
+			 '{"event_type":"project.updated","project_id":1,"actor_id":1,"target_type":"project","target_id":"1","rule_name":"project-updates"}',
+			 '2026-01-01T00:00:45Z', 'pending', 0, '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("seed legacy outbox rows: %v", err)
+	}
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate legacy 0021 schema: %v", err)
+	}
+	rows, err := db.QueryContext(ctx, `SELECT dedup_key, status, debounce_until FROM notification_outbox ORDER BY id`)
+	if err != nil {
+		t.Fatalf("query migrated outbox: %v", err)
+	}
+	defer rows.Close()
+	got := []string{}
+	for rows.Next() {
+		var key, status, debounce string
+		if err := rows.Scan(&key, &status, &debounce); err != nil {
+			t.Fatalf("scan migrated outbox: %v", err)
+		}
+		if status != "pending" || debounce != "2026-01-01T00:00:45Z" {
+			t.Fatalf("migrated outbox row changed status/debounce: key=%s status=%s debounce=%s", key, status, debounce)
+		}
+		got = append(got, key)
+	}
+	want := []string{
+		"project:1:repo:7:rule:pr-updates:event:pr.merged:actor:1:target:work_item:1",
+		"project:1:repo:0:rule:project-updates:event:project.updated:actor:1:target:project:1",
+	}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("migrated dedup keys = %v, want %v", got, want)
 	}
 }
 
