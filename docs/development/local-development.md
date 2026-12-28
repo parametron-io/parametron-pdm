@@ -923,7 +923,9 @@ curl -sS -N -H "$AUTH" http://127.0.0.1:8080/api/v1/notifications/stream
 The server dispatches due outbox rows every 5 s. Repeated events by the same
 actor/target/rule/event within the rule debounce window (default 45 s, rule
 `debounce_seconds` override) coalesce into one summary with `coalesced_count`;
-per-row failures retry up to 3 times then transition to `failed` with
+dedup keys include `repo_id` so the same target number in different repos of a
+project stays separate, and migration 0022 rewrites legacy pending keys from
+their payload repo_id without dropping them. Per-row failures retry up to 3 times then transition to `failed` with
 `notification.failed` audit; successful dispatch records
 `notification.dispatched`. Summary payloads are diff-only (lengths, counts,
 changed field maps, paths) and never contain full issue bodies. Recipients are

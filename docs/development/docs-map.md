@@ -76,6 +76,7 @@ are maintained in `parametron-docs`:
 | Atomic new-branch creation during checkout | [ADR 0046](../decisions/0046-atomic-checkout-branch-creation.md) |
 | Checkout lock expiry and scope-aware lock-group append | [ADR 0047](../decisions/0047-checkout-lock-expiry-and-scope-aware-append.md) |
 | Optional check-in commit message and request-hash contract | [ADR 0048](../decisions/0048-optional-checkin-message-and-request-hash.md) |
+| Repository-scoped notification outbox dedup key | [ADR 0049](../decisions/0049-repo-scoped-notification-dedup-key.md) |
 | Production validation targets and CI stages | [Production Validation](production-validation.md) |
 | Read-only repository browsing, commit history, and diffs | [ADR 0031](../decisions/0031-read-only-repository-browsing.md) |
 | Project and repository lifecycle management (rename, archive, delete, retention) | [ADR 0032](../decisions/0032-project-repository-lifecycle.md) |

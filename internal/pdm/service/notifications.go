@@ -287,8 +287,8 @@ func (s *Service) EnqueueNotificationEvent(ctx context.Context, event Notificati
 		if debounceSeconds < 0 {
 			debounceSeconds = 0
 		}
-		dedupKey := fmt.Sprintf("project:%d:rule:%s:event:%s:actor:%d:target:%s:%s",
-			event.ProjectID, rule.Name, event.EventType, event.ActorID, event.TargetType, event.TargetID)
+		dedupKey := fmt.Sprintf("project:%d:repo:%d:rule:%s:event:%s:actor:%d:target:%s:%s",
+			event.ProjectID, event.RepoID, rule.Name, event.EventType, event.ActorID, event.TargetType, event.TargetID)
 		newPayload := notificationOutboxPayload{
 			EventType: event.EventType, ProjectID: event.ProjectID, RepoID: event.RepoID,
 			ActorID: event.ActorID, TargetType: event.TargetType, TargetID: event.TargetID,

@@ -36,7 +36,8 @@ filtering, read state, and a live stream for Studio clients.
   `.ActorUsername`, `.Summary`, `.Diff`, `.CoalescedCount`; template errors
   fall back to the diff-only summary.
 - **Outbox, debounce, and coalescing:** Each rule/event enqueue writes a pending
-  outbox row with dedup key `project:<p>:rule:<name>:event:<type>:actor:<id>:target:<type>:<id>`
+  outbox row with dedup key `project:<p>:repo:<r>:rule:<name>:event:<type>:actor:<id>:target:<type>:<id>`
+  (repo 0 for repository-less events; migration 0022 rewrites legacy pending keys from payload repo_id)
   and `debounce_until = now + debounce_seconds` fixed from the first event in
   the window. Repeated matching events by the same actor/target/rule/event
   within the pending window merge into the same row: `coalesced_count`
