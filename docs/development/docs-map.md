@@ -62,6 +62,7 @@ are maintained in `parametron-docs`:
 | Real Engine+FreeCAD release gate guide | [Release Gate](release-gate.md) |
 | Bounded opt-in load/failure/upgrade production validation stages | [ADR 0034](../decisions/0034-bounded-opt-in-production-validation-stages.md) |
 | Repository approval workflow policy schema | [ADR 0035](../decisions/0035-repository-approval-policy-schema.md) |
+| Approval policy compatibility fallback for legacy compiled policies | [ADR 0036](../decisions/0036-approval-policy-compatibility-fallback.md) |
 | Production validation targets and CI stages | [Production Validation](production-validation.md) |
 | Read-only repository browsing, commit history, and diffs | [ADR 0031](../decisions/0031-read-only-repository-browsing.md) |
 | Project and repository lifecycle management (rename, archive, delete, retention) | [ADR 0032](../decisions/0032-project-repository-lifecycle.md) |
