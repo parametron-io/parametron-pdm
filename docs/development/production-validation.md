@@ -163,10 +163,13 @@ scenarios without external dependencies:
    intact, `PRAGMA foreign_key_check` clean, and current tables
    (`work_item_attachments`, review request/dismissal tables,
    auth/session/token/credential tables, quota reservations) exist.
-2. **Legacy pre-final (0019) -> current**: applies all embedded migrations
-   except the final one, seeds rows, runs current `Migrate`, and verifies the
-   final migration's review request/dismissal tables and integrity.
-3. **Upgrade + backup + key rotation continuity**:
+2. **Legacy 0018 -> current**: applies migrations through 0018, seeds rows,
+   runs current `Migrate` (0019+0020), and verifies lifecycle backfill/defaults
+   plus review request/dismissal tables and integrity.
+3. **Legacy 0019 -> current**: applies migrations through 0019, seeds rows,
+   runs current `Migrate` (0020), and verifies review request/dismissal tables
+   and preserved legacy rows/integrity.
+4. **Upgrade + backup + key rotation continuity**:
    - Writes legacy 32-byte hex `notification.key` and `presign.key` files.
      Legacy keyring encrypts a v1 ciphertext; current `RotateFile` retains the
      legacy key as previous and becomes current (`KeyCount=2`), decrypts the
