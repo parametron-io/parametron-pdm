@@ -1440,7 +1440,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Branch already exists (branch_exists)
+          description: Branch already exists or conflicts with existing branch ref namespace (branch_exists with conflictingBranch details), or merge pending for this branch name (merge_in_progress)
           content:
             application/json:
               schema:
@@ -3204,7 +3204,14 @@ paths:
         Lock acquisition happens first and branch creation/lock acquisition
         behave as one operation: lock conflict/failure or branch creation
         failure leaves neither orphan branch nor leaked locks; archived and
-        read-only repository rules still apply.
+        read-only repository rules still apply. With partial=true at least one
+        requested path must be locked for branch creation: if all requested
+        paths conflict, returns lock_conflict with conflicting paths/conflicts
+        details and creates no branch; partial subsets still proceed as before.
+        Dependency scope requests whose paths are all excluded by policy return
+        invalid_request with excludedPaths and create no branch. Branch names
+        conflicting with an existing branch or Git ref namespace (m1 vs
+        m1/sub) return branch_exists with conflictingBranch details.
       requestBody:
         required: true
         content:
@@ -3219,7 +3226,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/CheckoutResult"
         "400":
-          description: Invalid request (invalid_request, invalid_path, invalid_branch_name, unsupported_lock_scope)
+          description: Invalid request (invalid_request including dependency scope with no lockable paths, invalid_path, invalid_branch_name, invalid_branch_start, unsupported_lock_scope)
           content:
             application/json:
               schema:
@@ -3239,7 +3246,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: Path locked, branch exists, merge pending, archived/read-only state (lock_conflict with lock holder details, branch_exists, merge_in_progress, repository_archived, project_archived)
+          description: Path locked, branch exists/ref namespace conflict (branch_exists with conflictingBranch), merge pending, archived/read-only state (lock_conflict with paths/conflicts or lock holder details, branch_exists, merge_in_progress, repository_archived, project_archived)
           content:
             application/json:
               schema:

@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -295,6 +296,169 @@ func TestCheckoutCreateBranchArchivedAndReadOnlyRejected(t *testing.T) {
 			t.Fatal("read-only checkout created branch or locks")
 		}
 	})
+}
+
+func TestCheckoutCreateBranchPartialAndDependencyLockRequirements(t *testing.T) {
+	t.Run("partial all conflicts", func(t *testing.T) {
+		fx, owner, alice, _, _, dave, _, repo, _ := prFixture(t)
+		ctx := context.Background()
+		assignTeamMembers(t, fx, owner, "work", "mechanical", service.ReplaceTeamMembersInput{UserIDs: []int64{alice.ID, dave.ID}})
+		held, err := fx.service.Checkout(ctx, alice, repo.ID, service.CheckoutInput{Paths: []string{"docs/a.txt", "docs/b.txt"}}, apiMeta())
+		if err != nil || held.LockGroupID == "" {
+			t.Fatalf("hold locks checkout = %+v err=%v", held, err)
+		}
+		_, err = fx.service.Checkout(ctx, dave, repo.ID, service.CheckoutInput{
+			Branch: "partial-all-conflict", CreateBranch: true, Partial: true,
+			Paths: []string{"docs/a.txt", "docs/b.txt"},
+		}, apiMeta())
+		if model.Code(err) != "lock_conflict" {
+			t.Fatalf("partial all conflict code = %q, want lock_conflict (err=%v)", model.Code(err), err)
+		}
+		var domainErr *model.Error
+		if !errorsAs(err, &domainErr) {
+			t.Fatalf("expected domain error details, got %v", err)
+		}
+		conflictPaths, ok := domainErr.Details["paths"].([]string)
+		if !ok || len(conflictPaths) != 2 || conflictPaths[0] != "docs/a.txt" || conflictPaths[1] != "docs/b.txt" {
+			t.Fatalf("partial all conflict paths = %#v", domainErr.Details["paths"])
+		}
+		if _, ok := domainErr.Details["conflicts"]; !ok {
+			t.Fatalf("partial all conflict missing conflicts details: %+v", domainErr.Details)
+		}
+		if branchExists(t, fx, repo.ID, "partial-all-conflict") {
+			t.Fatal("partial all-conflict create_branch created branch")
+		}
+		var daveLocks int
+		if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM file_locks WHERE repo_id = ? AND owner_id = ?`, repo.ID, dave.ID).Scan(&daveLocks); err != nil || daveLocks != 0 {
+			t.Fatalf("partial all-conflict leaked dave locks=%d err=%v", daveLocks, err)
+		}
+		mustRelease(t, fx, alice, repo.ID, held.LockGroupID)
+	})
+
+	t.Run("partial some conflicts continues", func(t *testing.T) {
+		fx, owner, alice, _, _, dave, _, repo, _ := prFixture(t)
+		ctx := context.Background()
+		assignTeamMembers(t, fx, owner, "work", "mechanical", service.ReplaceTeamMembersInput{UserIDs: []int64{alice.ID, dave.ID}})
+		held, err := fx.service.Checkout(ctx, alice, repo.ID, service.CheckoutInput{Paths: []string{"docs/a.txt"}}, apiMeta())
+		if err != nil || held.LockGroupID == "" {
+			t.Fatalf("hold docs/a checkout = %+v err=%v", held, err)
+		}
+		result, err := fx.service.Checkout(ctx, dave, repo.ID, service.CheckoutInput{
+			Branch: "partial-some-conflict", CreateBranch: true, Partial: true,
+			Paths: []string{"docs/a.txt", "docs/b.txt"},
+		}, apiMeta())
+		if err != nil {
+			t.Fatalf("partial some conflict checkout: %v", err)
+		}
+		if !result.Partial || len(result.Conflicts) != 1 || result.Conflicts[0].Path != "docs/a.txt" ||
+			result.Branch != "partial-some-conflict" || !branchExists(t, fx, repo.ID, "partial-some-conflict") {
+			t.Fatalf("unexpected partial some conflict checkout: %+v", result)
+		}
+		var daveLocks int
+		if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM file_locks WHERE repo_id = ? AND owner_id = ?`, repo.ID, dave.ID).Scan(&daveLocks); err != nil || daveLocks != 1 {
+			t.Fatalf("partial some conflict dave locks=%d err=%v, want 1", daveLocks, err)
+		}
+		mustRelease(t, fx, dave, repo.ID, result.LockGroupID)
+		mustRelease(t, fx, alice, repo.ID, held.LockGroupID)
+	})
+
+	t.Run("dependency scope all excluded", func(t *testing.T) {
+		fx, owner, alice, _, _, _, _, repo, mainCommit := prFixture(t)
+		ctx := context.Background()
+		if _, err := fx.service.IngestDependencyGraph(ctx, owner, repo.ID, service.DependencyGraphInput{
+			CommitSHA: mainCommit, Source: "local_checkin",
+			Edges: []model.DependencyEdge{{Path: "library/bolt.FCStd", DependsOn: []string{"library/other.FCStd"}}},
+		}, apiMeta()); err != nil {
+			t.Fatalf("IngestDependencyGraph: %v", err)
+		}
+		_, err := fx.service.Checkout(ctx, alice, repo.ID, service.CheckoutInput{
+			Scope: "dependencies", Branch: "dependency-excluded", CreateBranch: true,
+			Paths: []string{"library/bolt.FCStd"},
+		}, apiMeta())
+		if model.Code(err) != "invalid_request" {
+			t.Fatalf("dependency all-excluded create_branch code = %q, want invalid_request (err=%v)", model.Code(err), err)
+		}
+		var domainErr *model.Error
+		if !errorsAs(err, &domainErr) {
+			t.Fatalf("expected domain error details, got %v", err)
+		}
+		excluded, ok := domainErr.Details["excludedPaths"].([]string)
+		if !ok || len(excluded) != 2 {
+			t.Fatalf("dependency all-excluded details = %+v", domainErr.Details)
+		}
+		if branchExists(t, fx, repo.ID, "dependency-excluded") || countRepoFileLocks(t, fx, repo.ID) != 0 {
+			t.Fatal("dependency all-excluded create_branch left branch or locks")
+		}
+	})
+}
+
+func TestCheckoutCreateBranchRollbackAfterBranchCreated(t *testing.T) {
+	fx, _, alice, _, _, _, _, repo, _ := prFixture(t)
+	ctx := context.Background()
+	if _, err := fx.db.ExecContext(ctx,
+		`CREATE TRIGGER cut_checkout_branch_audit BEFORE INSERT ON audit_events
+		 WHEN NEW.action = 'repo.branch_created' BEGIN SELECT RAISE(ABORT, 'cut branch audit'); END`,
+	); err != nil {
+		t.Fatalf("create branch audit trigger: %v", err)
+	}
+	_, err := fx.service.Checkout(ctx, alice, repo.ID, service.CheckoutInput{
+		Branch: "rollback-after-create", CreateBranch: true, Paths: []string{"docs/a.txt"},
+	}, apiMeta())
+	if _, dropErr := fx.db.ExecContext(ctx, `DROP TRIGGER cut_checkout_branch_audit`); dropErr != nil {
+		t.Fatalf("drop audit trigger: %v", dropErr)
+	}
+	if err == nil || model.Code(err) != "storage_failed" {
+		t.Fatalf("audit-cut checkout error = %v code=%q, want storage_failed", err, model.Code(err))
+	}
+	if branchExists(t, fx, repo.ID, "rollback-after-create") {
+		t.Fatal("branch remained after post-creation audit failure")
+	}
+	if countRepoFileLocks(t, fx, repo.ID) != 0 {
+		t.Fatalf("locks remained after post-creation audit failure: %d", countRepoFileLocks(t, fx, repo.ID))
+	}
+}
+
+func TestCheckoutAndCreateBranchRejectPrefixConflicts(t *testing.T) {
+	fx, owner, alice, _, _, _, _, repo, _ := prFixture(t)
+	ctx := context.Background()
+	if _, err := fx.service.CreateBranch(ctx, owner, repo.ID, service.CreateBranchInput{Name: "m1", StartPoint: "main"}, apiMeta()); err != nil {
+		t.Fatalf("create m1: %v", err)
+	}
+	assertConflict := func(label string, err error, expected string) {
+		t.Helper()
+		if model.Code(err) != "branch_exists" {
+			t.Fatalf("%s code = %q, want branch_exists (err=%v)", label, model.Code(err), err)
+		}
+		var domainErr *model.Error
+		if !errorsAs(err, &domainErr) || domainErr.Details["conflictingBranch"] != expected {
+			t.Fatalf("%s details = %+v, want conflictingBranch=%q", label, domainErr, expected)
+		}
+		if !strings.Contains(err.Error(), expected) {
+			t.Fatalf("%s error text %q does not name conflicting branch %q", label, err.Error(), expected)
+		}
+	}
+	_, err := fx.service.CreateBranch(ctx, owner, repo.ID, service.CreateBranchInput{Name: "m1/sub", StartPoint: "main"}, apiMeta())
+	assertConflict("CreateBranch m1/sub", err, "m1")
+	_, err = fx.service.Checkout(ctx, alice, repo.ID, service.CheckoutInput{
+		Branch: "m1/sub", CreateBranch: true, Paths: []string{"docs/a.txt"},
+	}, apiMeta())
+	assertConflict("Checkout m1/sub", err, "m1")
+	if branchExists(t, fx, repo.ID, "m1/sub") || countRepoFileLocks(t, fx, repo.ID) != 0 {
+		t.Fatal("prefix conflict left branch or locks")
+	}
+
+	if _, err := fx.service.CreateBranch(ctx, owner, repo.ID, service.CreateBranchInput{Name: "x/y", StartPoint: "main"}, apiMeta()); err != nil {
+		t.Fatalf("create x/y: %v", err)
+	}
+	_, err = fx.service.CreateBranch(ctx, owner, repo.ID, service.CreateBranchInput{Name: "x", StartPoint: "main"}, apiMeta())
+	assertConflict("CreateBranch x", err, "x/y")
+	_, err = fx.service.Checkout(ctx, alice, repo.ID, service.CheckoutInput{
+		Branch: "x", CreateBranch: true, Paths: []string{"docs/a.txt"},
+	}, apiMeta())
+	assertConflict("Checkout x", err, "x/y")
+	if branchExists(t, fx, repo.ID, "x") || countRepoFileLocks(t, fx, repo.ID) != 0 {
+		t.Fatal("reverse prefix conflict left branch or locks")
+	}
 }
 
 func TestCheckoutAndCreateBranchRejectPendingMergeSourceNameUnderLock(t *testing.T) {

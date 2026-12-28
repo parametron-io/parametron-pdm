@@ -219,10 +219,10 @@ func (s *Service) Checkout(
 		if pendingMerge {
 			return CheckoutResult{}, model.ErrMergeInProgress
 		}
-		if _, exists, err := gitstore.Head(ctx, repoDir, branch); err != nil {
-			return CheckoutResult{}, model.NewError("storage_failed", "read branch head failed")
-		} else if exists {
-			return CheckoutResult{}, model.ErrBranchExists
+		if conflicting, err := s.branchNameConflict(ctx, repoDir, branch); err != nil {
+			return CheckoutResult{}, err
+		} else if conflicting != "" {
+			return CheckoutResult{}, branchConflictError(branch, conflicting)
 		}
 		startPoint = strings.TrimSpace(input.StartPoint)
 		startCommit, err := s.resolveBranchStartCommit(ctx, repo, repoDir, startPoint)
@@ -273,6 +273,11 @@ func (s *Service) Checkout(
 		}
 		lockPaths, excludedPaths = resolveDependencyLockPaths(graph, paths, policy.ExcludePaths)
 	}
+	if input.CreateBranch && len(lockPaths) == 0 {
+		return CheckoutResult{}, model.NewErrorWithDetails("invalid_request",
+			"no lockable paths remain for branch creation after exclude rules",
+			map[string]any{"branch": branch, "scope": scope, "paths": paths, "excludedPaths": excludedPaths})
+	}
 
 	lockGroupID, err := newLockGroupID()
 	if err != nil {
@@ -322,13 +327,22 @@ func (s *Service) Checkout(
 	} else {
 		lockGroupID = ""
 	}
+	if input.CreateBranch && len(lockPaths) > 0 && len(acquiredPaths) == 0 {
+		conflictPaths := make([]string, 0, len(conflicts))
+		for _, conflict := range conflicts {
+			conflictPaths = append(conflictPaths, conflict.Path)
+		}
+		return CheckoutResult{}, model.NewErrorWithDetails("lock_conflict",
+			"no requested paths could be locked for branch creation",
+			map[string]any{"branch": branch, "paths": conflictPaths, "conflicts": conflicts})
+	}
 	if input.CreateBranch {
 		if err := s.callCheckoutBranchHook("after_locks_acquired"); err != nil {
 			return rollback(err)
 		}
 		if err := gitstore.UpdateRefCAS(ctx, repoDir, branch, baseCommitSHA, ""); err != nil {
-			if _, exists, headErr := gitstore.Head(ctx, repoDir, branch); headErr == nil && exists {
-				return rollback(model.ErrBranchExists)
+			if conflicting, conflictErr := s.branchNameConflict(ctx, repoDir, branch); conflictErr == nil && conflicting != "" {
+				return rollback(branchConflictError(branch, conflicting))
 			}
 			return rollback(model.NewError("storage_failed", "create branch failed"))
 		}

@@ -149,6 +149,35 @@ func (s *Service) hasPendingMergeIntentForBranchName(ctx context.Context, repoID
 	return targetPending, nil
 }
 
+// branchNameConflict returns a deterministic existing branch that conflicts
+// with name as an exact match or Git ref namespace prefix (m1 vs m1/sub).
+func (s *Service) branchNameConflict(ctx context.Context, repoDir, name string) (string, error) {
+	refs, err := gitstore.ListBranches(ctx, repoDir)
+	if err != nil {
+		return "", model.NewError("storage_failed", "list branches failed")
+	}
+	names := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		names = append(names, ref.Name)
+	}
+	sort.Strings(names)
+	for _, existing := range names {
+		if existing == name || strings.HasPrefix(existing, name+"/") || strings.HasPrefix(name, existing+"/") {
+			return existing, nil
+		}
+	}
+	return "", nil
+}
+
+func branchConflictError(name, conflicting string) error {
+	if conflicting == name {
+		return model.ErrBranchExists
+	}
+	return model.NewErrorWithDetails("branch_exists",
+		fmt.Sprintf("branch %q conflicts with existing branch %q", name, conflicting),
+		map[string]any{"branch": name, "conflictingBranch": conflicting})
+}
+
 // CreateBranch creates a branch from an optional start point (branch name or
 // commit SHA; defaults to the default branch head) using ref CAS.
 func (s *Service) CreateBranch(
@@ -182,10 +211,10 @@ func (s *Service) CreateBranch(
 	if pendingMerge {
 		return model.Branch{}, model.ErrMergeInProgress
 	}
-	if _, exists, err := gitstore.Head(ctx, repoDir, name); err != nil {
-		return model.Branch{}, model.NewError("storage_failed", "read branch head failed")
-	} else if exists {
-		return model.Branch{}, model.ErrBranchExists
+	if conflicting, err := s.branchNameConflict(ctx, repoDir, name); err != nil {
+		return model.Branch{}, err
+	} else if conflicting != "" {
+		return model.Branch{}, branchConflictError(name, conflicting)
 	}
 
 	startPoint := strings.TrimSpace(input.StartPoint)
@@ -194,8 +223,8 @@ func (s *Service) CreateBranch(
 		return model.Branch{}, err
 	}
 	if err := gitstore.UpdateRefCAS(ctx, repoDir, name, startCommit, ""); err != nil {
-		if _, exists, headErr := gitstore.Head(ctx, repoDir, name); headErr == nil && exists {
-			return model.Branch{}, model.ErrBranchExists
+		if conflicting, conflictErr := s.branchNameConflict(ctx, repoDir, name); conflictErr == nil && conflicting != "" {
+			return model.Branch{}, branchConflictError(name, conflicting)
 		}
 		return model.Branch{}, model.NewError("storage_failed", "create branch failed")
 	}

@@ -24,12 +24,24 @@ locks.
   archived repositories/projects, and read-only lifecycle states are rejected
   before any branch or lock mutation.
 - Validation order: validate scope/paths, branch name, pending-merge name
-  safety under the per-branch lock, existing branch check, and start point
-  before acquiring locks. Locks are then acquired atomically first (existing
-  lock conflict behavior); only after successful lock acquisition is the branch
-  ref created under the same per-branch lock. Branch creation failures release
-  the acquired lock group immediately; post-branch failures (result assembly
-  or audit write) roll back the branch ref and release locks.
+  safety under the per-branch lock, existing branch/ref-namespace conflict
+  check (exact or prefix m1 vs m1/sub; returns `branch_exists` with
+  `conflictingBranch` details), and start point before acquiring locks. Locks
+  are then acquired atomically first (existing lock conflict behavior); only
+  after successful lock acquisition is the branch ref created under the same
+  per-branch lock. Branch creation failures release the acquired lock group
+  immediately; post-branch failures (result assembly or audit write) roll back
+  the branch ref (`createdBranch` rollback path) and release locks.
+- With `partial=true`, branch creation requires at least one requested path to
+  be locked: if every requested path conflicts, the checkout returns
+  `lock_conflict` with conflicting `paths`/`conflicts` details and creates no
+  branch. Partial subsets continue to proceed as before. Dependency-scope
+  requests whose paths are all removed by exclude rules return
+  `invalid_request` with `excludedPaths` and create no branch.
+- Both standalone `CreateBranch` and checkout `create_branch` reject Git ref
+  namespace conflicts (`m1` exists and `m1/sub` requested, or the reverse) with
+  `branch_exists` and the conflicting branch name in details, without creating
+  a branch or acquiring locks.
 - Because locks are acquired before the branch ref exists, an interruption
   between lock acquisition and branch creation leaves no orphan branch; any
   acquired locks are lease-covered and reclaimed by recovery expiry. A retry
