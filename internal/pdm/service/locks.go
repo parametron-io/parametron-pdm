@@ -361,17 +361,20 @@ func (s *Service) CheckoutAppend(
 		}
 	}
 	if len(newCandidates) > 0 {
+		s.callCheckoutAppendPreStoreHook()
+		var savedExpiry *string
 		acquired, conflicts, err := s.store.AcquireFileLocksWithOptions(ctx, store.AcquireFileLocksParams{
 			RepoID: repo.ID, OwnerID: actor.ID, LockGroupID: groupID, Branch: branch,
 			Scope: scope, Paths: newCandidates, ExpiresAt: groupExpiryTime,
 			Origin: meta.Origin, IPAddress: meta.IPAddress, Now: now,
-		}, store.AcquireLocksOptions{Partial: input.Partial, AppendToGroup: true})
+		}, store.AcquireLocksOptions{Partial: input.Partial, AppendToGroup: true, AppendExpiresAt: &savedExpiry})
 		if err != nil {
 			if model.Code(err) == "not_found" {
 				return CheckoutResult{}, model.NewErrorWithDetails("not_found", "lock group is released or expired", map[string]any{"lockGroupId": groupID})
 			}
 			return CheckoutResult{}, err
 		}
+		groupExpiryText = savedExpiry
 		if len(acquired) > 0 {
 			acquiredPaths := make([]string, 0, len(acquired))
 			for _, lock := range acquired {

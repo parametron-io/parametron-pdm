@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"parametron/internal/pdm/audit"
 	"parametron/internal/pdm/gitstore"
@@ -86,6 +88,7 @@ type CheckinInput struct {
 	BaseCommitSHA  string                `json:"base_commit_sha"`
 	IdempotencyKey string                `json:"idempotency_key"`
 	RequestHash    string                `json:"request_hash"`
+	Message        string                `json:"message,omitempty"`
 	Changes        []model.CheckinChange `json:"changes"`
 }
 
@@ -435,7 +438,11 @@ func (s *Service) Checkin(
 	if err := validateBaseCommit(input.BaseCommitSHA); err != nil {
 		return CheckinResult{}, err
 	}
-	requestHash := requestHashFor(repo.ID, branch, input.BaseCommitSHA, changes)
+	commitMessage, err := normalizeCheckinMessage(input.Message)
+	if err != nil {
+		return CheckinResult{}, err
+	}
+	requestHash := requestHashFor(repo.ID, branch, input.BaseCommitSHA, changes, commitMessage)
 	if input.RequestHash != "" && input.RequestHash != requestHash {
 		return CheckinResult{}, model.NewError("request_hash_mismatch", "request_hash does not match the check-in request")
 	}
@@ -670,6 +677,7 @@ func (s *Service) Checkin(
 		RepoDir:        repoDir,
 		Parent:         parent,
 		IdempotencyKey: input.IdempotencyKey,
+		Message:        commitMessage,
 		AuthorDate:     now,
 		Changes:        commitChanges,
 	})
@@ -873,6 +881,44 @@ func validateIdempotencyKey(key string) error {
 	return nil
 }
 
+const maxCheckinMessageLength = 4096
+
+func normalizeCheckinMessage(raw string) (string, error) {
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	if strings.TrimSpace(normalized) == "" {
+		return "", nil
+	}
+	if !utf8.ValidString(normalized) {
+		return "", model.NewErrorWithDetails("invalid_message", "check-in message must be valid UTF-8", map[string]any{
+			"reason": "invalid_utf8",
+		})
+	}
+	if utf8.RuneCountInString(normalized) > maxCheckinMessageLength {
+		return "", model.NewErrorWithDetails("invalid_message", "check-in message exceeds the maximum length", map[string]any{
+			"reason": "too_long", "maxLength": maxCheckinMessageLength,
+		})
+	}
+	for _, r := range normalized {
+		if r == '\n' {
+			continue
+		}
+		if unicode.IsControl(r) {
+			return "", model.NewErrorWithDetails("invalid_message", "check-in message contains control characters", map[string]any{
+				"reason": "invalid_control_character",
+			})
+		}
+	}
+	for _, line := range strings.Split(normalized, "\n") {
+		trimmed := strings.TrimLeftFunc(line, unicode.IsSpace)
+		if strings.HasPrefix(strings.ToLower(trimmed), "parametron-intent:") {
+			return "", model.NewErrorWithDetails("invalid_message", "check-in message must not contain a reserved Parametron-Intent trailer line", map[string]any{
+				"reason": "reserved_trailer",
+			})
+		}
+	}
+	return normalized, nil
+}
+
 func validateBaseCommit(base string) error {
 	if base == "" || baseCommitPattern.MatchString(base) {
 		return nil
@@ -888,17 +934,19 @@ func canonicalChangesJSON(changes []model.CheckinChange) (string, error) {
 	return string(encoded), nil
 }
 
-func requestHashFor(repoID int64, branch, baseCommitSHA string, changes []model.CheckinChange) string {
+func requestHashFor(repoID int64, branch, baseCommitSHA string, changes []model.CheckinChange, message string) string {
 	payload := struct {
 		RepoID        int64                 `json:"repo_id"`
 		Branch        string                `json:"branch"`
 		BaseCommitSHA string                `json:"base_commit_sha"`
 		Changes       []model.CheckinChange `json:"changes"`
+		Message       string                `json:"message,omitempty"`
 	}{
 		RepoID:        repoID,
 		Branch:        branch,
 		BaseCommitSHA: baseCommitSHA,
 		Changes:       changes,
+		Message:       message,
 	}
 	encoded, _ := json.Marshal(payload)
 	sum := sha256.Sum256(encoded)

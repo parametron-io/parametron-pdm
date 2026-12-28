@@ -18,6 +18,9 @@ import (
 type AcquireLocksOptions struct {
 	Partial       bool
 	AppendToGroup bool
+	// AppendExpiresAt, when non-nil, receives the group expiry preserved by an
+	// append transaction (nil string means no lease).
+	AppendExpiresAt **string
 }
 
 // AcquireFileLocks atomically acquires repo-global locks for all paths or none.
@@ -96,6 +99,8 @@ func (s *Store) AcquireFileLocksWithOptions(
 		groupOwnerSet := map[int64]struct{}{}
 		activeCount := 0
 		expiredCount := 0
+		var earliestExpiry *time.Time
+		earliestExpiryText := ""
 		for rows.Next() {
 			var id, ownerID int64
 			var expires sql.NullString
@@ -108,6 +113,19 @@ func (s *Store) AcquireFileLocksWithOptions(
 				expiredCount++
 			} else {
 				activeCount++
+			}
+			if expires.Valid && expires.String != "" {
+				parsed, parseErr := time.Parse(time.RFC3339Nano, expires.String)
+				if parseErr != nil {
+					rows.Close()
+					return nil, nil, fmt.Errorf("parse lock group expiry: %w", parseErr)
+				}
+				if earliestExpiry == nil || parsed.Before(*earliestExpiry) ||
+					(parsed.Equal(*earliestExpiry) && (earliestExpiryText == "" || expires.String < earliestExpiryText)) {
+					candidate := parsed
+					earliestExpiry = &candidate
+					earliestExpiryText = expires.String
+				}
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -125,6 +143,24 @@ func (s *Store) AcquireFileLocksWithOptions(
 		}
 		if _, owner := groupOwnerSet[params.OwnerID]; !owner {
 			return nil, nil, model.ErrForbidden
+		}
+		// Read the current group expiry inside the transaction so a heartbeat
+		// that committed after the caller's read is preserved; never overwrite
+		// the whole group with a stale caller-provided expiry.
+		if earliestExpiry != nil {
+			expiresText = &earliestExpiryText
+			expiresArg = earliestExpiryText
+		} else {
+			expiresText = nil
+			expiresArg = nil
+		}
+		if options.AppendExpiresAt != nil {
+			if expiresText != nil {
+				copied := *expiresText
+				*options.AppendExpiresAt = &copied
+			} else {
+				*options.AppendExpiresAt = nil
+			}
 		}
 		// Keep every lock in the group on one shared expiry.
 		if _, err := tx.ExecContext(ctx,
