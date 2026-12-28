@@ -1844,10 +1844,12 @@ paths:
         approval counts and ask_again staleness are unaffected. When only
         current-head changes_requested blockers exist, returns
         409 new_commit_required. Repeated calls for the same source head with no
-        new dismissable changes_requested return the existing request marker
-        without writing a new row or audit event; a new source head or a newly
-        dismissable old request creates a new marker. Emits a
-        pr.review_requested audit event when a new marker is created.
+        new dismissable or newly appearing current-head changes_requested return
+        the existing request marker without writing a new row or audit event; a
+        new source head, a newly dismissable old request, or a new current-head
+        changes_requested after the marker creates a new marker or returns
+        409 new_commit_required. Emits a pr.review_requested audit event when a
+        new marker is created.
       responses:
         "200":
           description: Review request marker and dismissed old review ids

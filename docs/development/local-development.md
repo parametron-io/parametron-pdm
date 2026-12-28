@@ -1005,11 +1005,16 @@ source-branch lock after a new commit (requires `work-items:write`; archived
 repos rejected) to dismiss only old-commit
 `changes_requested` blockers (current-head blockers remain; `new_commit_required`
 when no older blocker exists); repeated calls for the same head without a newer
-dismissable request return the existing marker without a new row/audit, while a
-new head or new dismissable request creates a new marker; historical review rows are preserved, old rows
+dismissable or current-head request return the existing marker without a new
+row/audit, while a new head, new dismissable request, or new current-head
+`changes_requested` after the marker creates a new marker or returns
+`new_commit_required`; historical review rows are preserved, old rows
 are tracked in migration 0020 request/dismissal tables, approval counting and
 `ask_again` are unchanged, and `.parametron` requesters without current
-`policy:admin` no longer block. Events include
+`policy:admin` no longer block. Legacy compiled-policy migration and recovery of
+a repository stuck at `done` read-only after approval are documented in
+[Legacy Policy Migration Guide](legacy-policy-migration.md); migration is always
+performed through a `.parametron` config PR with no silent rewrite. Events include
 `repo.first_checkin`, `manual.transition`, `pr.approved`,
 `issue.opened`, `issue.field_changed`, `issue.sub_issues_completed`,
 `pr.opened`, `pr.review_submitted`, `pr.ci_completed`, and `pr.merged`; PR

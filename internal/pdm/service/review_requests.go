@@ -17,6 +17,19 @@ func sortedReviewIDList(ids []int64) []int64 {
 	return out
 }
 
+func hasNewCurrentHeadBlockers(currentIDs, previousIDs []int64) bool {
+	previous := make(map[int64]struct{}, len(previousIDs))
+	for _, id := range previousIDs {
+		previous[id] = struct{}{}
+	}
+	for _, id := range currentIDs {
+		if _, seen := previous[id]; !seen {
+			return true
+		}
+	}
+	return false
+}
+
 // RequestPullRequestReview lets the PR author ask reviewers to review again
 // after pushing a new source-branch commit. It dismisses only outstanding valid
 // changes_requested reviews targeting older commits while keeping current-head
@@ -112,6 +125,15 @@ func (s *Service) RequestPullRequestReview(
 			return model.PullRequestReviewRequest{}, model.NewError("storage_failed", "load existing review request failed")
 		}
 		if found {
+			if hasNewCurrentHeadBlockers(currentHeadIDs, existing.RemainingCurrentHeadReviewIDs) {
+				return model.PullRequestReviewRequest{}, model.NewErrorWithDetails(
+					"new_commit_required",
+					"a new source-branch commit is required before requesting review again",
+					map[string]any{
+						"sourceHead": sourceHead, "currentHeadReviewIds": currentHeadIDs, "blockers": currentHeadDetails,
+					},
+				)
+			}
 			return existing, nil
 		}
 		if len(currentHeadIDs) > 0 {
