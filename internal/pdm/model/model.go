@@ -1364,6 +1364,22 @@ type WorkItemReview struct {
 	CreatedAt        string `json:"created_at"`
 }
 
+// PullRequestReviewRequest records an author ask-to-review-again action and
+// the legacy changes-requested review rows dismissed by it.
+type PullRequestReviewRequest struct {
+	ID                            int64   `json:"id"`
+	RepoID                        int64   `json:"repo_id"`
+	WorkItemID                    int64   `json:"work_item_id"`
+	PullRequestNumber             int     `json:"pull_request_number"`
+	RequestedBy                   int64   `json:"requested_by"`
+	RequestedByUsername           string  `json:"requested_by_username,omitempty"`
+	SourceHead                    string  `json:"source_head"`
+	DismissedReviewIDs            []int64 `json:"dismissed_review_ids"`
+	DismissedCount                int     `json:"dismissed_count"`
+	RemainingCurrentHeadReviewIDs []int64 `json:"remaining_current_head_review_ids"`
+	CreatedAt                     string  `json:"created_at"`
+}
+
 // MergeConflict is one deterministic hybrid merge conflict entry.
 type MergeConflict struct {
 	Path   string `json:"path"`

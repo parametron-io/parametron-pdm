@@ -146,7 +146,7 @@ func assertUpgradeSchemaAndRows(t *testing.T, db *storage.DB, versions []string,
 	if rows.Next() {
 		t.Fatal("foreign_key_check reported orphan rows after migration")
 	}
-	for _, table := range []string{"work_item_attachments", "user_sessions", "user_api_tokens", "bootstrap_credentials", "runner_credentials", "storage_quota_reservations"} {
+	for _, table := range []string{"work_item_attachments", "work_item_review_requests", "work_item_review_request_dismissals", "user_sessions", "user_api_tokens", "bootstrap_credentials", "runner_credentials", "storage_quota_reservations"} {
 		var name string
 		if err := db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&name); err != nil {
 			t.Fatalf("expected current table %s after migration: %v", table, err)
@@ -173,7 +173,7 @@ func TestUpgradeBackupKeyRotationValidation(t *testing.T) {
 		assertUpgradeSchemaAndRows(t, db, versions, projectID, repoID)
 	})
 
-	t.Run("legacy_0018_to_current_schema", func(t *testing.T) {
+	t.Run("legacy_0019_to_current_schema", func(t *testing.T) {
 		dataDir := t.TempDir()
 		db, projectID, repoID := applyUpgradeMigrationPrefix(t, dataDir, versions, len(versions)-1)
 		defer db.Close()

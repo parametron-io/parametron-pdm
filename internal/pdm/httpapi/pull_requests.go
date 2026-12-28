@@ -114,6 +114,25 @@ func (h *Handler) addPullRequestReview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, review)
 }
 
+func (h *Handler) requestPullRequestReview(w http.ResponseWriter, r *http.Request) {
+	repoID, ok := repositoryIDFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	number, ok := workItemNumberFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrWorkItemNotFound)
+		return
+	}
+	result, err := h.service.RequestPullRequestReview(r.Context(), requestActor(r), repoID, number, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 func (h *Handler) releasePullRequest(w http.ResponseWriter, r *http.Request) {
 	repoID, ok := repositoryIDFromRequest(r)
 	if !ok {

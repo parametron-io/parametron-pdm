@@ -156,16 +156,16 @@ scenarios without external dependencies:
 
 1. **Legacy 0001 -> current schema**: applies only the embedded 0001 migration,
    seeds legacy user/project/repository/audit rows, then runs current
-   `Migrate` so every migration `0002..0019` applies in order. Asserts all
+   `Migrate` so every migration `0002..0020` applies in order. Asserts all
    schema migrations recorded, legacy rows preserved, new project/repository
    description/archive/delete/fork-marker columns default correctly,
    repository `name` backfilled from slug, append-only audit enforcement
    intact, `PRAGMA foreign_key_check` clean, and current tables
-   (`work_item_attachments`, auth/session/token/credential tables,
-   quota reservations) exist.
-2. **Legacy pre-final (0018) -> current**: applies all embedded migrations
+   (`work_item_attachments`, review request/dismissal tables,
+   auth/session/token/credential tables, quota reservations) exist.
+2. **Legacy pre-final (0019) -> current**: applies all embedded migrations
    except the final one, seeds rows, runs current `Migrate`, and verifies the
-   final migration's lifecycle backfill/defaults and integrity.
+   final migration's review request/dismissal tables and integrity.
 3. **Upgrade + backup + key rotation continuity**:
    - Writes legacy 32-byte hex `notification.key` and `presign.key` files.
      Legacy keyring encrypts a v1 ciphertext; current `RotateFile` retains the

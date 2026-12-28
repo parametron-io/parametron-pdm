@@ -201,6 +201,7 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("GET /api/v1/repos/{repo}/pull-requests/{number}/reviews", h.authenticate(http.HandlerFunc(h.listPullRequestReviews)))
 	mux.Handle("POST /api/v1/repos/{repo}/pull-requests/{number}/reviews", h.authenticate(http.HandlerFunc(h.addPullRequestReview)))
 	mux.Handle("POST /api/v1/repos/{repo}/pull-requests/{number}/release", h.authenticate(http.HandlerFunc(h.releasePullRequest)))
+	mux.Handle("POST /api/v1/repos/{repo}/pull-requests/{number}/request-review", h.authenticate(http.HandlerFunc(h.requestPullRequestReview)))
 	mux.Handle("PUT /api/v1/repos/{repo}/dependency-graph", h.authenticate(http.HandlerFunc(h.putDependencyGraph)))
 	mux.Handle("GET /api/v1/repos/{repo}/dependency-graph", h.authenticate(http.HandlerFunc(h.getDependencyGraph)))
 	mux.Handle("POST /api/v1/repos/{repo}/checkout", h.authenticate(http.HandlerFunc(h.checkout)))
@@ -1040,7 +1041,7 @@ func statusForCode(code string) int {
 		"missing_object", "intent_prepared", "object_conflict", "invalid_job_state", "self_lockout",
 		"branch_exists", "default_branch_protected", "branch_in_use",
 		"relation_exists", "relation_cycle", "invalid_work_item_state", "conflict",
-		"merge_conflict", "approval_required", "config_repo_pr_required", "default_branch_checkin_blocked", "changes_requested_blocked",
+		"merge_conflict", "approval_required", "config_repo_pr_required", "default_branch_checkin_blocked", "changes_requested_blocked", "new_commit_required",
 		"workflow_guard_failed", "workflow_transition_not_allowed", "workflow_action_failed",
 		"record_package_conflict", "quota_exceeded", "sync_conflict", "sync_plan_stale",
 		"sync_up_to_date", "sync_plan_not_pending", "sync_base_invalid", "webhook_endpoint_exists",

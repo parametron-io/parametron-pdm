@@ -354,30 +354,26 @@ func TestLastCheckinActorApprovalNotCountedButResolvesOwnChangesRequested(t *tes
 }
 
 func TestConfigSolePolicyAdminExceptionDoesNotBypassChangesRequested(t *testing.T) {
-	fx, owner, _, carol, _, _, project, repo, mainCommit := prFixture(t)
-	_ = repo
-	_ = mainCommit
-	ctx := context.Background()
-	_ = carol
 	// Use a fresh project so the owner is the sole active policy admin.
-	fx = newFixture(t)
-	owner = rbacUser(t, fx, "owner")
-	carol = rbacUser(t, fx, "carol")
-	project = ownedProject(t, fx, owner, "crsolecfg", "private")
-	assignTeamMembers(t, fx, owner, project.Slug, "managers", service.ReplaceTeamMembersInput{UserIDs: []int64{carol.ID}})
+	fx := newFixture(t)
+	owner := rbacUser(t, fx, "owner")
+	ctx := context.Background()
+	project := ownedProject(t, fx, owner, "crsolecfg", "private")
+	instanceReviewer, err := fx.store.CreateUser(ctx, "instance-reviewer", "instance-reviewer@example.test", true)
+	if err != nil {
+		t.Fatalf("CreateUser instance reviewer: %v", err)
+	}
 	files, _ := policypkg.DefaultTemplateFiles()
 	lock12 := strings.Replace(string(files["policies/lock.yaml"]), "lease_hours: 24", "lease_hours: 12", 1)
 	pr, _ := createConfigPullRequest(t, fx, owner, project, "cr-sole-cfg", "cr-sole-config", lock12)
-	// Legacy changes_requested row from an active repo:approve reviewer who is not a policy admin.
-	if _, err := fx.store.AddWorkItemReview(ctx, store.AddWorkItemReviewParams{
-		RepoID: project.ConfigRepoID, WorkItemID: pr.ID, Number: pr.Number, ReviewerID: carol.ID,
-		Status: "changes_requested", CommitSHA: pr.HeadSHA, Origin: audit.OriginAPI, IPAddress: "127.0.0.1",
-	}); err != nil {
-		t.Fatalf("insert config changes_requested: %v", err)
+	// Instance admin is not counted as an active project policy admin, but has
+	// current repo:approve + policy:admin permission and can request changes.
+	if _, err := fx.service.AddPullRequestReview(ctx, instanceReviewer, project.ConfigRepoID, pr.Number, service.AddPullRequestReviewInput{Status: "changes_requested"}, apiMeta()); err != nil {
+		t.Fatalf("instance reviewer config changes_requested: %v", err)
 	}
 	if _, err := fx.service.AddPullRequestReview(ctx, owner, project.ConfigRepoID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
 		t.Fatalf("sole policy admin self approval: %v", err)
 	}
-	_, err := fx.service.ReleasePullRequest(ctx, owner, project.ConfigRepoID, pr.Number, service.ReleasePullRequestInput{}, apiMeta())
-	assertChangesRequestedBlocked(t, err, pr.HeadSHA, carol.ID, "carol", pr.HeadSHA)
+	_, err = fx.service.ReleasePullRequest(ctx, owner, project.ConfigRepoID, pr.Number, service.ReleasePullRequestInput{}, apiMeta())
+	assertChangesRequestedBlocked(t, err, pr.HeadSHA, instanceReviewer.ID, "instance-reviewer", pr.HeadSHA)
 }
