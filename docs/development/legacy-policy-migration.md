@@ -11,10 +11,17 @@ merged, and compiled, the old compiled policy remains active.
 Inspect the project's existing `.parametron` file first. Do not replace the
 whole file with the default template and do not discard project customizations
 (custom rules, rule names, guards, actions, condition values, `approval.team`,
-`approval.needed`, or `approval.ask_again`). Apply only the three targeted
-changes below.
+`approval.needed`, or `approval.ask_again`). Apply only the targeted changes
+below; step 4 avoids carrying a CI-only guard into a project with no CI jobs.
 
 ### 1. Add an explicit `approval` section when missing
+
+`approval.team` must name a team defined in `rbac/teams.yaml`; referencing a
+missing team produces an `unknown_reference` policy validation error. Check the
+project's `rbac/teams.yaml` first: use `managers` only when that team exists;
+otherwise choose an existing suitable team (for example a reviewer team whose
+role grants `repo:approve`) or add that team in `rbac/teams.yaml` in the same
+config PR before referencing it.
 
 Legacy policies without an `approval` section use the compatibility fallback
 (`needed: 1`, `ask_again: true`, `managers` team when present, otherwise project
@@ -68,10 +75,37 @@ because rules mutate the working status as they are evaluated:
 Keep `resubmit-for-review` before `start-revision`; placing it after can cause
 both rules to match a transition and reject the transition.
 
+### 4. Decide on the legacy `ci_passed` guards
+
+The original template (commit `85fe840`) also put `ci_passed` in the guards of
+both `submit-for-review` and `approve-release`. If this project does not run CI
+jobs (or does not want CI-pass to gate review/merge), remove the `ci_passed`
+line from both rules:
+
+```yaml
+  - name: submit-for-review
+    guards:
+      - locks_empty
+      # remove: - ci_passed
+
+  - name: approve-release
+    guards:
+      - locks_empty
+      # remove: - ci_passed
+      - metadata_required
+```
+
+Without a passed CI job, leaving `ci_passed` makes `in-progress -> in-review`
+and merge fail with `workflow_guard_failed` (`guard: ci_passed`) even after the
+other changes. If the project intentionally requires CI to pass before review
+or merge, keep `ci_passed` and ensure jobs are configured to produce a passed
+job.
+
 ## Apply the migration through `.parametron`
 
 1. Create a branch in the project's `.parametron` config repository and edit
-   `workflows/repo-lifecycle.yaml` with the three incremental changes above.
+   `workflows/repo-lifecycle.yaml` with the incremental changes above (including
+   the CI guard decision in step 4).
 2. Commit the file and open a config PR targeting the config repository's
    default branch.
 3. Approve the config PR under the existing config-repository rules: another
