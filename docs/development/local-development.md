@@ -959,7 +959,12 @@ return `400 invalid_repo_metadata` diagnostics. Guards are `locks_empty`,
 `set-repo-metadata`, `set-repo-readonly`, `hide-repo-from-teams`,
 `set-work-item-field`, and `assign-reviewer` (first team member by user id).
 `ci_passed` is opt-in; the default repository workflow template does not
-require it, so runnerless projects can transition without a job. Events include
+require it, so runnerless projects can transition without a job. Compiled
+policies without an `approval` section use the read-only compatibility fallback
+(`needed: 1`, `ask_again: true`, reason `approval_policy_defaulted`; owner plus
+`managers` reviewers when that team exists, otherwise owners only). Invalid
+compiled approval policy data fails resolution instead of being treated as zero
+approvals. Events include
 `repo.first_checkin`, `manual.transition`, `pr.approved`,
 `issue.opened`, `issue.field_changed`, `issue.sub_issues_completed`,
 `pr.opened`, `pr.review_submitted`, `pr.ci_completed`, and `pr.merged`; PR
