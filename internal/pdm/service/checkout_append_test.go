@@ -168,6 +168,60 @@ func TestCheckoutAndAppendReturnLockExpiryAndRespectScope(t *testing.T) {
 	})
 }
 
+func TestCheckoutAppendPreservesHeartbeatExtensionInsideTransaction(t *testing.T) {
+	fx, _, alice, _, _, _, _, repo, _ := prFixture(t)
+	ctx := context.Background()
+	base, err := fx.service.Checkout(ctx, alice, repo.ID, service.CheckoutInput{Paths: []string{"docs/a.txt"}}, apiMeta())
+	if err != nil || base.LockExpiresAt == nil {
+		t.Fatalf("base checkout = %+v err=%v", base, err)
+	}
+	oldExpiry := *base.LockExpiresAt
+	var heartbeatExpiry string
+	var heartbeatErr error
+	hookCalls := 0
+	service.SetCheckoutAppendPreStoreHookForTest(fx.service, func() {
+		hookCalls++
+		heartbeat, err := fx.service.HeartbeatLocks(ctx, alice, repo.ID, service.LockHeartbeatInput{LockGroupID: base.LockGroupID}, apiMeta())
+		if err != nil {
+			heartbeatErr = err
+			return
+		}
+		if heartbeat.ExpiresAt != nil {
+			heartbeatExpiry = *heartbeat.ExpiresAt
+		}
+	})
+	defer service.SetCheckoutAppendPreStoreHookForTest(fx.service, nil)
+	appended, err := fx.service.CheckoutAppend(ctx, alice, repo.ID, service.CheckoutAppendInput{
+		LockGroupID: base.LockGroupID, Paths: []string{"docs/after-heartbeat.txt"},
+	}, apiMeta())
+	if err != nil {
+		t.Fatalf("append with heartbeat hook: %v", err)
+	}
+	if heartbeatErr != nil || hookCalls != 1 || heartbeatExpiry == "" {
+		t.Fatalf("heartbeat hook calls=%d expiry=%q err=%v", hookCalls, heartbeatExpiry, heartbeatErr)
+	}
+	if heartbeatExpiry == oldExpiry {
+		t.Fatal("test expected heartbeat to extend the group expiry")
+	}
+	if appended.LockExpiresAt == nil || *appended.LockExpiresAt != heartbeatExpiry {
+		got := "<nil>"
+		if appended.LockExpiresAt != nil {
+			got = *appended.LockExpiresAt
+		}
+		t.Fatalf("append response expiry=%q want heartbeat expiry %q", got, heartbeatExpiry)
+	}
+	locks := groupLockMap(t, fx, repo.ID, base.LockGroupID)
+	if len(locks) != 2 {
+		t.Fatalf("group locks = %+v, want 2", locks)
+	}
+	for path, lock := range locks {
+		if lock.ExpiresAt == nil || *lock.ExpiresAt != heartbeatExpiry {
+			t.Fatalf("lock %s expiry=%v want heartbeat %q", path, lock.ExpiresAt, heartbeatExpiry)
+		}
+	}
+	mustRelease(t, fx, alice, repo.ID, base.LockGroupID)
+}
+
 func TestCheckoutAppendConflictExpiryAndGroupLifecycle(t *testing.T) {
 	fx, owner, alice, bob, _, _, _, repo, _ := prFixture(t)
 	ctx := context.Background()

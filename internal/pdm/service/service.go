@@ -47,8 +47,9 @@ type Service struct {
 
 	// mergeCrashHook is a test-only seam used to simulate process crashes at
 	// deterministic merge stages. Production code leaves it nil.
-	mergeCrashHook     func(stage string) error
-	checkoutBranchHook func(stage string) error
+	mergeCrashHook             func(stage string) error
+	checkoutBranchHook         func(stage string) error
+	checkoutAppendPreStoreHook func()
 }
 
 func (s *Service) callMergeCrashHook(stage string) error {
@@ -63,6 +64,12 @@ func (s *Service) callCheckoutBranchHook(stage string) error {
 		return nil
 	}
 	return s.checkoutBranchHook(stage)
+}
+
+func (s *Service) callCheckoutAppendPreStoreHook() {
+	if s.checkoutAppendPreStoreHook != nil {
+		s.checkoutAppendPreStoreHook()
+	}
 }
 
 // New builds a Service over the store, git root, object storage, and presigner

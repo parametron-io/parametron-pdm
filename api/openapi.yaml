@@ -3264,12 +3264,14 @@ paths:
         groups only add explicitly requested paths without dependency graph
         expansion; dependencies-scope groups union existing locked paths with
         requested roots, expand transitively from the cached graph, and honor
-        exclude_paths. New locks inherit the group's existing expiry so all
-        locks in a group share one expiry, returned as lock_expires_at (null
-        when the group has no lease). Duplicate paths already in the group are
-        idempotent and never create duplicate rows. Non-partial conflicts add
-        no paths and leave existing locks unchanged; partial=true adds the
-        available subset and reports conflicts.
+        exclude_paths. New locks inherit the group's expiry read from the current
+        group rows inside the append transaction (a concurrent heartbeat
+        extension is preserved, never reverted); all locks in a group share one
+        expiry, returned as lock_expires_at (null when the group has no lease and
+        matching the expiry saved by the append transaction). Duplicate paths
+        already in the group are idempotent and never create duplicate rows.
+        Non-partial conflicts add no paths and leave existing locks unchanged;
+        partial=true adds the available subset and reports conflicts.
       requestBody:
         required: true
         content:
@@ -3415,9 +3417,16 @@ paths:
         empty-repository initial check-in, non-default branches, and `needed: 0`
         remain allowed. Unreadable/corrupt effective policy returns an error and
         never resolves to zero approvals. Config-repository default-branch
-        direct check-in remains `409 config_repo_pr_required`. Rejected
-        check-ins create no intent/commit/audit event and do not mutate refs or
-        locks.
+        direct check-in remains `409 config_repo_pr_required`. An optional
+        bounded `message` becomes the commit message (with the Parametron-Intent
+        trailer always appended as the final line), is normalized (CRLF to LF,
+        UTF-8, no NUL/control characters except LF, max 4096 characters), and
+        is included in request_hash only when non-empty; empty/whitespace-only
+        messages behave exactly like omitted messages (legacy hash and
+        generated message). Lines starting with `Parametron-Intent:`
+        (case-insensitive, ignoring leading whitespace) are rejected with
+        `400 invalid_message`. Rejected check-ins create no
+        intent/commit/audit event and do not mutate refs or locks.
       requestBody:
         required: true
         content:
@@ -3432,7 +3441,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/CheckinResult"
         "400":
-          description: Invalid request (`invalid_change`, `invalid_path`, `invalid_sha256`, `invalid_idempotency_key`, `invalid_base_commit`)
+          description: Invalid request (`invalid_change`, `invalid_path`, `invalid_sha256`, `invalid_idempotency_key`, `invalid_base_commit`, `invalid_message`)
           content:
             application/json:
               schema:
@@ -3442,7 +3451,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Conflict (`stale_base`, `lock_not_held`, `lock_conflict`, `idempotency_conflict`, `request_hash_mismatch`, `path_exists`, `path_not_found`, `missing_object`, `intent_prepared`, `default_branch_checkin_blocked`, `config_repo_pr_required`)
+          description: Conflict (`stale_base`, `lock_not_held`, `lock_conflict`, `idempotency_conflict`, `request_hash_mismatch`, `path_exists`, `path_not_found`, `missing_object`, `intent_prepared`, `default_branch_checkin_blocked`, `config_repo_pr_required`, `merge_in_progress`)
           content:
             application/json:
               schema:
@@ -7153,7 +7162,11 @@ components:
           pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
         request_hash:
           type: string
-          description: Optional client-computed request hash; must match the canonical server hash
+          description: Optional client-computed request hash; must match the canonical server hash (includes non-empty message; legacy hash unchanged for message-less requests)
+        message:
+          type: string
+          maxLength: 4096
+          description: Optional commit message. Empty/whitespace-only behaves as omitted (legacy generated message/hash). CRLF is normalized to LF; UTF-8 only; NUL/control characters other than LF are rejected; lines starting with Parametron-Intent (case-insensitive after leading whitespace) are rejected with invalid_message. Non-empty message is included in request_hash and becomes the commit message; Parametron-Intent trailer is always the final commit-message line.
         changes:
           type: array
           minItems: 1

@@ -21,7 +21,9 @@ from existing group locks, and could revive expired groups.
 - Checkout-append is scope-aware: file-scope groups add only explicitly
   requested paths (no dependency graph expansion and no dependency exclude
   processing); dependencies-scope groups keep the existing union-of-roots
-  transitive graph expansion with `exclude_paths`.
+  transitive graph expansion with `exclude_paths`. The store append transaction
+  reads the current group rows' expiry inside the transaction and uses it for
+  new locks and the response, preserving a concurrent heartbeat extension.
 - Append requires an active lock group owned by the actor. Released groups
   (no rows) and expired or partially expired groups return `not_found` with
   no lock/expiry mutation and are never revived. Store append validates group

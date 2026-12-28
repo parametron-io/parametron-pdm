@@ -1034,7 +1034,12 @@ lock. Checkout and checkout-append responses include `lock_expires_at` (exact
 stored group expiry or null when no lease applies); append is scope-aware
 (file groups add only requested paths, dependency groups expand the graph),
 preserves the group expiry, rejects expired/released groups, and keeps
-conflicts atomic/partial as specified. Events include
+conflicts atomic/partial as specified. Append expiry is derived inside the
+append transaction from current group rows so heartbeat extensions are never
+reverted. Check-in accepts optional bounded `message` (normalized CRLF/UTF-8,
+reserved `Parametron-Intent:` lines rejected) included in request hash/commit
+message while empty/whitespace keeps legacy hash/message; recovery still finds
+the trailer at the final line. Events include
 `repo.first_checkin`, `manual.transition`, `pr.approved`,
 `issue.opened`, `issue.field_changed`, `issue.sub_issues_completed`,
 `pr.opened`, `pr.review_submitted`, `pr.ci_completed`, and `pr.merged`; PR

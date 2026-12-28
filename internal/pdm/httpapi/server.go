@@ -1007,7 +1007,7 @@ func statusForCode(code string) int {
 	switch code {
 	case "invalid_slug", "invalid_name", "invalid_visibility", "invalid_request", "visibility_exceeds_project",
 		"unsupported_lock_scope", "invalid_path", "invalid_sha256", "invalid_change",
-		"invalid_idempotency_key", "invalid_base_commit", "digest_mismatch",
+		"invalid_idempotency_key", "invalid_base_commit", "invalid_message", "digest_mismatch",
 		"invalid_runner_name", "invalid_scope", "invalid_commit", "invalid_job_status", "invalid_artifact",
 		"unsupported_workflow", "invalid_branch_name", "invalid_branch_start",
 		"invalid_dependency_graph", "invalid_transfer_target",
