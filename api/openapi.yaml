@@ -1661,6 +1661,69 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/pull-requests/{number}/diff:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+      - $ref: "#/components/parameters/workItemNumber"
+    get:
+      operationId: getPullRequestDiff
+      summary: Changed files and text/binary-aware diff for a pull request
+      description: |
+        Requires repository read permission (repo:read). Computes the
+        comparison point with the same merge-base logic as ReleasePullRequest
+        and mergeReadinessResult (live target/source heads -> git merge-base),
+        never an ad-hoc target/source comparison. Reuses binary-aware diff and
+        truncation helpers: binary CAD files return safe binary_summary plus
+        old/new sha256 and size metadata without raw bytes or pointer diff;
+        text patches are bounded/truncated. Files are ordered by path ascending
+        with exact optional path filtering and limit (default 50, max 200) /
+        offset pagination. Read-only: no state writes.
+      parameters:
+        - name: path
+          in: query
+          description: Exact repository path filter
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: Page size 1..200 (default 50)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+        - name: offset
+          in: query
+          description: Zero-based offset into the filtered path-ordered files
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        "200":
+          description: Pull request diff page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepoDiffResult"
+        "400":
+          description: Invalid request/path/pagination (invalid_request, invalid_path)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Repository read permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Repository, pull request, or live branch not found (not_found, work_item_not_found, branch_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/repos/{repo}/pull-requests/{number}/reviews:
     parameters:
       - $ref: "#/components/parameters/repoId"

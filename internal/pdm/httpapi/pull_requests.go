@@ -68,6 +68,41 @@ func (h *Handler) getPullRequest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, item)
 }
 
+func (h *Handler) getPullRequestDiff(w http.ResponseWriter, r *http.Request) {
+	repoID, ok := repositoryIDFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	number, ok := workItemNumberFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrWorkItemNotFound)
+		return
+	}
+	if err := rejectUnknownQuery(r, map[string]bool{"path": true, "limit": true, "offset": true}); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	limit, err := parseNonNegativeIntQuery(r, "limit")
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	offset, err := parseNonNegativeIntQuery(r, "offset")
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	result, err := h.service.GetPullRequestDiff(r.Context(), requestActor(r), repoID, number, service.PullRequestDiffQuery{
+		Path: r.URL.Query().Get("path"), Limit: limit, Offset: offset,
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 func (h *Handler) listPullRequestReviews(w http.ResponseWriter, r *http.Request) {
 	repoID, ok := repositoryIDFromRequest(r)
 	if !ok {

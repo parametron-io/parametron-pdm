@@ -504,11 +504,17 @@ func truncateRepoDiff(value string, maxBytes int) (string, bool) {
 }
 
 func (s *Service) buildRepoDiff(ctx context.Context, repo model.Repository, base, head, pathFilter string, limit, offset int) (model.RepoDiffResult, error) {
-	repoDir := gitstore.BarePath(s.gitRoot, repo.ID)
 	baseSHA, changes, err := s.commitChangeSet(ctx, repo, head, base)
 	if err != nil {
 		return model.RepoDiffResult{}, err
 	}
+	return s.buildRepoDiffFromChangeSet(ctx, repo, baseSHA, head, changes, pathFilter, limit, offset)
+}
+
+// buildRepoDiffFromChangeSet renders deterministic binary-aware, truncated
+// paginated diff entries for an already-computed comparison point/base.
+func (s *Service) buildRepoDiffFromChangeSet(ctx context.Context, repo model.Repository, baseSHA, head string, changes []gitstore.CommitFileChange, pathFilter string, limit, offset int) (model.RepoDiffResult, error) {
+	repoDir := gitstore.BarePath(s.gitRoot, repo.ID)
 	if pathFilter != "" {
 		filtered := make([]gitstore.CommitFileChange, 0, 1)
 		for _, change := range changes {

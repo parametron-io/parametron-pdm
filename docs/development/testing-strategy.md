@@ -248,7 +248,9 @@ real CAD runtime, an external database, or network access.
   heartbeat, transfer, and force-unlock endpoints with audit verification and
   owner/foreign responses; repo-scope checkout without paths and release
   cleanup; active repository lock listing (empty, file/repo locks, expired
-  exclusion, deterministic ordering, safe fields, 401/403).
+  exclusion, deterministic ordering, safe fields, 401/403); pull request diff
+  (merge-base comparison, target-branch advance accuracy, binary CAD summary,
+  path filter, limit/offset pagination, deterministic ordering, 401/403/404).
 - `internal/pdm/service` WorkItem coverage: Issue creation with typed field
   defaults/validation diagnostics, issue type/label checks, deterministic
   per-repo numbering and list filters, patch title/body/checklist/field/labels
