@@ -153,7 +153,10 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("DELETE /api/v1/projects/{project}/repos/{repo}", h.authenticate(http.HandlerFunc(h.deleteRepository)))
 	mux.Handle("POST /api/v1/projects/{project}/repos/{repo}/archive", h.authenticate(http.HandlerFunc(h.archiveRepository)))
 	mux.Handle("POST /api/v1/projects/{project}/repos/{repo}/unarchive", h.authenticate(http.HandlerFunc(h.unarchiveRepository)))
+	mux.Handle("GET /api/v1/projects/{project}/teams", h.authenticate(http.HandlerFunc(h.listProjectTeams)))
 	mux.Handle("GET /api/v1/projects/{project}/teams/{team}/members", h.authenticate(http.HandlerFunc(h.listTeamMembers)))
+	mux.Handle("GET /api/v1/projects/{project}/settings/approval", h.authenticate(http.HandlerFunc(h.getApprovalSettings)))
+	mux.Handle("PUT /api/v1/projects/{project}/settings/approval", h.authenticate(http.HandlerFunc(h.updateApprovalSettings)))
 	mux.Handle("PUT /api/v1/projects/{project}/teams/{team}/members", h.authenticate(http.HandlerFunc(h.replaceTeamMembers)))
 	mux.Handle("GET /api/v1/notifications", h.authenticate(http.HandlerFunc(h.listNotifications)))
 	mux.Handle("POST /api/v1/notifications/read", h.authenticate(http.HandlerFunc(h.markNotificationsRead)))
@@ -1035,6 +1038,7 @@ func statusForCode(code string) int {
 		"invalid_job_definition", "invalid_capabilities",
 		"runner_identity_mismatch", "runner_scope_mismatch",
 		"invalid_username", "invalid_email", "invalid_password",
+		"invalid_team", "invalid_needed", "invalid_policy",
 		"invalid_attachment_path", "invalid_attachment_type", "invalid_attachment_size",
 		"confirmation_required":
 		return http.StatusBadRequest
