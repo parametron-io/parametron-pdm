@@ -503,6 +503,59 @@ func uniqueStrings(values []string) []string {
 	return unique
 }
 
+// LockHolder is the safe holder identity returned by the lock listing API.
+type LockHolder struct {
+	ID       int64  `json:"id"`
+	Username string `json:"username"`
+}
+
+// RepositoryLock is one active repository lock with safe public fields.
+type RepositoryLock struct {
+	ID          int64      `json:"id"`
+	LockGroupID string     `json:"lock_group_id"`
+	Scope       string     `json:"scope"`
+	Path        *string    `json:"path,omitempty"`
+	Holder      LockHolder `json:"holder"`
+	CreatedAt   string     `json:"created_at"`
+	ExpiresAt   *string    `json:"expires_at"`
+}
+
+// RepositoryLocksResult is the active lock listing for one repository.
+type RepositoryLocksResult struct {
+	Locks []RepositoryLock `json:"locks"`
+}
+
+// ListRepositoryLocks returns active (non-expired) locks for one repository.
+// It requires repository read permission and never exposes tokens, emails, or
+// internal credentials.
+func (s *Service) ListRepositoryLocks(ctx context.Context, actor model.User, repoID int64) (RepositoryLocksResult, error) {
+	if _, err := s.authorizeRepoBrowse(ctx, actor, repoID); err != nil {
+		return RepositoryLocksResult{}, err
+	}
+	active, err := s.store.ListActiveRepositoryLocks(ctx, repoID, time.Now().UTC())
+	if err != nil {
+		return RepositoryLocksResult{}, model.NewError("storage_failed", "load active repository locks failed")
+	}
+	locks := make([]RepositoryLock, 0, len(active))
+	for _, item := range active {
+		lock := item.Lock
+		entry := RepositoryLock{
+			ID:          lock.ID,
+			LockGroupID: lock.LockGroupID,
+			Scope:       lock.Scope,
+			Holder:      LockHolder{ID: lock.OwnerID, Username: item.Username},
+			CreatedAt:   lock.CreatedAt,
+			ExpiresAt:   cloneStringPtr(lock.ExpiresAt),
+		}
+		if lock.Scope != "repo" {
+			path := lock.Path
+			entry.Path = &path
+		}
+		locks = append(locks, entry)
+	}
+	return RepositoryLocksResult{Locks: locks}, nil
+}
+
 // HeartbeatLocks extends the lease of active locks owned by the actor.
 func (s *Service) HeartbeatLocks(
 	ctx context.Context,

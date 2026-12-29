@@ -3315,6 +3315,36 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/repos/{repo}/locks:
+    parameters:
+      - $ref: "#/components/parameters/repoId"
+    get:
+      operationId: listLocks
+      summary: List active repository locks
+      description: |
+        Requires authentication and repository read permission. Returns active
+        (non-expired) locks for the repository in deterministic order (path,
+        then lock id). Safe fields only: lock id, lock group, scope, path when
+        applicable (omitted for repo scope), holder id/username, created_at,
+        and expires_at (null when no lease applies). Tokens, emails, and
+        internal credentials are never returned.
+      responses:
+        "200":
+          description: Active repository locks
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepositoryLocksResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Missing repository read permission (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/v1/repos/{repo}/locks/heartbeat:
     parameters:
       - $ref: "#/components/parameters/repoId"
@@ -6985,6 +7015,43 @@ components:
           type: string
         expires_at:
           type: string
+    RepositoryLockHolder:
+      type: object
+      required: [id, username]
+      properties:
+        id:
+          type: integer
+        username:
+          type: string
+    RepositoryLock:
+      type: object
+      required: [id, lock_group_id, scope, holder, created_at, expires_at]
+      properties:
+        id:
+          type: integer
+        lock_group_id:
+          type: string
+        scope:
+          type: string
+          enum: [file, dependencies, repo]
+        path:
+          type: string
+          description: Present for file and dependencies scope; omitted for repo scope.
+        holder:
+          $ref: "#/components/schemas/RepositoryLockHolder"
+        created_at:
+          type: string
+        expires_at:
+          type: string
+          nullable: true
+    RepositoryLocksResponse:
+      type: object
+      required: [locks]
+      properties:
+        locks:
+          type: array
+          items:
+            $ref: "#/components/schemas/RepositoryLock"
     FileLock:
       type: object
       required: [id, repoId, ownerId, lockGroupId, scope, path, createdAt]
