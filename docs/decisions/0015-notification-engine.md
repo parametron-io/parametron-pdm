@@ -66,7 +66,9 @@ filtering, read state, and a live stream for Studio clients.
 - **Events and hooks:** `issue.opened`, `issue.closed`,
   `issue.title_changed`, `issue.body_edited`, `issue.checklist_toggled`,
   `issue.field_changed` (including workflow field changes),
-  `pr.opened`, `pr.approved`, `pr.merged`, `repo.created`, `repo.checkin`,
+  `pr.opened`, `pr.review_requested`, `pr.changes_requested`, `pr.approved`,
+  `pr.merged` (ADR 0054: dynamic `pr_author`/`reviewers` recipients and actor
+  exclusion), `repo.created`, `repo.checkin`,
   `repo.lock_acquired`, `repo.lock_expired` (via recovery detailed expiry),
   `repo.lock_transferred`, `repo.lock_force_unlocked`,
   `repo.metadata_changed` (service metadata/workflow updates), and

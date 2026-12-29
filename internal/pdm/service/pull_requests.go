@@ -306,6 +306,16 @@ func (s *Service) AddPullRequestReview(ctx context.Context, actor model.User, re
 				"review_status": "approved", "commit_sha": commitSHA, "reviewer_id": actor.ID,
 			},
 		}, now)
+	} else if status == "changes_requested" {
+		s.enqueueNotificationBestEffort(ctx, NotificationEvent{
+			ProjectID: repo.ProjectID, RepoID: repo.ID, ActorID: actor.ID,
+			EventType: "pr.changes_requested", TargetType: "work_item", TargetID: strconv.Itoa(pr.Number),
+			WorkItemNumber: pr.Number,
+			Summary:        fmt.Sprintf("requested changes on PR #%d", pr.Number),
+			Diff: map[string]any{
+				"review_status": "changes_requested", "commit_sha": commitSHA, "reviewer_id": actor.ID,
+			},
+		}, now)
 	}
 	return review, nil
 }

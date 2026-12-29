@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"text/template"
@@ -466,7 +467,7 @@ func (s *Service) dispatchNotificationOutboxItem(ctx context.Context, item model
 			actorUsername = actor.Username
 		}
 	}
-	recipients, err := s.resolveNotificationRecipients(ctx, payload.ProjectID, payload.Recipients)
+	recipients, err := s.resolveNotificationRecipients(ctx, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -532,9 +533,56 @@ func (s *Service) dispatchNotificationOutboxItem(ctx context.Context, item model
 	})
 }
 
-func (s *Service) resolveNotificationRecipients(ctx context.Context, projectID int64, specs []policypkg.NotificationRecipient) ([]model.User, error) {
+func (s *Service) resolveNotificationRecipients(ctx context.Context, payload notificationOutboxPayload) ([]model.User, error) {
 	recipients := map[int64]model.User{}
-	for _, spec := range specs {
+	addUser := func(user model.User) {
+		if user.ID > 0 {
+			recipients[user.ID] = user
+		}
+	}
+	hasRoleSpec := false
+	for _, spec := range payload.Recipients {
+		if strings.TrimSpace(spec.Role) != "" {
+			hasRoleSpec = true
+			break
+		}
+	}
+	var targetPR *model.WorkItem
+	if hasRoleSpec && payload.RepoID > 0 {
+		number := payload.WorkItemNumber
+		if number <= 0 && payload.TargetType == "work_item" {
+			if parsed, err := strconv.Atoi(strings.TrimSpace(payload.TargetID)); err == nil {
+				number = parsed
+			}
+		}
+		if number > 0 {
+			if item, err := s.store.GetWorkItemByNumber(ctx, payload.RepoID, number); err == nil {
+				if item.Kind == "pr" {
+					targetPR = &item
+				}
+			} else if model.Code(err) != "work_item_not_found" && model.Code(err) != "not_found" {
+				return nil, fmt.Errorf("load notification target work item: %w", err)
+			}
+		}
+	}
+	var compiled policypkg.CompiledPolicy
+	compiledLoaded := false
+	loadCompiled := func() error {
+		if compiledLoaded {
+			return nil
+		}
+		compiledLoaded = true
+		loaded, err := s.loadCompiledPolicy(ctx, payload.ProjectID)
+		if err != nil {
+			if model.Code(err) == "not_found" {
+				return nil
+			}
+			return err
+		}
+		compiled = loaded
+		return nil
+	}
+	for _, spec := range payload.Recipients {
 		if strings.TrimSpace(spec.User) != "" {
 			user, err := s.store.GetUserByUsername(ctx, strings.TrimSpace(spec.User))
 			if err != nil {
@@ -543,19 +591,79 @@ func (s *Service) resolveNotificationRecipients(ctx context.Context, projectID i
 				}
 				return nil, fmt.Errorf("load notification recipient user: %w", err)
 			}
-			recipients[user.ID] = user
+			addUser(user)
 		}
 		if strings.TrimSpace(spec.Team) != "" {
-			members, err := s.store.ListTeamMembers(ctx, projectID, strings.TrimSpace(spec.Team))
+			members, err := s.store.ListTeamMembers(ctx, payload.ProjectID, strings.TrimSpace(spec.Team))
 			if err != nil {
 				return nil, fmt.Errorf("load notification recipient team: %w", err)
 			}
 			for _, member := range members {
-				recipients[member.UserID] = model.User{
-					ID: member.UserID, Username: member.Username, Email: member.Email,
+				addUser(model.User{ID: member.UserID, Username: member.Username, Email: member.Email})
+			}
+		}
+		role := strings.TrimSpace(spec.Role)
+		if role == "" {
+			continue
+		}
+		if targetPR == nil {
+			continue
+		}
+		switch role {
+		case "pr_author":
+			if targetPR.AuthorID > 0 {
+				if user, err := s.store.GetUserByID(ctx, targetPR.AuthorID); err == nil {
+					addUser(user)
+				} else if model.Code(err) != "user_not_found" && model.Code(err) != "not_found" {
+					return nil, fmt.Errorf("load notification PR author: %w", err)
+				}
+			}
+		case "reviewers":
+			reviews, err := s.store.ListWorkItemReviews(ctx, targetPR.ID)
+			if err != nil {
+				return nil, fmt.Errorf("load notification PR reviewers: %w", err)
+			}
+			seenReviewers := map[int64]struct{}{}
+			for _, review := range reviews {
+				if _, seen := seenReviewers[review.ReviewerID]; seen {
+					continue
+				}
+				seenReviewers[review.ReviewerID] = struct{}{}
+				if user, err := s.store.GetUserByID(ctx, review.ReviewerID); err == nil {
+					addUser(user)
+				} else if model.Code(err) != "user_not_found" && model.Code(err) != "not_found" {
+					return nil, fmt.Errorf("load notification PR reviewer: %w", err)
+				}
+			}
+			if err := loadCompiled(); err != nil {
+				return nil, err
+			}
+			var effective policypkg.EffectiveApprovalPolicy
+			if compiled.SchemaVersion == "" {
+				effective, _ = policypkg.ResolveEffectiveApprovalPolicy(nil)
+			} else if resolved, resolveErr := policypkg.ResolveEffectiveApprovalPolicy(&compiled); resolveErr == nil {
+				effective = resolved
+			}
+			if team := strings.TrimSpace(effective.Team); team != "" {
+				members, err := s.store.ListTeamMembers(ctx, payload.ProjectID, team)
+				if err != nil {
+					return nil, fmt.Errorf("load notification approval team: %w", err)
+				}
+				for _, member := range members {
+					addUser(model.User{ID: member.UserID, Username: member.Username, Email: member.Email})
+				}
+			} else if effective.Defaulted {
+				if project, err := s.store.GetProjectByID(ctx, payload.ProjectID); err == nil && project.OwnerID > 0 {
+					if user, err := s.store.GetUserByID(ctx, project.OwnerID); err == nil {
+						addUser(user)
+					}
 				}
 			}
 		}
+	}
+	// Nobody receives a notification for their own action.
+	if payload.ActorID > 0 {
+		delete(recipients, payload.ActorID)
 	}
 	users := make([]model.User, 0, len(recipients))
 	for _, user := range recipients {

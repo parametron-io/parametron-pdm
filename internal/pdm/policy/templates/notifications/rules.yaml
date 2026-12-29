@@ -14,11 +14,13 @@ rules:
   - name: pr-updates
     events:
       - pr.opened
+      - pr.review_requested
+      - pr.changes_requested
       - pr.approved
       - pr.merged
     recipients:
-      - team: managers
-      - team: product-team
+      - role: pr_author
+      - role: reviewers
   - name: repo-lock-events
     events:
       - repo.lock_acquired

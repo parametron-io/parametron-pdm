@@ -454,3 +454,61 @@ func TestValidationRejectsInvalidGenericJobTemplates(t *testing.T) {
 		})
 	}
 }
+
+func TestNotificationRecipientDynamicRolesValidation(t *testing.T) {
+	files := defaultFiles(t)
+	base := string(files["notifications/rules.yaml"])
+	if !strings.Contains(base, "role: pr_author") || !strings.Contains(base, "role: reviewers") {
+		t.Fatalf("default notification template missing dynamic PR roles: %s", base)
+	}
+	compiled, result := Compile(files)
+	if !result.Valid {
+		t.Fatalf("default dynamic role template invalid: %+v", result.Diagnostics)
+	}
+	foundAuthor, foundReviewers := false, false
+	for _, rule := range compiled.Notifications.Rules {
+		for _, recipient := range rule.Recipients {
+			if recipient.Role == "pr_author" {
+				foundAuthor = true
+			}
+			if recipient.Role == "reviewers" {
+				foundReviewers = true
+			}
+		}
+	}
+	if !foundAuthor || !foundReviewers {
+		t.Fatalf("compiled policy missing dynamic roles: author=%t reviewers=%t", foundAuthor, foundReviewers)
+	}
+
+	// Invalid role is rejected by validation/compiler.
+	invalid := strings.Replace(base, "- role: reviewers", "- role: invalid_role", 1)
+	if invalid == base {
+		t.Fatal("invalid role fixture did not change template")
+	}
+	files = defaultFiles(t)
+	files["notifications/rules.yaml"] = []byte(invalid)
+	compiled, result = Compile(files)
+	if result.Valid || compiled.SchemaVersion != "" || !hasDiagnostic(result, "invalid_value", "notifications/rules.yaml", "rules[1].recipients[1].role") {
+		t.Fatalf("invalid role result valid=%v diagnostics=%+v", result.Valid, result.Diagnostics)
+	}
+
+	// Recipient must set exactly one of user/team/role.
+	mixed := strings.Replace(base, "      - role: reviewers", "      - user: alice\n        role: pr_author", 1)
+	if mixed == base {
+		t.Fatal("mixed recipient fixture did not change template")
+	}
+	files = defaultFiles(t)
+	files["notifications/rules.yaml"] = []byte(mixed)
+	_, result = Compile(files)
+	if result.Valid || !hasDiagnostic(result, "invalid_value", "notifications/rules.yaml", "rules[1].recipients[1]") {
+		t.Fatalf("mixed recipient result valid=%v diagnostics=%+v", result.Valid, result.Diagnostics)
+	}
+
+	// Existing explicit user/team recipients remain valid.
+	legacy := strings.Replace(base, "      - role: pr_author\n      - role: reviewers", "      - user: carol\n      - team: managers", 1)
+	files = defaultFiles(t)
+	files["notifications/rules.yaml"] = []byte(legacy)
+	if _, result = Compile(files); !result.Valid {
+		t.Fatalf("legacy user/team recipients rejected: %+v", result.Diagnostics)
+	}
+}

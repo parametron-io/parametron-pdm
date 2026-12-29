@@ -187,10 +187,12 @@ type NotificationRule struct {
 	Template        string                  `yaml:"template,omitempty" json:"template,omitempty"`
 }
 
-// NotificationRecipient targets one PDM user or project team.
+// NotificationRecipient targets one PDM user, project team, or dynamic PR
+// role (pr_author or reviewers).
 type NotificationRecipient struct {
 	User string `yaml:"user,omitempty" json:"user,omitempty"`
 	Team string `yaml:"team,omitempty" json:"team,omitempty"`
+	Role string `yaml:"role,omitempty" json:"role,omitempty"`
 }
 
 // PermissionRequirement names the permission atom required for an operation.

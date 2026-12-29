@@ -67,6 +67,10 @@ func TestBackupRestoreWithRotatedKeyringsDecryptsOldAndNewValues(t *testing.T) {
 		t.Fatalf("new endpoint encrypted value = %q err=%v", v2Encrypted, err)
 	}
 
+	backupActor, err := store.New(fx.db).EnsureBootstrapUser(ctx, "backup-actor", "backup-actor@parametron.local")
+	if err != nil {
+		t.Fatalf("create backup actor user: %v", err)
+	}
 	backupDir := filepath.Join(t.TempDir(), "rotated-backup")
 	if _, err := backup.Create(ctx, backup.CreateOptions{DataDir: fx.dataDir, BackupDir: backupDir}); err != nil {
 		t.Fatalf("backup create rotated keys: %v", err)
@@ -120,8 +124,10 @@ func TestBackupRestoreWithRotatedKeyringsDecryptsOldAndNewValues(t *testing.T) {
 	transport := &signatureCaptureTransport{}
 	restoredService.SetNotificationWebhookTransport(transport)
 	t0 := time.Date(2026, 12, 27, 18, 0, 0, 0, time.UTC)
+	// Use a real non-recipient actor so actor exclusion does not filter out the
+	// restored mechanical team recipient; this test exercises keyring recovery.
 	if err := restoredService.EnqueueNotificationEvent(ctx, service.NotificationEvent{
-		ProjectID: fx.project.ID, RepoID: fx.repo.ID, ActorID: fx.owner.ID, EventType: "issue.opened",
+		ProjectID: fx.project.ID, RepoID: fx.repo.ID, ActorID: backupActor.ID, EventType: "issue.opened",
 		TargetType: "work_item", TargetID: "1", WorkItemNumber: 1, Summary: "after restore", Diff: map[string]any{"state": "open"},
 	}, t0); err != nil {
 		t.Fatalf("enqueue restored event: %v", err)

@@ -40,10 +40,14 @@ var allowedGuards = map[string]struct{}{
 	"blocking-issues-closed": {}, "sub-issues-completed": {},
 }
 
+var allowedNotificationRoles = map[string]struct{}{
+	"pr_author": {}, "reviewers": {},
+}
+
 var allowedNotificationEvents = map[string]struct{}{
 	"issue.opened": {}, "issue.closed": {}, "issue.title_changed": {}, "issue.body_edited": {},
 	"issue.checklist_toggled": {}, "issue.field_changed": {},
-	"pr.opened": {}, "pr.approved": {}, "pr.merged": {},
+	"pr.opened": {}, "pr.review_requested": {}, "pr.changes_requested": {}, "pr.approved": {}, "pr.merged": {},
 	"repo.created": {}, "repo.deleted": {}, "repo.checkin": {},
 	"project.updated": {}, "project.archived": {}, "project.unarchived": {}, "project.deleted": {},
 	"repo.updated": {}, "repo.archived": {}, "repo.unarchived": {},
@@ -761,8 +765,19 @@ func validateNotificationRules(rules *NotificationRules, teams map[string]struct
 			recipientPath := fmt.Sprintf("%s.recipients[%d]", path, j)
 			hasUser := strings.TrimSpace(recipient.User) != ""
 			hasTeam := strings.TrimSpace(recipient.Team) != ""
-			if hasUser == hasTeam {
-				addDiag(diags, "invalid_value", file, recipientPath, "recipient must set exactly one of user or team")
+			hasRole := strings.TrimSpace(recipient.Role) != ""
+			setCount := 0
+			if hasUser {
+				setCount++
+			}
+			if hasTeam {
+				setCount++
+			}
+			if hasRole {
+				setCount++
+			}
+			if setCount != 1 {
+				addDiag(diags, "invalid_value", file, recipientPath, "recipient must set exactly one of user, team, or role")
 				continue
 			}
 			if hasUser && !userNamePattern.MatchString(recipient.User) {
@@ -773,6 +788,12 @@ func validateNotificationRules(rules *NotificationRules, teams map[string]struct
 				if _, exists := teams[recipient.Team]; !exists {
 					addDiag(diags, "unknown_reference", file, recipientPath+".team",
 						fmt.Sprintf("team %q is not defined in rbac/teams.yaml", recipient.Team))
+				}
+			}
+			if hasRole {
+				if _, ok := allowedNotificationRoles[recipient.Role]; !ok {
+					addDiag(diags, "invalid_value", file, recipientPath+".role",
+						fmt.Sprintf("unsupported notification recipient role %q", recipient.Role))
 				}
 			}
 		}
