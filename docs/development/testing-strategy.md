@@ -238,11 +238,16 @@ real CAD runtime, an external database, or network access.
   extension and permissions; check-in lease extension; expired lock
   reclaim/recovery audit; transfer permission/target validation/audit; force
   unlock permissions/audit and policy authority change; invalid lock policy
-  validation integration.
+  validation integration. Repository-scope lock coverage: repo vs file, repo
+  vs dependencies, and repo vs repo conflict matrix in both directions; repo
+  lock coverage of new paths and atomic branch creation/conflict rollback;
+  lock_expires_at, heartbeat, transfer, release; new-file check-in under repo
+  lock and clean clearing after check-in/release; reader access while locked.
 - `internal/pdm/httpapi` dependency/lock coverage: dependency-graph PUT/GET and
   validation errors, dependency checkout, partial conflicts, checkout append,
   heartbeat, transfer, and force-unlock endpoints with audit verification and
-  owner/foreign responses.
+  owner/foreign responses; repo-scope checkout without paths and release
+  cleanup.
 - `internal/pdm/service` WorkItem coverage: Issue creation with typed field
   defaults/validation diagnostics, issue type/label checks, deterministic
   per-repo numbering and list filters, patch title/body/checklist/field/labels

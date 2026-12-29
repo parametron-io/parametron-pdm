@@ -194,12 +194,19 @@ func (s *Service) Checkout(
 	if scope == "" {
 		scope = "file"
 	}
-	if scope != "file" && scope != "dependencies" {
+	if scope != "file" && scope != "dependencies" && scope != "repo" {
 		return CheckoutResult{}, model.ErrUnsupportedLockScope
 	}
-	paths, err := validateCheckoutPaths(input.Paths)
-	if err != nil {
-		return CheckoutResult{}, err
+	var paths []string
+	if scope == "repo" {
+		// Repo-scope locks cover the whole repository and do not select files.
+		paths = []string{model.RepoLockPath}
+	} else {
+		var pathErr error
+		paths, pathErr = validateCheckoutPaths(input.Paths)
+		if pathErr != nil {
+			return CheckoutResult{}, pathErr
+		}
 	}
 
 	repoDir := gitstore.BarePath(s.gitRoot, repo.ID)
@@ -276,7 +283,10 @@ func (s *Service) Checkout(
 			return CheckoutResult{}, err
 		}
 		lockPaths, excludedPaths = resolveDependencyLockPaths(graph, paths, policy.ExcludePaths)
+	} else if scope == "repo" {
+		lockPaths = []string{model.RepoLockPath}
 	}
+	effectivePartial := input.Partial && scope != "repo"
 	if input.CreateBranch && len(lockPaths) == 0 {
 		return CheckoutResult{}, model.NewErrorWithDetails("invalid_request",
 			"no lockable paths remain for branch creation after exclude rules",
@@ -318,7 +328,7 @@ func (s *Service) Checkout(
 			Origin:      meta.Origin,
 			IPAddress:   meta.IPAddress,
 			Now:         now,
-		}, store.AcquireLocksOptions{Partial: input.Partial})
+		}, store.AcquireLocksOptions{Partial: effectivePartial})
 		if err != nil {
 			return CheckoutResult{}, err
 		}
@@ -356,7 +366,7 @@ func (s *Service) Checkout(
 		}
 		createdBranch = true
 	}
-	result, err := s.buildCheckoutResult(ctx, repo, actor, branch, baseCommitSHA, scope, lockGroupID, treeFiles, now, input.Partial, conflicts, excludedPaths)
+	result, err := s.buildCheckoutResult(ctx, repo, actor, branch, baseCommitSHA, scope, lockGroupID, treeFiles, now, effectivePartial, conflicts, excludedPaths)
 	if err != nil {
 		if input.CreateBranch {
 			return rollback(err)

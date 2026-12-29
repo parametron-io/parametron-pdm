@@ -1144,11 +1144,21 @@ curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"scope":"dependencies","paths":["assemblies/top.FCStd"]}' \
   http://127.0.0.1:8080/api/v1/repos/$REPO/checkout
 
+# Repo-scope checkout (entire repository; paths may be omitted)
+curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"scope":"repo"}' \
+  http://127.0.0.1:8080/api/v1/repos/$REPO/checkout
+
 # Server-resolved append into the existing lock group
 curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"lock_group_id":"<group>","paths":["parts/new.FCStd"]}' \
   http://127.0.0.1:8080/api/v1/repos/$REPO/checkout/append
 ```
+
+`scope: "repo"` locks the whole repository (stored as one wildcard lock row),
+covers paths not yet present, blocks other users' file/dependencies/repo lock
+acquisitions with `lock_conflict`, and does not block read access. A successful
+check-in or explicit release clears the repo lock group.
 
 Compiled `.parametron/policies/lock.yaml` supplies `lease_hours` (`null` or
 positive hours), heartbeat interval, `exclude_paths` (globs with `**`), and
