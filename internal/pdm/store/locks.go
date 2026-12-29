@@ -380,6 +380,54 @@ func (s *Store) AcquireFileLocksWithOptions(
 	return locks, conflicts, nil
 }
 
+// ActiveLockWithHolder is one active repository lock with its holder's
+// username (safe identity fields only).
+type ActiveLockWithHolder struct {
+	Lock     model.FileLock
+	Username string
+}
+
+// ListActiveRepositoryLocks returns active (non-expired) locks for a
+// repository in deterministic path/id order with holder usernames.
+func (s *Store) ListActiveRepositoryLocks(ctx context.Context, repoID int64, now time.Time) ([]ActiveLockWithHolder, error) {
+	if now.IsZero() {
+		now = timeNow()
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT l.id, l.repo_id, l.owner_id, l.lock_group_id, l.scope, l.path, l.expires_at, l.created_at, u.username
+		 FROM file_locks l JOIN users u ON u.id = l.owner_id
+		 WHERE l.repo_id = ? ORDER BY l.path ASC, l.id ASC`, repoID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list active repository locks: %w", err)
+	}
+	defer rows.Close()
+	locks := make([]ActiveLockWithHolder, 0)
+	for rows.Next() {
+		var lock model.FileLock
+		var expires sql.NullString
+		var username string
+		if err := rows.Scan(
+			&lock.ID, &lock.RepoID, &lock.OwnerID, &lock.LockGroupID,
+			&lock.Scope, &lock.Path, &expires, &lock.CreatedAt, &username,
+		); err != nil {
+			return nil, fmt.Errorf("scan active repository lock: %w", err)
+		}
+		if expires.Valid {
+			value := expires.String
+			lock.ExpiresAt = &value
+		}
+		if lockExpired(expires, now) {
+			continue
+		}
+		locks = append(locks, ActiveLockWithHolder{Lock: lock, Username: username})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate active repository locks: %w", err)
+	}
+	return locks, nil
+}
+
 // GetLockGroup loads all locks in one repository lock group ordered by path.
 func (s *Store) GetLockGroup(ctx context.Context, repoID int64, lockGroupID string) ([]model.FileLock, error) {
 	rows, err := s.db.QueryContext(ctx,

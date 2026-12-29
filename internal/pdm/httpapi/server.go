@@ -208,6 +208,7 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("POST /api/v1/repos/{repo}/checkout/append", h.authenticate(http.HandlerFunc(h.checkoutAppend)))
 	mux.Handle("POST /api/v1/repos/{repo}/checkin", h.authenticate(http.HandlerFunc(h.checkin)))
 	mux.Handle("POST /api/v1/repos/{repo}/objects", h.authenticate(http.HandlerFunc(h.createUploadTarget)))
+	mux.Handle("GET /api/v1/repos/{repo}/locks", h.authenticate(http.HandlerFunc(h.listLocks)))
 	mux.Handle("POST /api/v1/repos/{repo}/locks/heartbeat", h.authenticate(http.HandlerFunc(h.heartbeatLocks)))
 	mux.Handle("POST /api/v1/repos/{repo}/locks/{id}/transfer", h.authenticate(http.HandlerFunc(h.transferLock)))
 	mux.Handle("DELETE /api/v1/repos/{repo}/locks/{group}", h.authenticate(http.HandlerFunc(h.releaseLockGroup)))
@@ -642,6 +643,20 @@ func (h *Handler) checkoutAppend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := h.service.CheckoutAppend(r.Context(), requestActor(r), repoID, req, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (h *Handler) listLocks(w http.ResponseWriter, r *http.Request) {
+	repoID, ok := repositoryIDFromRequest(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	result, err := h.service.ListRepositoryLocks(r.Context(), requestActor(r), repoID)
 	if err != nil {
 		writeServiceError(w, err)
 		return

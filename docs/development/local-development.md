@@ -1160,6 +1160,12 @@ covers paths not yet present, blocks other users' file/dependencies/repo lock
 acquisitions with `lock_conflict`, and does not block read access. A successful
 check-in or explicit release clears the repo lock group.
 
+`GET /api/v1/repos/{repo}/locks` lists active (non-expired) repository locks in
+deterministic path/id order with safe fields (id, lock_group_id, scope, path
+when applicable, holder id/username, created_at, expires_at); tokens and emails
+are never returned. See
+[ADR 0051](../decisions/0051-active-repository-locks-listing.md).
+
 Compiled `.parametron/policies/lock.yaml` supplies `lease_hours` (`null` or
 positive hours), heartbeat interval, `exclude_paths` (globs with `**`), and
 `force_unlock`/`transfer` permission atoms. Use `partial: true` to lock the

@@ -78,6 +78,7 @@ are maintained in `parametron-docs`:
 | Optional check-in commit message and request-hash contract | [ADR 0048](../decisions/0048-optional-checkin-message-and-request-hash.md) |
 | Repository-scoped notification outbox dedup key | [ADR 0049](../decisions/0049-repo-scoped-notification-dedup-key.md) |
 | Repository-scope checkout locks (`scope: repo`) | [ADR 0050](../decisions/0050-repo-scope-checkout-locks.md) |
+| Active repository locks listing API | [ADR 0051](../decisions/0051-active-repository-locks-listing.md) |
 | Production validation targets and CI stages | [Production Validation](production-validation.md) |
 | Read-only repository browsing, commit history, and diffs | [ADR 0031](../decisions/0031-read-only-repository-browsing.md) |
 | Project and repository lifecycle management (rename, archive, delete, retention) | [ADR 0032](../decisions/0032-project-repository-lifecycle.md) |
