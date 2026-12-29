@@ -254,7 +254,10 @@ real CAD runtime, an external database, or network access.
   project teams safe deterministic listing and access; approval settings GET
   resolved policy and PUT compiler validation, config PR open/update without
   direct default-branch mutation, repeated needed 0..3 updates, invalid
-  team/needed rejection, and 401/403/404 responses.
+  team/needed rejection, and 401/403/404 responses; notification dynamic PR
+  recipient roles (pr_author/reviewers) validation and resolution, actor
+  self-notification exclusion, and review-requested/changes-requested/approved/
+  merged PR notification events.
 - `internal/pdm/service` WorkItem coverage: Issue creation with typed field
   defaults/validation diagnostics, issue type/label checks, deterministic
   per-repo numbering and list filters, patch title/body/checklist/field/labels

@@ -115,12 +115,13 @@ func TestNotificationOutboxDebounceCoalescingDiffOnlyVisibilityAndReadState(t *t
 	if err != nil || result.Due != 1 || result.Dispatched != 1 || result.Failed != 0 {
 		t.Fatalf("dispatch body result = %+v err=%v", result, err)
 	}
-	// Recipients: alice (mechanical), bob (product-team), carol (managers); dave outsider filtered.
-	if result.Notifications != 3 {
-		t.Fatalf("body notification count = %d, want 3", result.Notifications)
+	// Recipients: alice (mechanical), bob (product-team), carol (managers);
+	// actor carol is excluded (no self notifications) and dave outsider filtered.
+	if result.Notifications != 2 {
+		t.Fatalf("body notification count = %d, want 2", result.Notifications)
 	}
 	result, err = fx.service.DispatchNotifications(ctx, t0.Add(60*time.Second), 100)
-	if err != nil || result.Due != 1 || result.Dispatched != 1 || result.Notifications != 3 {
+	if err != nil || result.Due != 1 || result.Dispatched != 1 || result.Notifications != 2 {
 		t.Fatalf("dispatch checklist result = %+v err=%v", result, err)
 	}
 
@@ -348,13 +349,27 @@ func TestNotificationHooksForIssuePRRepoLockMetadataAndRecovery(t *testing.T) {
 		t.Fatalf("ReleasePullRequest: %v", err)
 	}
 	_ = dispatchAll(t, time.Now().UTC().Add(time.Hour))
-	for _, expected := range []string{"pr.opened", "pr.approved", "pr.merged"} {
-		var count int
-		if err := fx.db.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM notifications WHERE recipient_user_id = ? AND event_type = ?`, carol.ID, expected,
-		).Scan(&count); err != nil || count < 1 {
-			t.Fatalf("notification %s for carol = %d err=%v", expected, count, err)
+	for _, tc := range []struct {
+		userID   int64
+		expected []string
+	}{
+		{carol.ID, []string{"pr.opened", "pr.merged"}},
+		{bob.ID, []string{"pr.approved"}},
+	} {
+		for _, expected := range tc.expected {
+			var count int
+			if err := fx.db.QueryRowContext(ctx,
+				`SELECT COUNT(*) FROM notifications WHERE recipient_user_id = ? AND event_type = ?`, tc.userID, expected,
+			).Scan(&count); err != nil || count < 1 {
+				t.Fatalf("notification %s for user %d = %d err=%v", expected, tc.userID, count, err)
+			}
 		}
+	}
+	var carolApproved int
+	if err := fx.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM notifications WHERE recipient_user_id = ? AND event_type = 'pr.approved'`, carol.ID,
+	).Scan(&carolApproved); err != nil || carolApproved != 0 {
+		t.Fatalf("actor carol received own pr.approved notifications = %d err=%v", carolApproved, err)
 	}
 
 	// repo.checkin, lock_acquired, metadata_changed, lock transfer/force unlock.
@@ -420,14 +435,23 @@ func TestNotificationHooksForIssuePRRepoLockMetadataAndRecovery(t *testing.T) {
 		t.Fatalf("RunRecovery: %v", err)
 	}
 	_ = dispatchAll(t, time.Now().UTC().Add(time.Hour))
+	// Lock expiry uses the expired lock owner as actor, so the actor-exclusion
+	// rule prevents alice from being notified about her own expired lock; the
+	// outbox event itself still carries the safe lock-expiry payload.
 	var expiredNotification string
 	if err := fx.db.QueryRowContext(ctx,
-		`SELECT summary_payload_json FROM notifications WHERE recipient_user_id = ? AND event_type = 'repo.lock_expired' ORDER BY id DESC LIMIT 1`, alice.ID,
+		`SELECT payload_json FROM notification_outbox WHERE event_type = 'repo.lock_expired' ORDER BY id DESC LIMIT 1`,
 	).Scan(&expiredNotification); err != nil {
-		t.Fatalf("load lock_expired notification: %v", err)
+		t.Fatalf("load lock_expired outbox: %v", err)
 	}
 	if !strings.Contains(expiredNotification, "docs/expired-notify.txt") || !strings.Contains(expiredNotification, "notify-expired-group") {
 		t.Fatalf("unexpected lock_expired payload: %s", expiredNotification)
+	}
+	var aliceExpired int
+	if err := fx.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM notifications WHERE recipient_user_id = ? AND event_type = 'repo.lock_expired'`, alice.ID,
+	).Scan(&aliceExpired); err != nil || aliceExpired != 0 {
+		t.Fatalf("actor alice received own lock_expired notifications = %d err=%v", aliceExpired, err)
 	}
 
 	// Outbox rows transition to dispatched with audit evidence.

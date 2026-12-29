@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -157,5 +158,14 @@ func (s *Service) RequestPullRequestReview(
 	if err != nil {
 		return model.PullRequestReviewRequest{}, wrapWorkItemStorage(err)
 	}
+	s.enqueueNotificationBestEffort(ctx, NotificationEvent{
+		ProjectID: repo.ProjectID, RepoID: repo.ID, ActorID: loadedActor.ID,
+		EventType: "pr.review_requested", TargetType: "work_item", TargetID: strconv.Itoa(pr.Number),
+		WorkItemNumber: pr.Number,
+		Summary:        fmt.Sprintf("requested review again for PR #%d", pr.Number),
+		Diff: map[string]any{
+			"source_head": sourceHead, "dismissed_count": len(dismissIDs), "requested_by": loadedActor.ID,
+		},
+	}, now)
 	return request, nil
 }

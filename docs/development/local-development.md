@@ -902,8 +902,14 @@ tests use fakes/httptest without external network or SMTP.
 ### In-App Notifications, Outbox, and Live Stream
 
 Compiled `notifications/rules.yaml` routes fine-grained events to users/teams
-through a durable outbox with debounce/coalescing, diff-only payloads, and
-visibility/RBAC filtering at dispatch.
+and dynamic PR roles (`role: pr_author` resolves to the PR author; `role:
+reviewers` resolves to configured approval-team members plus users who
+reviewed the PR) through a durable outbox with debounce/coalescing, diff-only
+payloads, and visibility/RBAC filtering at dispatch. The event actor is always
+excluded during recipient resolution so nobody is notified about their own
+action. PR events include `pr.opened`, `pr.review_requested` (ask again),
+`pr.changes_requested`, `pr.approved`, and `pr.merged`; invalid recipient roles
+fail policy validation (`invalid_value` at `recipients[j].role`).
 
 ```bash
 # List own notifications (newest first; filters read state, event_type, project_id)

@@ -58,14 +58,14 @@ func TestNotificationsListReadFiltersAndSSEStreamHTTP(t *testing.T) {
 		}
 	}
 
-	// Create two issues via API; hooks enqueue and dispatch delivers to mechanical/managers.
-	rec := env.request(t, http.MethodPost, repoPath+"/work-items", "alice-token", map[string]any{
+	// Create two issues via API as carol; hooks dispatch to alice (mechanical) and exclude actor carol.
+	rec := env.request(t, http.MethodPost, repoPath+"/work-items", "carol-token", map[string]any{
 		"issue_type": "defect", "title": "Notify issue one", "body": "body one",
 	})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create issue 1 status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	rec = env.request(t, http.MethodPost, repoPath+"/work-items", "alice-token", map[string]any{
+	rec = env.request(t, http.MethodPost, repoPath+"/work-items", "carol-token", map[string]any{
 		"issue_type": "defect", "title": "Notify issue two", "body": "body two",
 	})
 	if rec.Code != http.StatusCreated {
@@ -103,14 +103,15 @@ func TestNotificationsListReadFiltersAndSSEStreamHTTP(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &daveList); err != nil || len(daveList.Notifications) != 0 {
 		t.Fatalf("dave notifications = %+v err=%v", daveList, err)
 	}
-	// Carol receives managers notifications.
+	// Carol is the actor for both issue creations, so her own notifications
+	// are excluded while alice (mechanical) still receives them.
 	rec = env.request(t, http.MethodGet, "/api/v1/notifications", "carol-token", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("carol list status=%d", rec.Code)
 	}
 	var carolList notificationsResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &carolList); err != nil || len(carolList.Notifications) != 2 {
-		t.Fatalf("carol notifications = %+v err=%v", carolList, err)
+	if err := json.Unmarshal(rec.Body.Bytes(), &carolList); err != nil || len(carolList.Notifications) != 0 {
+		t.Fatalf("carol actor notifications = %+v err=%v", carolList, err)
 	}
 
 	// Filters and pagination.
@@ -207,7 +208,7 @@ func TestNotificationsListReadFiltersAndSSEStreamHTTP(t *testing.T) {
 			}
 		}
 	}()
-	rec = env.request(t, http.MethodPost, repoPath+"/work-items", "alice-token", map[string]any{
+	rec = env.request(t, http.MethodPost, repoPath+"/work-items", "carol-token", map[string]any{
 		"issue_type": "defect", "title": "Notify issue stream",
 	})
 	if rec.Code != http.StatusCreated {
