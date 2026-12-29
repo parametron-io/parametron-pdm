@@ -198,6 +198,7 @@ func NewHandler(cfg Config) http.Handler {
 	mux.Handle("GET /api/v1/repos/{repo}/pull-requests", h.authenticate(http.HandlerFunc(h.listPullRequests)))
 	mux.Handle("POST /api/v1/repos/{repo}/pull-requests", h.authenticate(http.HandlerFunc(h.createPullRequest)))
 	mux.Handle("GET /api/v1/repos/{repo}/pull-requests/{number}", h.authenticate(http.HandlerFunc(h.getPullRequest)))
+	mux.Handle("GET /api/v1/repos/{repo}/pull-requests/{number}/diff", h.authenticate(http.HandlerFunc(h.getPullRequestDiff)))
 	mux.Handle("GET /api/v1/repos/{repo}/pull-requests/{number}/reviews", h.authenticate(http.HandlerFunc(h.listPullRequestReviews)))
 	mux.Handle("POST /api/v1/repos/{repo}/pull-requests/{number}/reviews", h.authenticate(http.HandlerFunc(h.addPullRequestReview)))
 	mux.Handle("POST /api/v1/repos/{repo}/pull-requests/{number}/release", h.authenticate(http.HandlerFunc(h.releasePullRequest)))

@@ -1160,6 +1160,11 @@ covers paths not yet present, blocks other users' file/dependencies/repo lock
 acquisitions with `lock_conflict`, and does not block read access. A successful
 check-in or explicit release clears the repo lock group.
 
+`GET /api/v1/repos/{repo}/pull-requests/{number}/diff` returns base-relative
+changed files and text/binary-aware diffs at the merge-base of live target and
+source heads, with optional exact `path`, `limit`, and `offset`; binary CAD
+files return safe summaries only.
+
 `GET /api/v1/repos/{repo}/locks` lists active (non-expired) repository locks in
 deterministic path/id order with safe fields (id, lock_group_id, scope, path
 when applicable, holder id/username, created_at, expires_at); tokens and emails
