@@ -42,9 +42,6 @@ func (s *Store) AcquireFileLocksWithOptions(
 	if strings.TrimSpace(params.LockGroupID) == "" {
 		return nil, nil, model.NewError("invalid_request", "lock group id is required")
 	}
-	if len(params.Paths) == 0 {
-		return nil, nil, model.NewError("invalid_request", "paths must not be empty")
-	}
 	scope := strings.TrimSpace(params.Scope)
 	if scope == "" {
 		scope = "file"
@@ -54,14 +51,24 @@ func (s *Store) AcquireFileLocksWithOptions(
 	default:
 		return nil, nil, model.NewError("invalid_request", "lock scope must be one of file, dependencies, repo")
 	}
-	paths := append([]string(nil), params.Paths...)
-	sort.Strings(paths)
-	for i, path := range paths {
-		if err := model.ValidateRepoPath(path); err != nil {
-			return nil, nil, err
+	var paths []string
+	if scope == "repo" {
+		// A repo-scope lock covers the entire repository including paths not
+		// present yet; it is stored as one wildcard row.
+		paths = []string{model.RepoLockPath}
+	} else {
+		if len(params.Paths) == 0 {
+			return nil, nil, model.NewError("invalid_request", "paths must not be empty")
 		}
-		if i > 0 && paths[i-1] == path {
-			return nil, nil, model.NewError("invalid_path", "duplicate lock path")
+		paths = append([]string(nil), params.Paths...)
+		sort.Strings(paths)
+		for i, path := range paths {
+			if err := model.ValidateRepoPath(path); err != nil {
+				return nil, nil, err
+			}
+			if i > 0 && paths[i-1] == path {
+				return nil, nil, model.NewError("invalid_path", "duplicate lock path")
+			}
 		}
 	}
 
@@ -168,6 +175,73 @@ func (s *Store) AcquireFileLocksWithOptions(
 			expiresArg, params.RepoID, params.LockGroupID,
 		); err != nil {
 			return nil, nil, fmt.Errorf("normalize lock group expiry: %w", err)
+		}
+	}
+
+	if scope == "repo" {
+		rows, err := tx.QueryContext(ctx,
+			`SELECT id, owner_id, lock_group_id, scope, path, expires_at FROM file_locks
+			 WHERE repo_id = ? ORDER BY path ASC, id ASC`, params.RepoID,
+		)
+		if err != nil {
+			return nil, nil, fmt.Errorf("inspect repository locks: %w", err)
+		}
+		var conflict *model.LockConflict
+		var conflictScope string
+		for rows.Next() {
+			var id, ownerID int64
+			var groupID, rowScope, path string
+			var expires sql.NullString
+			if err := rows.Scan(&id, &ownerID, &groupID, &rowScope, &path, &expires); err != nil {
+				rows.Close()
+				return nil, nil, fmt.Errorf("scan repository lock: %w", err)
+			}
+			if lockExpired(expires, now) || ownerID == params.OwnerID {
+				continue
+			}
+			conflict = &model.LockConflict{Path: path, OwnerID: ownerID, LockGroupID: groupID}
+			if expires.Valid {
+				value := expires.String
+				conflict.ExpiresAt = &value
+			}
+			conflictScope = rowScope
+			break
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, nil, fmt.Errorf("iterate repository locks: %w", err)
+		}
+		rows.Close()
+		if conflict != nil {
+			details := map[string]any{
+				"path": conflict.Path, "ownerId": conflict.OwnerID,
+				"lockGroupId": conflict.LockGroupID, "scope": conflictScope,
+			}
+			if conflict.ExpiresAt != nil {
+				details["expiresAt"] = *conflict.ExpiresAt
+			}
+			return nil, nil, model.NewErrorWithDetails("lock_conflict", "repository is locked", details)
+		}
+	} else {
+		var repoOwnerID int64
+		var repoGroupID string
+		var repoExpires sql.NullString
+		err := tx.QueryRowContext(ctx,
+			`SELECT owner_id, lock_group_id, expires_at FROM file_locks
+			 WHERE repo_id = ? AND scope = 'repo' ORDER BY id ASC LIMIT 1`, params.RepoID,
+		).Scan(&repoOwnerID, &repoGroupID, &repoExpires)
+		if err == nil && !lockExpired(repoExpires, now) && repoOwnerID != params.OwnerID {
+			details := map[string]any{
+				"path": paths[0], "ownerId": repoOwnerID,
+				"lockGroupId": repoGroupID, "scope": "repo",
+			}
+			if repoExpires.Valid {
+				details["expiresAt"] = repoExpires.String
+			}
+			return nil, nil, model.NewErrorWithDetails("lock_conflict", "repository is locked", details)
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, fmt.Errorf("inspect repository lock: %w", err)
 		}
 	}
 

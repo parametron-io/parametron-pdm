@@ -48,7 +48,7 @@ var (
 	ErrProjectExists               = NewError("project_exists", "project slug already exists")
 	ErrRepositoryExists            = NewError("repository_exists", "repository slug already exists in project")
 	ErrVisibilityExceedsProject    = NewError("visibility_exceeds_project", "repository visibility cannot be broader than project visibility")
-	ErrUnsupportedLockScope        = NewError("unsupported_lock_scope", "only file and dependencies lock scopes are supported")
+	ErrUnsupportedLockScope        = NewError("unsupported_lock_scope", "lock scope must be one of file, dependencies, repo")
 	ErrStaleBase                   = NewError("stale_base", "working copy base is stale; fetch latest state before check-in")
 	ErrInvalidJobToken             = NewError("invalid_job_token", "invalid or expired job token")
 	ErrInvalidJobState             = NewError("invalid_job_state", "job state transition is not allowed")
@@ -414,6 +414,10 @@ type DependencyGraph struct {
 	Edges     []DependencyEdge `json:"edges"`
 	UpdatedAt string           `json:"updated_at"`
 }
+
+// RepoLockPath is the wildcard path stored on a repository-scope lock row.
+// It is not a valid repository path, so it cannot collide with a file lock.
+const RepoLockPath = "*"
 
 // FileLock is one active repository-global file lock row.
 type FileLock struct {

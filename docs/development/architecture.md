@@ -31,7 +31,10 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   See [ADR 0002](../decisions/0002-bare-git-and-object-storage.md) and
   [ADR 0026](../decisions/0026-s3-object-storage-adapter.md).
 - **Locks live in the database:** lock records are global across the repository
-  (no `branch` column) and stored in `file_locks`, never in Git.
+  (no `branch` column) and stored in `file_locks`, never in Git. File,
+  dependencies, and repo scopes share one lock-group lifecycle; a repo-scope
+  lock is a single wildcard row covering all current and future paths. See
+  [ADR 0050](../decisions/0050-repo-scope-checkout-locks.md).
 - **Check-in is write-ahead:** follow Prepare (DB) -> Git commit -> Finalize
   (DB) -> Recovery; `checkin_intents` is the source of truth for recovery and
   idempotency. Never silently overwrite a stale base; return `409 Conflict`. See

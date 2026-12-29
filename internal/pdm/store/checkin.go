@@ -262,24 +262,52 @@ func (s *Store) CreateCheckinIntent(ctx context.Context, params CreateCheckinInt
 }
 
 func verifyLockHeld(ctx context.Context, tx *sql.Tx, repoID, ownerID int64, path string, now time.Time) error {
-	var lockOwner int64
-	var expires sql.NullString
-	err := tx.QueryRowContext(ctx,
-		`SELECT owner_id, expires_at FROM file_locks WHERE repo_id = ? AND path = ?`, repoID, path,
-	).Scan(&lockOwner, &expires)
-	if errors.Is(err, sql.ErrNoRows) {
-		return model.NewErrorWithDetails("lock_not_held", "path is not locked by actor", map[string]any{"path": path})
-	}
+	// A path is covered by either an exact path lock or an active repo-scope
+	// wildcard lock. Repo locks also cover files that do not exist yet.
+	rows, err := tx.QueryContext(ctx,
+		`SELECT owner_id, lock_group_id, scope, path, expires_at FROM file_locks
+		 WHERE repo_id = ? AND (path = ? OR scope = 'repo')
+		 ORDER BY CASE WHEN scope = 'repo' THEN 0 ELSE 1 END, id ASC`,
+		repoID, path,
+	)
 	if err != nil {
 		return fmt.Errorf("check path lock: %w", err)
 	}
-	if lockExpired(expires, now) {
+	defer rows.Close()
+	anyRow := false
+	actorActive := false
+	for rows.Next() {
+		var lockOwner int64
+		var groupID, scope, lockPath string
+		var expires sql.NullString
+		if err := rows.Scan(&lockOwner, &groupID, &scope, &lockPath, &expires); err != nil {
+			return fmt.Errorf("scan path lock: %w", err)
+		}
+		anyRow = true
+		if lockExpired(expires, now) {
+			continue
+		}
+		if lockOwner != ownerID {
+			details := map[string]any{
+				"path": path, "ownerId": lockOwner, "lockGroupId": groupID, "scope": scope,
+			}
+			if scope == "repo" {
+				details["lockPath"] = lockPath
+			}
+			return model.NewErrorWithDetails("lock_conflict", "path is locked by another owner", details)
+		}
+		actorActive = true
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate path locks: %w", err)
+	}
+	if actorActive {
+		return nil
+	}
+	if anyRow {
 		return model.NewErrorWithDetails("lock_not_held", "path lock has expired", map[string]any{"path": path})
 	}
-	if lockOwner != ownerID {
-		return model.NewErrorWithDetails("lock_conflict", "path is locked by another owner", map[string]any{"path": path, "ownerId": lockOwner})
-	}
-	return nil
+	return model.NewErrorWithDetails("lock_not_held", "path is not locked by actor", map[string]any{"path": path})
 }
 
 // GetCheckinIntent loads one intent by idempotency key.

@@ -332,7 +332,10 @@ func (s *Service) CheckoutAppend(
 	}
 	newCandidates := make([]string, 0)
 	excludedPaths := []string{}
-	if scope == "dependencies" {
+	if scope == "repo" {
+		// A repo-scope lock already covers the entire repository; appending
+		// additional paths is a no-op that preserves the existing group.
+	} else if scope == "dependencies" {
 		roots := make([]string, 0, len(activeLocks)+len(requestedPaths))
 		for _, lock := range activeLocks {
 			roots = append(roots, lock.Path)
@@ -434,7 +437,13 @@ func (s *Service) buildCheckoutResult(
 		return CheckoutResult{}, model.NewError("storage_failed", "load active locks failed")
 	}
 	locksByPath := make(map[string]model.FileLock, len(activeLocks))
-	for _, lock := range activeLocks {
+	var repoLock *model.FileLock
+	for i, lock := range activeLocks {
+		if lock.Scope == "repo" {
+			captured := activeLocks[i]
+			repoLock = &captured
+			continue
+		}
 		locksByPath[lock.Path] = lock
 	}
 	files := make([]CheckoutFile, 0, len(treeFiles))
@@ -446,7 +455,11 @@ func (s *Service) buildCheckoutResult(
 			BaseCommitSHA: baseCommitSHA,
 			DownloadURL:   s.presignedGetURL(file.SHA256, now),
 		}
-		if lock, ok := locksByPath[file.Path]; ok {
+		lock, ok := locksByPath[file.Path]
+		if repoLock != nil {
+			lock, ok = *repoLock, true
+		}
+		if ok {
 			lockID := lock.ID
 			entry.Locked = true
 			entry.Writable = true
@@ -760,6 +773,32 @@ func (s *Service) GetLatestDependencyGraph(ctx context.Context, actor model.User
 }
 
 func (s *Service) extendLocksAfterCheckin(ctx context.Context, actorID int64, repo model.Repository, now time.Time, meta RequestMeta) error {
+	active, err := s.store.ActiveLocksForRepoOwner(ctx, repo.ID, actorID, now)
+	if err != nil {
+		return model.NewError("storage_failed", "load active locks after check-in failed")
+	}
+	repoGroups := map[string]struct{}{}
+	for _, lock := range active {
+		if lock.Scope == "repo" {
+			repoGroups[lock.LockGroupID] = struct{}{}
+		}
+	}
+	groupIDs := make([]string, 0, len(repoGroups))
+	for groupID := range repoGroups {
+		groupIDs = append(groupIDs, groupID)
+	}
+	sort.Strings(groupIDs)
+	for _, groupID := range groupIDs {
+		if _, err := s.store.ReleaseLockGroup(ctx, store.ReleaseLockGroupParams{
+			RepoID: repo.ID, OwnerID: actorID, LockGroupID: groupID,
+			Origin: meta.Origin, IPAddress: meta.IPAddress, Now: now,
+		}); err != nil {
+			if model.Code(err) == "not_found" {
+				continue
+			}
+			return model.NewError("storage_failed", "release repo lock after check-in failed")
+		}
+	}
 	policy, err := s.lockPolicyForProject(ctx, repo.ProjectID)
 	if err != nil {
 		return err

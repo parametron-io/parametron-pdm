@@ -167,7 +167,7 @@ func TestCheckoutValidatesScopePathsAndLockConflicts(t *testing.T) {
 		t.Fatalf("assign other to mechanical: %v", err)
 	}
 
-	if _, err := fx.service.Checkout(ctx, fx.user, repo.ID, service.CheckoutInput{Scope: "repo", Paths: []string{"a.txt"}}, apiMeta()); model.Code(err) != "unsupported_lock_scope" {
+	if _, err := fx.service.Checkout(ctx, fx.user, repo.ID, service.CheckoutInput{Scope: "bogus", Paths: []string{"a.txt"}}, apiMeta()); model.Code(err) != "unsupported_lock_scope" {
 		t.Fatalf("scope code = %q, want unsupported_lock_scope", model.Code(err))
 	}
 	for _, paths := range [][]string{{}, {"../escape.txt"}, {"a.txt", "a.txt"}} {
