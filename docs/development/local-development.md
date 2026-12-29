@@ -1160,6 +1160,15 @@ covers paths not yet present, blocks other users' file/dependencies/repo lock
 acquisitions with `lock_conflict`, and does not block read access. A successful
 check-in or explicit release clears the repo lock group.
 
+`GET /api/v1/projects/{project}/teams` lists compiled team slugs/names in
+deterministic order with safe fields. `GET /api/v1/projects/{project}/settings/approval`
+returns the resolved `EffectiveApprovalPolicy` (`team`, `needed`,
+`ask_again`, `defaulted`, `reason`). `PUT /api/v1/projects/{project}/settings/approval`
+validates `team`/`needed` (0..3)/`ask_again` through the policy compiler and
+opens or updates an `approval-settings` pull request in the `.parametron` config
+repository instead of changing the default branch directly; it returns the PR
+number/branch summary and requires policy:admin/owner authorization.
+
 `GET /api/v1/repos/{repo}/pull-requests/{number}/diff` returns base-relative
 changed files and text/binary-aware diffs at the merge-base of live target and
 source heads, with optional exact `path`, `limit`, and `offset`; binary CAD

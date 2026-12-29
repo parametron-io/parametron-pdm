@@ -1013,6 +1013,105 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/projects/{project}/teams:
+    parameters:
+      - $ref: "#/components/parameters/project"
+    get:
+      operationId: listProjectTeams
+      summary: List project-defined teams
+      description: Requires project access (visible member or instance admin). Returns safe slug/name fields in deterministic slug order.
+      responses:
+        "200":
+          description: Project teams ordered by slug then name
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectTeamsResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Project access required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/projects/{project}/settings/approval:
+    parameters:
+      - $ref: "#/components/parameters/project"
+    get:
+      operationId: getApprovalSettings
+      summary: Read resolved effective approval policy
+      description: Returns the resolved EffectiveApprovalPolicy (team, needed, ask_again, defaulted, reason) using the existing read-only resolver; corrupt compiled policy data fails rather than resolving to zero approvals.
+      responses:
+        "200":
+          description: Effective approval policy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EffectiveApprovalPolicy"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Project visibility required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      operationId: updateApprovalSettings
+      summary: Validate and open/update approval settings config PR
+      description: |
+        Requires policy:admin (or project owner/instance admin). Validates
+        team/needed/ask_again through the existing policy compiler and policy
+        protection diagnostics over the full candidate config snapshot. Never
+        mutates the config default branch directly: commits the updated
+        workflows/repo-lifecycle.yaml approval section to a branch and opens or
+        updates the config pull request targeting the default branch, returning
+        its PR number and branch while the default branch/compiled policy stay
+        unchanged until that PR is merged.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateApprovalSettingsRequest"
+      responses:
+        "200":
+          description: Created or updated config PR summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApprovalSettingsUpdateResult"
+        "400":
+          description: Invalid team/needed or policy validation failure (invalid_team, invalid_needed, invalid_policy, invalid_request)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: policy:admin permission required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Unknown project or missing config repository
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Project archived
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/notifications:
     get:
       operationId: listNotifications
@@ -6162,6 +6261,88 @@ components:
           type: array
           items:
             type: string
+    ProjectTeam:
+      type: object
+      required: [slug, name]
+      properties:
+        slug:
+          type: string
+        name:
+          type: string
+    ProjectTeamsResult:
+      type: object
+      required: [project_slug, teams]
+      properties:
+        project_slug:
+          type: string
+        teams:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectTeam"
+    EffectiveApprovalPolicy:
+      type: object
+      required: [team, needed, ask_again, defaulted]
+      properties:
+        team:
+          type: string
+          description: Approval team slug; empty means owners only when defaulted=true
+        needed:
+          type: integer
+          minimum: 0
+          maximum: 3
+        ask_again:
+          type: boolean
+        defaulted:
+          type: boolean
+        reason:
+          type: string
+    UpdateApprovalSettingsRequest:
+      type: object
+      required: [team, needed, ask_again]
+      properties:
+        team:
+          type: string
+          description: Team slug from GET /projects/{project}/teams
+        needed:
+          type: integer
+          minimum: 0
+          maximum: 3
+        ask_again:
+          type: boolean
+    ApprovalSettingsPRSummary:
+      type: object
+      required: [number, branch, target_branch, state, title, repo_id, created, updated]
+      properties:
+        number:
+          type: integer
+        pull_request_number:
+          type: integer
+        branch:
+          type: string
+        pull_request_branch:
+          type: string
+        target_branch:
+          type: string
+        state:
+          type: string
+        title:
+          type: string
+        repo_id:
+          type: integer
+        commit_sha:
+          type: string
+        created:
+          type: boolean
+        updated:
+          type: boolean
+    ApprovalSettingsUpdateResult:
+      allOf:
+        - $ref: "#/components/schemas/ApprovalSettingsPRSummary"
+        - type: object
+          required: [pull_request]
+          properties:
+            pull_request:
+              $ref: "#/components/schemas/ApprovalSettingsPRSummary"
     ProjectTeamMember:
       type: object
       required: [id, projectId, teamSlug, userId, username, email, createdAt]

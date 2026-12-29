@@ -18,6 +18,12 @@ type ReplaceTeamMembersInput struct {
 	Usernames []string `json:"usernames,omitempty"`
 }
 
+// ProjectTeamsResult is the deterministic project team catalog response.
+type ProjectTeamsResult struct {
+	ProjectSlug string              `json:"project_slug"`
+	Teams       []model.ProjectTeam `json:"teams"`
+}
+
 // TeamMembersResult is the deterministic team membership response.
 type TeamMembersResult struct {
 	ProjectSlug string                    `json:"project_slug"`

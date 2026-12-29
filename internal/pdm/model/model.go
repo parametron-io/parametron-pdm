@@ -1190,6 +1190,12 @@ type ProjectViewResponse struct {
 	Summary     ViewSummary  `json:"summary"`
 }
 
+// ProjectTeam is one project-defined team slug/name safe for listing.
+type ProjectTeam struct {
+	Slug string `json:"slug"`
+	Name string `json:"name"`
+}
+
 // ProjectTeamMember is one concrete user assignment to an abstract team.
 type ProjectTeamMember struct {
 	ID         int64  `json:"id"`
