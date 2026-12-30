@@ -370,8 +370,17 @@ func TestLoadSoakValidation(t *testing.T) {
 	}
 
 	// Notification outbox/webhook retry coverage: bounded attempts, redacted
-	// failure evidence, terminal delivered delivery.
+	// failure evidence, terminal delivered delivery. The issue creator is the
+	// bootstrap actor, so add a non-actor recipient to the mechanical team;
+	// actor exclusion otherwise leaves no recipient and therefore no delivery.
 	validationClearNotifications(t, h)
+	webhookRecipient, err := h.store.CreateUser(ctx, "load-webhook-recipient", "load-webhook-recipient@parametron.local", false)
+	if err != nil {
+		t.Fatalf("create load webhook recipient: %v", err)
+	}
+	if _, err := h.service.ReplaceTeamMembers(ctx, h.user, "load-project", "mechanical", service.ReplaceTeamMembersInput{UserIDs: []int64{h.user.ID, webhookRecipient.ID}}, validationMeta()); err != nil {
+		t.Fatalf("assign load webhook recipient to mechanical: %v", err)
+	}
 	endpointBody := mustValidationHTTP(t, h, http.MethodPost, "/api/v1/projects/load-project/webhooks", bootstrapToken, map[string]any{
 		"slug": "load-hook", "target_type": "webhook", "secret": "load-secret-value",
 		"config": map[string]any{"url": "https://hooks.example.test/load"},
