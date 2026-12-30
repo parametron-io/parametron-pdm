@@ -676,7 +676,7 @@ func TestBackupCorruptionMissingTruncationAndSchemaReferenceFailures(t *testing.
 		if err != nil {
 			t.Fatalf("open db: %v", err)
 		}
-		if _, err := rawDB.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version = (SELECT MAX(version) FROM schema_migrations)`); err != nil {
+		if _, err := rawDB.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version = (SELECT MIN(version) FROM schema_migrations)`); err != nil {
 			t.Fatalf("delete migration: %v", err)
 		}
 		rawDB.Close()

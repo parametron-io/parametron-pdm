@@ -112,3 +112,37 @@ func TestNewProjectUsesServerApprovalsAndExistingProjectsUnchanged(t *testing.T)
 		t.Fatalf("default project approval needed = %d, want 1", got)
 	}
 }
+
+func TestSetupApprovalsZeroProjectMergesPullRequestWithoutApproval(t *testing.T) {
+	ctx := context.Background()
+	fx := newFixture(t)
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError + 100}))
+	manager := serverconfig.Load(ctx, t.TempDir(), logger)
+	fx.service.ConfigureServerSettings(manager)
+	owner := rbacUser(t, fx, "owner")
+	if err := fx.service.SaveServerSettings(ctx, owner, serverconfig.Settings{
+		Defaults: serverconfig.Defaults{Project: serverconfig.ProjectDefaults{Approvals: 0}},
+	}, nil); err != nil {
+		t.Fatalf("SaveServerSettings approvals 0: %v", err)
+	}
+	project := ownedProject(t, fx, owner, "setupzero", "private")
+	enablePolicyAdminManagersTeam(t, fx, owner, project)
+	repo, err := fx.service.CreateRepository(ctx, owner, project.Slug, service.CreateRepositoryInput{Slug: "part-x"}, apiMeta())
+	if err != nil {
+		t.Fatalf("CreateRepository: %v", err)
+	}
+	_ = seedFilesBatch(t, fx, owner, repo.ID, "setupzero-main", map[string][]byte{"docs/a.txt": []byte("a\n")})
+	if _, err := fx.service.CreateBranch(ctx, owner, repo.ID, service.CreateBranchInput{Name: "feature", StartPoint: "main"}, apiMeta()); err != nil {
+		t.Fatalf("CreateBranch: %v", err)
+	}
+	_ = commitBranchFile(t, fx, owner, repo.ID, "feature", "setupzero-feature", "docs/b.txt", []byte("feature\n"), "add")
+	pr, err := fx.service.CreatePullRequest(ctx, owner, repo.ID, service.CreatePullRequestInput{
+		Title: "Setup approval zero PR", SourceBranch: "feature", TargetBranch: "main",
+	}, apiMeta())
+	if err != nil {
+		t.Fatalf("CreatePullRequest: %v", err)
+	}
+	if _, err := fx.service.ReleasePullRequest(ctx, owner, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta()); err != nil {
+		t.Fatalf("ReleasePullRequest without approval with approvals 0: %v", err)
+	}
+}

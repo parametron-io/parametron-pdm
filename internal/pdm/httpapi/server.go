@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"parametron/internal/pdm/audit"
@@ -43,6 +45,12 @@ type Config struct {
 	Logger *slog.Logger
 	// Readiness overrides the readiness dependency check (defaults to DB ping).
 	Readiness func(context.Context) error
+	// StorageCheck reports storage directory/object-store health for setup verify.
+	StorageCheck func(context.Context) error
+	// SetupCode is the current in-memory setup code (empty when setup is done).
+	SetupCode string
+	// Now optionally overrides the clock for setup code lockout tests.
+	Now func() time.Time
 	// MaxRequestBodyBytes bounds request bodies (defaults to 1 MiB).
 	MaxRequestBodyBytes int64
 	// RateLimitPerMinute and RateLimitBurst configure per-client-IP token buckets;
@@ -68,6 +76,13 @@ type Handler struct {
 	tokenAuthenticator  func(token string) (model.User, bool)
 	logger              *slog.Logger
 	readiness           func(context.Context) error
+	storageCheck        func(context.Context) error
+	setupCodeHash       [32]byte
+	setupCodeSet        bool
+	setupMu             sync.Mutex
+	setupWrong          int
+	setupLockedUntil    time.Time
+	setupNow            func() time.Time
 	maxRequestBodyBytes int64
 	rateLimiter         *rateLimiter
 	allowedOrigins      map[string]struct{}
@@ -110,6 +125,8 @@ func NewHandler(cfg Config) http.Handler {
 		tokenAuthenticator:  cfg.TokenAuthenticator,
 		logger:              logger,
 		readiness:           cfg.Readiness,
+		storageCheck:        cfg.StorageCheck,
+		setupNow:            cfg.Now,
 		maxRequestBodyBytes: maxBody,
 		rateLimiter:         newRateLimiter(cfg.RateLimitPerMinute, cfg.RateLimitBurst),
 		allowedOrigins:      allowedOrigins,
@@ -117,11 +134,22 @@ func NewHandler(cfg Config) http.Handler {
 		metrics:             newHTTPMetrics(),
 		disableRunnerLegacy: cfg.DisableRunnerLegacyToken,
 	}
+	if h.setupNow == nil {
+		h.setupNow = time.Now
+	}
+	if normalized := normalizeSetupCode(cfg.SetupCode); normalized != "" {
+		h.setupCodeHash = sha256.Sum256([]byte(normalized))
+		h.setupCodeSet = true
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.healthz)
 	mux.HandleFunc("GET /readyz", h.readyz)
 	mux.HandleFunc("GET /metrics", h.metricsHandler)
+	mux.HandleFunc("GET /api/v1/setup", h.getSetup)
+	mux.HandleFunc("GET /api/v1/setup/logo", h.getSetupLogo)
+	mux.HandleFunc("POST /api/v1/setup/verify", h.verifySetup)
+	mux.HandleFunc("POST /api/v1/setup", h.completeSetup)
 	mux.HandleFunc("POST /api/v1/auth/login", h.login)
 
 	mux.Handle("POST /api/v1/auth/logout", h.authenticate(http.HandlerFunc(h.logout)))
@@ -1044,11 +1072,11 @@ func statusForCode(code string) int {
 		"invalid_attachment_path", "invalid_attachment_type", "invalid_attachment_size",
 		"confirmation_required":
 		return http.StatusBadRequest
-	case "forbidden", "invalid_presigned_url", "fork_visibility_exceeds_source", "cors_origin_not_allowed", "runner_revoked":
+	case "forbidden", "invalid_presigned_url", "fork_visibility_exceeds_source", "cors_origin_not_allowed", "runner_revoked", "invalid_setup_code":
 		return http.StatusForbidden
 	case "request_too_large", "attachment_too_large":
 		return http.StatusRequestEntityTooLarge
-	case "rate_limited":
+	case "rate_limited", "setup_code_locked":
 		return http.StatusTooManyRequests
 	case "invalid_job_token", "invalid_runner_token", "invalid_credentials":
 		return http.StatusUnauthorized
@@ -1070,6 +1098,7 @@ func statusForCode(code string) int {
 		"user_exists", "runner_exists", "runner_not_online",
 		"attachment_exists", "attachment_object_missing",
 		"force_required", "config_repo_protected", "project_archived", "repository_archived", "repository_read_only", "merge_in_progress",
+		"setup_already_done",
 		"repository_has_active_locks", "repository_has_active_jobs", "repository_has_open_pull_requests",
 		"project_has_active_locks", "project_has_active_jobs", "project_has_open_pull_requests":
 		return http.StatusConflict

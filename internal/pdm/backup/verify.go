@@ -163,7 +163,7 @@ func verifyKeysDirectory(backupDir string, keys []KeyInventory) error {
 }
 
 func verifyDatabaseForManifest(ctx context.Context, dbPath string, manifest Manifest) error {
-	inventory, repos, references, err := inventoryDatabase(ctx, dbPath, manifest.Database.Path)
+	inventory, repos, references, err := inventoryDatabase(ctx, dbPath, manifest.Database.Path, true)
 	if err != nil {
 		return err
 	}

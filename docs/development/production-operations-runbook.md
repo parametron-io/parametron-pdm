@@ -29,7 +29,7 @@ Reference single-node layout (root `/` or equivalent package layout):
 /usr/local/bin/parametron-runner       persistent Runner worker
 /etc/parametron/pdm.yaml               strict YAML config (mode 0440)
 /etc/parametron/secrets/
-  bootstrap-token                      initial break-glass token (0440, single line)
+  bootstrap-token                      optional break-glass token (0440, single line)
   runner-token                         legacy shared token only during migration
 /var/lib/parametron-pdm/               owned by service user, mode 0750
   pdm.db                               SQLite database (WAL)
@@ -88,8 +88,9 @@ addr: "127.0.0.1:8080"
 data_dir: "/var/lib/parametron-pdm"
 deployment_mode: "single-node"
 
-# Break-glass bootstrap credential seeded on first start only.
-bootstrap_token_file: "/etc/parametron/secrets/bootstrap-token"
+# Optional break-glass bootstrap credential seeded on first start only.
+# Omit it to configure a fresh server through the printed setup code.
+# bootstrap_token_file: "/etc/parametron/secrets/bootstrap-token"
 # runner_token_file: "/etc/parametron/secrets/runner-token"  # only when legacy runner mode is enabled
 presign_key_file: "/var/lib/parametron-pdm/presign.key"
 notification_key_file: "/var/lib/parametron-pdm/notification.key"
@@ -153,10 +154,12 @@ Secret rules:
   surrounding whitespace trimmed).
 - Do not set a direct secret and its secret file in the same source; a
   higher-precedence source replaces lower-precedence values.
-- `bootstrap_token_file`/`--bootstrap-token-file` seeds the persisted hashed
-  break-glass credential only when no persisted state exists. Later rotations
-  and disables persist across restarts; the startup flag/env value is ignored
-  once initialized.
+- `bootstrap_token_file`/`--bootstrap-token-file` is optional and seeds the
+  persisted hashed break-glass credential only when no persisted state exists.
+  Later rotations and disables persist across restarts; the startup flag/env
+  value is ignored once initialized. Without a bootstrap token there is no
+  bootstrap sign-in; a fresh server prints a one-time setup code and is configured
+  through `/api/v1/setup*`. The username `admin` is reserved everywhere.
 - `runner_token_file` is required only when `runner_legacy_token_enabled: true`.
   Set the legacy flag to `false` after migrating existing runners (new
   deployments can start strict and enroll runners through the admin API).
@@ -243,9 +246,17 @@ Secret rules:
    `GET /healthz` is process liveness; `GET /readyz` checks the database and
    storage directories (and S3 bucket health in S3 mode) and returns `503`
    when a dependency is unavailable. PDM applies embedded SQLite migrations on
-   startup and creates the initial bootstrap user and key files.
+   startup, creates the initial bootstrap user only when a bootstrap token is
+   configured, and creates key files. Without a bootstrap token, startup prints
+   a one-time setup code block to standard output; complete first setup from
+   Studio or the `/api/v1/setup*` endpoints to create the first real instance
+   administrator (a migrated or API-created real administrator also sets the
+   persistent setup-completed marker).
 
-4. **Create a real instance admin, log in, and disable bootstrap**:
+4. **Create a real instance admin, log in, and disable bootstrap** (or finish
+   `/api/v1/setup` with the printed setup code instead; after a real instance
+   administrator exists the persistent setup marker prevents setup from
+   restarting):
 
    ```bash
    PDM=http://127.0.0.1:8080
@@ -680,11 +691,12 @@ requirements:
   `backup create`. The SQLite snapshot uses `VACUUM INTO`; object/Git reads
   still touch the live data directory. Do not run backup/restore against a
   shared/multi-writer directory.
-- **Compatibility:** run backup/restore with the same PDM version whose
-  embedded migrations match the backup (`schema_migrations` equality); current
-  verify rejects schema mismatch (`backup_integrity_failed`). Legacy snapshots
-  cannot be restored cross-version without migration; upgrade first, then back
-  up with the new version.
+- **Compatibility:** `backup create` requires the exact current embedded
+  migration list (`schema_migrations` equality). Verify/restore accept a backup
+  whose migrations are an exact beginning (prefix) of the current list; the next
+  normal startup applies the remaining migrations (for example 0.1.0 backups).
+  Any other schema difference, including a newer version, is refused
+  (`backup_integrity_failed`).
 - **Schedule (recommended baseline):** automated daily backup + offsite copy,
   verify every backup immediately after creation, retain at least 14 daily + 4
   weekly verified copies (adjust to RPO/RTO policy), and run a full restore
@@ -884,7 +896,7 @@ Symptoms: `413`/`500` uploads, `backup_write_failed`, log/SQLite errors,
 ### Corrupted database or object / failed or interrupted restore
 
 - `backup verify` catches manifest/inventory/database (`integrity_check`,
-  foreign keys, exact migrations/row counts), object digest/size, Git
+  foreign keys, exact-prefix migrations/row counts), object digest/size, Git
   inventory/fsck/refs, key corruption, and reference failures with stable
   `backup_*` codes. Treat any failed verify as **no backup**: use an older
   verified copy and offsite copy.

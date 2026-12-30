@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"parametron/internal/pdm/config"
 	"parametron/internal/pdm/httpapi"
 	"parametron/internal/pdm/keyring"
+	"parametron/internal/pdm/model"
 	"parametron/internal/pdm/objstore"
 	"parametron/internal/pdm/serverconfig"
 	"parametron/internal/pdm/service"
@@ -69,9 +71,35 @@ func run(args []string) error {
 	}
 
 	pdmStore := store.New(db)
-	bootstrapUser, err := pdmStore.EnsureBootstrapUser(ctx, config.BootstrapUsername, config.BootstrapEmail)
+	var bootstrapUser model.User
+	if strings.TrimSpace(cfg.BootstrapToken) != "" {
+		bootstrapUser, err = pdmStore.EnsureBootstrapUser(ctx, config.BootstrapUsername, config.BootstrapEmail)
+		if err != nil {
+			return fmt.Errorf("ensure bootstrap user: %w", err)
+		}
+	} else {
+		existing, lookupErr := pdmStore.GetUserByUsername(ctx, config.BootstrapUsername)
+		if lookupErr != nil {
+			if model.Code(lookupErr) != "not_found" {
+				return fmt.Errorf("load existing bootstrap user: %w", lookupErr)
+			}
+		} else {
+			bootstrapUser = existing
+		}
+	}
+	if _, err := pdmStore.MarkSetupCompletedIfAdminExists(ctx, time.Now().UTC()); err != nil {
+		return fmt.Errorf("ensure setup marker: %w", err)
+	}
+	setupCompleted, err := pdmStore.SetupCompleted(ctx)
 	if err != nil {
-		return fmt.Errorf("ensure bootstrap user: %w", err)
+		return fmt.Errorf("read setup marker: %w", err)
+	}
+	setupCode := ""
+	if !setupCompleted {
+		setupCode, err = httpapi.GenerateSetupCode()
+		if err != nil {
+			return fmt.Errorf("generate setup code: %w", err)
+		}
 	}
 	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "git"), 0o755); err != nil {
 		return fmt.Errorf("create git data directory: %w", err)
@@ -103,8 +131,10 @@ func run(args []string) error {
 	)
 	serverSettings := serverconfig.Load(ctx, cfg.DataDir, slog.Default())
 	pdmService.ConfigureServerSettings(serverSettings)
-	if err := pdmService.EnsureBootstrapCredential(ctx, cfg.BootstrapToken, bootstrapUser); err != nil {
-		return fmt.Errorf("initialize bootstrap credential: %w", err)
+	if strings.TrimSpace(cfg.BootstrapToken) != "" {
+		if err := pdmService.EnsureBootstrapCredential(ctx, cfg.BootstrapToken, bootstrapUser); err != nil {
+			return fmt.Errorf("initialize bootstrap credential: %w", err)
+		}
 	}
 	if err := pdmService.ConfigureRunnerLifecycle(cfg.RunnerLegacyTokenEnabled, cfg.RunnerStaleAfter, cfg.RunnerOfflineAfter, cfg.JobLeaseDuration, cfg.StaleJobPolicy); err != nil {
 		return fmt.Errorf("configure runner lifecycle: %w", err)
@@ -143,6 +173,20 @@ func run(args []string) error {
 		}
 		return nil
 	}
+	storageReady := func(checkCtx context.Context) error {
+		for _, directory := range []string{cfg.DataDir, filepath.Join(cfg.DataDir, "git")} {
+			info, err := os.Stat(directory)
+			if err != nil || !info.IsDir() {
+				return errors.New("storage directory unavailable")
+			}
+		}
+		if checker, ok := objects.(objstore.HealthChecker); ok {
+			if err := checker.Check(checkCtx); err != nil {
+				return errors.New("object storage unavailable")
+			}
+		}
+		return nil
+	}
 	handler := httpapi.NewHandler(httpapi.Config{
 		DB:                       db,
 		Service:                  pdmService,
@@ -151,6 +195,8 @@ func run(args []string) error {
 		BootstrapUser:            bootstrapUser,
 		Logger:                   slog.Default(),
 		Readiness:                readiness,
+		StorageCheck:             storageReady,
+		SetupCode:                setupCode,
 		MaxRequestBodyBytes:      cfg.MaxRequestBodyBytes,
 		RateLimitPerMinute:       cfg.RateLimitPerMinute,
 		RateLimitBurst:           cfg.RateLimitBurst,
@@ -161,6 +207,9 @@ func run(args []string) error {
 	listener, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", cfg.Addr, err)
+	}
+	if setupCode != "" {
+		_, _ = fmt.Fprint(os.Stdout, httpapi.SetupCodeBanner(setupCode))
 	}
 	slog.Info("parametron-pdm listening",
 		"addr", listener.Addr().String(),

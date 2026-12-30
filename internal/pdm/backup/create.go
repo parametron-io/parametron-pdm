@@ -279,7 +279,7 @@ func verifySQLiteIntegrity(ctx context.Context, db *sql.DB) error {
 	return fkRows.Err()
 }
 
-func inventoryDatabase(ctx context.Context, dbPath, displayPath string) (DatabaseInventory, []sqliteRepositoryRow, []sqliteObjectReference, error) {
+func inventoryDatabase(ctx context.Context, dbPath, displayPath string, allowMigrationPrefix bool) (DatabaseInventory, []sqliteRepositoryRow, []sqliteObjectReference, error) {
 	db, err := storage.OpenReadOnly(dbPath)
 	if err != nil {
 		return DatabaseInventory{}, nil, nil, backupError("backup_database_corrupt", "database snapshot could not be opened", nil)
@@ -310,12 +310,12 @@ func inventoryDatabase(ctx context.Context, dbPath, displayPath string) (Databas
 		migrations = append(migrations, version)
 	}
 	migrationRows.Close()
-	if len(migrations) != len(expectedMigrations) {
+	if len(migrations) > len(expectedMigrations) || (!allowMigrationPrefix && len(migrations) != len(expectedMigrations)) {
 		return DatabaseInventory{}, nil, nil, backupError("backup_integrity_failed", "database schema migration count mismatch", map[string]any{
 			"expected": len(expectedMigrations), "actual": len(migrations),
 		})
 	}
-	for i := range expectedMigrations {
+	for i := range migrations {
 		if migrations[i] != expectedMigrations[i] {
 			return DatabaseInventory{}, nil, nil, backupError("backup_integrity_failed", "database schema migration mismatch", map[string]any{
 				"expected": expectedMigrations[i], "actual": migrations[i],
@@ -586,7 +586,7 @@ func snapshotAndInventoryDatabase(ctx context.Context, dataDir, stagingDir strin
 		return DatabaseInventory{}, nil, nil, backupError("backup_database_snapshot_failed", "consistent sqlite snapshot failed", nil)
 	}
 	db.Close()
-	return inventoryDatabase(ctx, snapshotPath, defaultDatabasePath)
+	return inventoryDatabase(ctx, snapshotPath, defaultDatabasePath, false)
 }
 
 // Create creates a deterministic hybrid backup of SQLite, object storage, bare

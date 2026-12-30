@@ -99,6 +99,11 @@ func (s *Store) CreateUserAccount(ctx context.Context, params CreateUserAccountP
 	}); err != nil {
 		return model.User{}, err
 	}
+	if params.IsInstanceAdmin {
+		if err := markSetupCompletedIfAdminExistsTx(ctx, tx, now); err != nil {
+			return model.User{}, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return model.User{}, fmt.Errorf("commit user creation: %w", err)
 	}
@@ -278,6 +283,9 @@ func (s *Store) SetUserDisabled(ctx context.Context, params SetUserDisabledParam
 	} else {
 		if _, err := tx.ExecContext(ctx, `UPDATE users SET disabled_at = NULL WHERE id = ?`, target.ID); err != nil {
 			return model.User{}, fmt.Errorf("enable user: %w", err)
+		}
+		if err := markSetupCompletedIfAdminExistsTx(ctx, tx, now); err != nil {
+			return model.User{}, err
 		}
 	}
 	metadata := map[string]any{

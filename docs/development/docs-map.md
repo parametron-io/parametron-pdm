@@ -86,6 +86,7 @@ are maintained in `parametron-docs`:
 | Dynamic PR notification recipients (pr_author/reviewers) and actor exclusion | [ADR 0054](../decisions/0054-dynamic-pr-notification-recipients-and-actor-exclusion.md) |
 | Build-time server version injection (`-ldflags -X`) | [ADR 0055](../decisions/0055-build-time-server-version-injection.md) |
 | Versioned server-wide settings in `server.yaml` | [ADR 0056](../decisions/0056-server-settings-server-yaml.md) |
+| First-server setup with a setup code | [ADR 0057](../decisions/0057-first-server-setup.md) |
 | Server-wide settings file and behavior | [Server-Wide Settings](server-settings.md) |
 | Production validation targets and CI stages | [Production Validation](production-validation.md) |
 | Read-only repository browsing, commit history, and diffs | [ADR 0031](../decisions/0031-read-only-repository-browsing.md) |

@@ -4,8 +4,10 @@ info:
   version: 1.0.0
   description: |
     Product-facing HTTP API of Parametron PDM, the single product-level API
-    entry point. All `/api/v1` endpoints require a bearer token for the fixed
-    Phase 1 bootstrap identity. The workspace, lock, lifecycle, work-item,
+    entry point. Product endpoints require a bearer session/API token or the
+    optional break-glass bootstrap token; the unauthenticated first-setup
+    endpoints (`/api/v1/setup*`) and health/readiness/metrics endpoints are the
+    explicit exceptions. The workspace, lock, lifecycle, work-item,
     notification, runner, and audit surfaces are defined in the PDM design
     manifest and added by their owning tasks.
 servers:
@@ -96,6 +98,136 @@ paths:
             text/plain:
               schema:
                 type: string
+  /api/v1/setup:
+    get:
+      operationId: getSetupState
+      security: []
+      summary: Report first-server setup state and configured company
+      description: Returns required before setup completes, otherwise done with company name/has_logo when a company is configured.
+      responses:
+        "200":
+          description: Current setup state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SetupState"
+    post:
+      operationId: completeSetup
+      security: []
+      summary: Complete first-server setup with the startup setup code
+      description: |
+        Unauthenticated. This endpoint alone allows a 2 MiB request body so a
+        base64 logo up to 1 MiB fits. Validation order: setup marker (409
+        setup_already_done), setup-code lockout (429 setup_code_locked with
+        retry_after_seconds), JSON/unknown fields (400 invalid_request without
+        details.field), setup code (403 invalid_setup_code; missing/empty/malformed
+        code counts as wrong), fields (400 invalid_request with details.field),
+        then user conflicts (409 user_exists with details.field). Logo must be a
+        PNG/JPEG image of at most 1 MiB and 4096 x 4096 pixels. The administrator is
+        created with a short-lived login session in the same transaction as the
+        setup.completed/auth.user_created/auth.login_succeeded audit events and
+        the persistent setup marker. The username admin is reserved in every letter
+        case. The response body is identical to POST /api/v1/auth/login.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetupCompleteRequest"
+      responses:
+        "201":
+          description: Setup completed; session issued (raw bearer token returned once)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserSession"
+        "400":
+          description: Invalid request or field (invalid_request; details.field for company.name, company.time_zone, company.logo_base64, administrator.username, administrator.email, administrator.password, or approvals)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Invalid setup code (invalid_setup_code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Setup already completed (setup_already_done) or username/email conflict (user_exists)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Setup code locked after five wrong codes (setup_code_locked; details.retry_after_seconds)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/setup/logo:
+    get:
+      operationId: getSetupLogo
+      security: []
+      summary: Return the configured company logo or 404
+      responses:
+        "200":
+          description: Logo image bytes with the detected content type and X-Content-Type-Options nosniff
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/setup/verify:
+    post:
+      operationId: verifySetup
+      security: []
+      summary: Verify the setup code and report dependency checks
+      description: |
+        Unauthenticated. Order: setup marker (409 setup_already_done), code lockout
+        (429 setup_code_locked), JSON/unknown fields (400 invalid_request), code
+        (403 invalid_setup_code). Missing/empty/malformed codes count as wrong.
+        Checks are ok, error, or not_configured; email is always not_configured and
+        error reasons are logged only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetupVerifyRequest"
+      responses:
+        "200":
+          description: Setup dependency checks
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SetupVerifyResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          description: Invalid setup code (invalid_setup_code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Setup already completed (setup_already_done)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Setup code locked after five wrong codes (setup_code_locked; details.retry_after_seconds)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/auth/login:
     post:
       operationId: login
@@ -8559,6 +8691,85 @@ components:
           type: integer
         offset:
           type: integer
+    SetupState:
+      type: object
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [required, done]
+        company:
+          type: object
+          required: [name, has_logo]
+          properties:
+            name:
+              type: string
+            has_logo:
+              type: boolean
+          description: Omitted when no company is configured
+    SetupVerifyRequest:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          type: string
+          description: Setup code from startup stdout; case, spaces, and dash are normalized
+    SetupVerifyResponse:
+      type: object
+      required: [checks]
+      properties:
+        checks:
+          type: object
+          required: [database, storage, email]
+          properties:
+            database:
+              type: string
+              enum: [ok, error, not_configured]
+            storage:
+              type: string
+              enum: [ok, error, not_configured]
+            email:
+              type: string
+              enum: [ok, error, not_configured]
+    SetupCompleteRequest:
+      type: object
+      additionalProperties: false
+      required: [code, company, administrator, approvals]
+      properties:
+        code:
+          type: string
+          description: Setup code from startup stdout
+        company:
+          type: object
+          additionalProperties: false
+          required: [name, time_zone]
+          properties:
+            name:
+              type: string
+              description: 1-80 characters after trimming, no line breaks
+            time_zone:
+              type: string
+              description: IANA time zone (empty and Local are refused)
+            logo_base64:
+              type: string
+              description: Optional base64 PNG/JPEG up to 1 MiB decoded and 4096 x 4096 pixels; empty means no logo
+        administrator:
+          type: object
+          additionalProperties: false
+          required: [username, email, password]
+          properties:
+            username:
+              type: string
+              description: Existing user rules apply; admin is reserved in every letter case
+            email:
+              type: string
+            password:
+              type: string
+        approvals:
+          type: integer
+          minimum: 0
+          maximum: 1
     ErrorResponse:
       type: object
       required: [error]

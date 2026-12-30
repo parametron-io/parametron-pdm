@@ -833,10 +833,7 @@ func resolveConfig(cfg *Config) error {
 		}
 		cfg.RunnerToken = token
 	}
-	if strings.TrimSpace(cfg.BootstrapToken) == "" {
-		return errors.New("bootstrap-token or bootstrap-token-file must not be empty")
-	}
-	if cfg.RunnerLegacyTokenEnabled && strings.TrimSpace(cfg.RunnerToken) == "" {
+	if strings.TrimSpace(cfg.RunnerToken) == "" && cfg.RunnerLegacyTokenEnabled {
 		return errors.New("runner-token or runner-token-file must not be empty when runner-legacy-token-enabled is true")
 	}
 	if strings.TrimSpace(cfg.PresignKeyFile) == "" {

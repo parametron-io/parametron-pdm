@@ -33,13 +33,17 @@ nix develop --command go vet ./...
 go run ./cmd/parametron-pdm --addr :8080 --data-dir ./data --bootstrap-token dev-token --runner-token dev-runner-token
 ```
 
-`--bootstrap-token`/`--bootstrap-token-file` and
+`--bootstrap-token`/`--bootstrap-token-file` are optional; without them a
+fresh server prints a one-time setup code block and exposes the unauthenticated
+first-setup endpoints (`GET /api/v1/setup`, `GET /api/v1/setup/logo`,
+`POST /api/v1/setup/verify`, `POST /api/v1/setup`) until setup completes.
 `--runner-token`/`--runner-token-file` (or the corresponding `PDM_*`
-environment/config-file values) are required and have no built-in defaults.
-The bootstrap token guards the product API; the runner token guards the runner
-protocol endpoints. On startup, PDM creates the data directory, opens
-`<data-dir>/pdm.db` (SQLite, WAL mode), applies embedded migrations, ensures
-the fixed bootstrap identity (`admin`), and listens on `--addr`.
+environment/config-file values) are required while
+`runner_legacy_token_enabled` is true (the default); strict per-runner mode
+does not require the shared token. On startup, PDM creates the data directory,
+opens `<data-dir>/pdm.db` (SQLite, WAL mode), applies embedded migrations,
+creates the fixed bootstrap identity (`admin`) only when a bootstrap token is
+configured, and listens on `--addr`.
 
 ### Production Configuration, Secret Files, and Topology
 
@@ -651,7 +655,11 @@ curl -sS -X POST -H "$AUTH" http://127.0.0.1:8080/api/v1/auth/bootstrap/disable
 
 `--bootstrap-token` seeds the persisted break-glass credential on first startup
 only; later rotations/disables persist across restarts. Create a normal admin
-account before disabling bootstrap. Admin user APIs: `POST/GET /api/v1/users`,
+account before disabling bootstrap. A fresh server without a bootstrap token is
+configured through the printed setup code and the `/api/v1/setup*` endpoints;
+once a real instance administrator exists (migrated, created through the admin
+API, or created by setup), the persistent setup marker is set and setup is
+never offered again. Admin user APIs: `POST/GET /api/v1/users`,
 `GET /api/v1/users/{id}`, `POST /api/v1/users/{id}/disable|enable`; project
 discovery: `GET /api/v1/projects/{project}/users`. Disabling a user revokes
 active sessions/API tokens and blocks login; self/last-admin disable returns
