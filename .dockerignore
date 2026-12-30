@@ -1,0 +1,63 @@
+# Version control and local tooling
+.git
+.gitignore
+.claude/
+.codex/
+.direnv/
+.vscode/
+.idea/
+
+# Local data, build outputs, caches
+data/
+bin/
+dist/
+output/
+/.cache/
+/.gocache/
+/release-gate-workspace/
+/validation-workspace/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.log
+*.tmp
+*.out
+*.test
+*.prof
+*.cover
+coverage.out
+
+# Archives and editor/OS files
+*.zip
+*.tar
+*.gz
+.DS_Store
+Thumbs.db
+
+# Local secrets and environment files
+.env
+.env.*
+secrets/
+secret/
+*.secret
+*.secret.*
+*.token
+*.key
+*.pem
+*.crt
+*.p12
+*.pfx
+*.local
+
+# Container/dev-only files not needed to compile the server
+.dockerignore
+Dockerfile
+compose.yaml
+.github/
+docs/
+scripts/
+testdata/
+README.md
+LICENSE

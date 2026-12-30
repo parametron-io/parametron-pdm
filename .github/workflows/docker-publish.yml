@@ -1,0 +1,201 @@
+name: Docker image
+
+on:
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - compose.yaml
+      - .github/workflows/docker-publish.yml
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build (leading v optional; empty = dev)"
+        required: false
+        default: ""
+      push:
+        description: "Push the image to GHCR"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-pr:
+    name: Build image smoke check (linux/amd64, no push)
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.event.inputs.push != 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Determine build version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          RAW="${INPUT_VERSION:-0.1.0}"
+          VERSION="${RAW#v}"
+          if [ -z "$VERSION" ]; then VERSION="0.1.0"; fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Build image without pushing
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: parametron-pdm:pr-smoke
+          build-args: |
+            PDM_VERSION=${{ steps.version.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test built image (no push)
+        shell: bash
+        env:
+          SMOKE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          image=parametron-pdm:pr-smoke
+          test "$(docker run --rm --platform linux/amd64 --entrypoint id "$image" -u)" = "10001"
+
+          work="$(mktemp -d)"
+          volume="pdm-smoke-${{ github.run_id }}-${{ github.run_attempt }}"
+          docker volume create "$volume" >/dev/null
+          cleanup() {
+            docker rm -f pdm-smoke >/dev/null 2>&1 || true
+            docker volume rm "$volume" >/dev/null 2>&1 || true
+            sudo rm -rf "$work" 2>/dev/null || rm -rf "$work" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          mkdir -p "$work/secrets" "$work/backups"
+          chmod 0755 "$work" "$work/secrets"
+          chmod 0777 "$work/backups"
+          printf 'smoke-bootstrap-token-value\n' > "$work/secrets/bootstrap-token"
+          # Match compose.yaml's non-Swarm file-secret permission contract:
+          # the file is mounted read-only with host ownership preserved, so it
+          # must be owned by container UID/GID 10001 and mode 0400.
+          sudo chown 10001:10001 "$work/secrets/bootstrap-token"
+          sudo chmod 0400 "$work/secrets/bootstrap-token"
+          test "$(stat -c '%u:%g %a' "$work/secrets/bootstrap-token")" = "10001:10001 400"
+
+          start_container() {
+            docker run -d --name pdm-smoke --platform linux/amd64               -p 127.0.0.1:18080:8080               -v "${volume}:/data"               -v "$work/secrets:/run/secrets:ro"               -e PDM_BOOTSTRAP_TOKEN_FILE=/run/secrets/bootstrap-token               "$image" >/dev/null
+            for _ in $(seq 1 40); do
+              if curl -fsS http://127.0.0.1:18080/readyz >/dev/null 2>&1; then return 0; fi
+              if ! docker ps --format '{{.Names}}' | grep -qx pdm-smoke; then
+                echo "container exited early"; docker logs pdm-smoke; return 1
+              fi
+              sleep 1
+            done
+            echo "container did not become ready"; docker logs pdm-smoke; return 1
+          }
+          stop_container() {
+            docker stop --time 20 pdm-smoke >/dev/null
+            code="$(docker inspect -f '{{.State.ExitCode}}' pdm-smoke)"
+            docker rm pdm-smoke >/dev/null
+            if [ "$code" != "0" ]; then
+              echo "container exit code $code after SIGTERM"; exit 1
+            fi
+          }
+
+          # Verify the compose-format file secret is readable as UID 10001.
+          docker run --rm --platform linux/amd64 \
+            -v "$work/secrets:/run/secrets:ro" \
+            --entrypoint /bin/cat "$image" /run/secrets/bootstrap-token \
+            | grep -qx 'smoke-bootstrap-token-value'
+
+          start_container
+          curl -fsS http://127.0.0.1:18080/healthz | grep -F "\"version\":\"${SMOKE_VERSION}\""
+          curl -fsS http://127.0.0.1:18080/readyz | grep -F '"status":"ready"'
+          curl -fsS -X POST             -H "Authorization: Bearer smoke-bootstrap-token-value"             -H "Content-Type: application/json"             -d '{"slug":"smoke","name":"Smoke"}'             http://127.0.0.1:18080/api/v1/projects >/dev/null
+          stop_container
+
+          start_container
+          curl -fsS -H "Authorization: Bearer smoke-bootstrap-token-value"             http://127.0.0.1:18080/api/v1/projects/smoke | grep -F '"slug":"smoke"'
+          stop_container
+
+          docker run --rm --platform linux/amd64             -v "${volume}:/data" -v "$work/backups:/backups"             "$image" backup create --data-dir /data --out /backups/smoke-backup >/dev/null
+          docker run --rm --platform linux/amd64             -v "$work/backups:/backups"             "$image" backup verify --backup /backups/smoke-backup >/dev/null
+          echo "container smoke checks passed (uid=10001, healthz=${SMOKE_VERSION}, readyz, volume persistence, backup, SIGTERM exit 0)"
+
+  publish:
+    name: Publish image to GHCR (linux/amd64)
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.event.inputs.push == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Determine version and tags
+        id: version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            RAW="$REF_NAME"
+          else
+            RAW="${INPUT_VERSION:-dev}"
+          fi
+          VERSION="${RAW#v}"
+          if [ -z "$VERSION" ]; then VERSION="dev"; fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          {
+            echo "tags<<EOF"
+            echo "ghcr.io/parametron-io/parametron-pdm:${VERSION}"
+            if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              MAJOR_MINOR="${VERSION%%.*}.$(echo "$VERSION" | cut -d. -f2)"
+              echo "ghcr.io/parametron-io/parametron-pdm:${MAJOR_MINOR}"
+              echo "ghcr.io/parametron-io/parametron-pdm:latest"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push linux/amd64 image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          build-args: |
+            PDM_VERSION=${{ steps.version.outputs.version }}
+          tags: ${{ steps.version.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.title=Parametron PDM
+            org.opencontainers.image.description=Parametron PDM orchestrator server
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

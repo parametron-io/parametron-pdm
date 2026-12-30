@@ -105,6 +105,7 @@ repository.
 
 See the [Production Operations Runbook](docs/development/production-operations-runbook.md),
 [Local Development](docs/development/local-development.md),
+[Running with Docker](docs/development/docker.md),
 [Testing Strategy](docs/development/testing-strategy.md), and the
 [Documentation Map](docs/development/docs-map.md).
 
