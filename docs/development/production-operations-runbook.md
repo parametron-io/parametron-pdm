@@ -195,7 +195,7 @@ Secret rules:
 
    ```bash
    cd /path/to/parametron-pdm
-   nix develop --command go build -o ./bin/parametron-pdm ./cmd/parametron-pdm
+   nix develop --command go build -ldflags "-X parametron/internal/pdm/httpapi.Version=<version>" -o ./bin/parametron-pdm ./cmd/parametron-pdm
    nix develop --command go build -o ./bin/parametron-runner ./cmd/parametron-runner
    install -m 0755 ./bin/parametron-pdm /usr/local/bin/parametron-pdm
    install -m 0755 ./bin/parametron-runner /usr/local/bin/parametron-runner

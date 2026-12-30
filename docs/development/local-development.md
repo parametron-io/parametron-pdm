@@ -19,6 +19,10 @@ commands through the devShell for determinism:
 
 ```bash
 nix develop --command go build ./...
+
+# Release/versioned binary (injects the version reported by /healthz, /readyz,
+# and parametron_pdm_build_info on /metrics; default is "dev"):
+nix develop --command go build -ldflags "-X parametron/internal/pdm/httpapi.Version=0.1.0" -o ./bin/parametron-pdm ./cmd/parametron-pdm
 nix develop --command go test ./...
 nix develop --command go vet ./...
 ```
@@ -114,6 +118,13 @@ Liveness response is JSON:
 ```json
 {"service":"parametron-pdm","status":"ok","version":"dev"}
 ```
+
+The default version is `dev`; build-time injection uses Go `-ldflags -X`:
+`go build -ldflags "-X parametron/internal/pdm/httpapi.Version=0.1.0" ./cmd/parametron-pdm`.
+The injected value appears in `/healthz`, `/readyz`, and
+`parametron_pdm_build_info{version="0.1.0"} 1` on `/metrics` without changing
+their schemas. To verify the ldflags injection in isolation:
+`PDM_EXPECT_BUILD_VERSION=0.1.0 go test -ldflags "-X parametron/internal/pdm/httpapi.Version=0.1.0" ./internal/pdm/httpapi -run TestBuildTimeVersionInjectionContract`.
 
 Operator metrics are exposed publicly at `GET /metrics` in Prometheus text
 format 0.0.4 (protect at the reverse proxy if required). They include bounded

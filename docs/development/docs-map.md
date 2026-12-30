@@ -82,6 +82,7 @@ are maintained in `parametron-docs`:
 | Pull request changed files and diff endpoint | [ADR 0052](../decisions/0052-pull-request-diff-endpoint.md) |
 | Project teams list and approval settings read/update endpoints | [ADR 0053](../decisions/0053-project-teams-and-approval-settings-endpoints.md) |
 | Dynamic PR notification recipients (pr_author/reviewers) and actor exclusion | [ADR 0054](../decisions/0054-dynamic-pr-notification-recipients-and-actor-exclusion.md) |
+| Build-time server version injection (`-ldflags -X`) | [ADR 0055](../decisions/0055-build-time-server-version-injection.md) |
 | Production validation targets and CI stages | [Production Validation](production-validation.md) |
 | Read-only repository browsing, commit history, and diffs | [ADR 0031](../decisions/0031-read-only-repository-browsing.md) |
 | Project and repository lifecycle management (rename, archive, delete, retention) | [ADR 0032](../decisions/0032-project-repository-lifecycle.md) |
