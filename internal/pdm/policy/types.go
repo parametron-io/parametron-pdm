@@ -4,7 +4,9 @@
 package policy
 
 import (
+	"bytes"
 	"embed"
+	"fmt"
 	"io/fs"
 	"strings"
 )
@@ -320,6 +322,16 @@ var templateFS embed.FS
 // DefaultTemplateFiles returns the embedded default .parametron template tree
 // keyed by repository-relative path.
 func DefaultTemplateFiles() (map[string][]byte, error) {
+	return DefaultTemplateFilesWithApprovals(1)
+}
+
+// DefaultTemplateFilesWithApprovals returns the embedded default .parametron
+// template tree with workflows/repo-lifecycle.yaml approval.needed set to
+// approvals. The approval value 1 returns the byte-identical default tree.
+func DefaultTemplateFilesWithApprovals(approvals int) (map[string][]byte, error) {
+	if approvals < 0 || approvals > 3 {
+		return nil, fmt.Errorf("approvals must be between 0 and 3")
+	}
 	files := make(map[string][]byte)
 	err := fs.WalkDir(templateFS, "templates", func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -332,7 +344,16 @@ func DefaultTemplateFiles() (map[string][]byte, error) {
 		if err != nil {
 			return err
 		}
-		files[strings.TrimPrefix(path, "templates/")] = data
+		relative := strings.TrimPrefix(path, "templates/")
+		if approvals != 1 && relative == "workflows/repo-lifecycle.yaml" {
+			const marker = "approval:\n  team: managers\n  needed: 1\n  ask_again: true\n"
+			replacement := fmt.Sprintf("approval:\n  team: managers\n  needed: %d\n  ask_again: true\n", approvals)
+			if !bytes.Contains(data, []byte(marker)) {
+				return fmt.Errorf("default repo-lifecycle template missing approval block")
+			}
+			data = []byte(strings.Replace(string(data), marker, replacement, 1))
+		}
+		files[relative] = data
 		return nil
 	})
 	if err != nil {

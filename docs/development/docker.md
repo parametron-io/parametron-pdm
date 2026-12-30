@@ -101,7 +101,8 @@ port `8080`, and declares `VOLUME ["/data"]`. Its `HEALTHCHECK` probes
 ## Storage, single-node rule, and upgrades
 
 PDM supports **single-node SQLite** topology only. `/data` contains `pdm.db`,
-`git/<repo-id>.git/`, local `objects/`, and local key files
+`git/<repo-id>.git/`, optional `server-config.git/` (server-wide settings; created
+at first save), local `objects/`, and local key files
 (`presign.key`, `notification.key`; override paths with
 `PDM_PRESIGN_KEY_FILE` / `PDM_NOTIFICATION_KEY_FILE` if needed).
 

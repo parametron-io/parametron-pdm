@@ -18,6 +18,7 @@ import (
 	"parametron/internal/pdm/httpapi"
 	"parametron/internal/pdm/keyring"
 	"parametron/internal/pdm/objstore"
+	"parametron/internal/pdm/serverconfig"
 	"parametron/internal/pdm/service"
 	"parametron/internal/pdm/storage"
 	"parametron/internal/pdm/store"
@@ -100,6 +101,8 @@ func run(args []string) error {
 		objectURLSigner,
 		notificationKeyring,
 	)
+	serverSettings := serverconfig.Load(ctx, cfg.DataDir, slog.Default())
+	pdmService.ConfigureServerSettings(serverSettings)
 	if err := pdmService.EnsureBootstrapCredential(ctx, cfg.BootstrapToken, bootstrapUser); err != nil {
 		return fmt.Errorf("initialize bootstrap credential: %w", err)
 	}

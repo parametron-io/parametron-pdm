@@ -21,19 +21,31 @@ const (
 	FormatName    = "parametron-pdm-hybrid-backup"
 	FormatVersion = "1"
 	ManifestFile  = "manifest.json"
+
+	serverConfigBackupPath = "server-config.git"
 )
 
 var backupDigestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // Manifest is the deterministic backup inventory.
 type Manifest struct {
-	Format        string                `json:"format"`
-	FormatVersion string                `json:"format_version"`
-	InventoryHash string                `json:"inventory_hash"`
-	Database      DatabaseInventory     `json:"database"`
-	Objects       []ObjectInventory     `json:"objects"`
-	Repositories  []RepositoryInventory `json:"repositories"`
-	Keys          []KeyInventory        `json:"keys"`
+	Format        string                 `json:"format"`
+	FormatVersion string                 `json:"format_version"`
+	InventoryHash string                 `json:"inventory_hash"`
+	Database      DatabaseInventory      `json:"database"`
+	Objects       []ObjectInventory      `json:"objects"`
+	Repositories  []RepositoryInventory  `json:"repositories"`
+	ServerConfig  *ServerConfigInventory `json:"server_config,omitempty"`
+	Keys          []KeyInventory         `json:"keys"`
+}
+
+// ServerConfigInventory describes the optional copied server settings bare Git
+// repository (which has no database row).
+type ServerConfigInventory struct {
+	Path        string            `json:"path"`
+	Refs        []gitstore.GitRef `json:"refs"`
+	Directories []string          `json:"directories"`
+	Files       []FileInventory   `json:"files"`
 }
 
 // DatabaseInventory describes the consistent SQLite snapshot.
@@ -267,6 +279,37 @@ func ValidateManifest(manifest Manifest) error {
 			if !validBackupRelativePath(file.Path, false) || !backupDigestPattern.MatchString(file.SHA256) ||
 				file.SizeBytes < 0 || (j > 0 && repo.Files[j-1].Path >= file.Path) {
 				return backupError("backup_manifest_invalid", "repository file inventory is invalid", map[string]any{"repo_id": repo.ID, "path": file.Path})
+			}
+		}
+	}
+	if sc := manifest.ServerConfig; sc != nil {
+		if sc.Path != serverConfigBackupPath || !validBackupRelativePath(sc.Path, false) {
+			return backupError("backup_manifest_invalid", "server config inventory entry is invalid", map[string]any{"path": sc.Path})
+		}
+		if !sort.SliceIsSorted(sc.Refs, func(a, b int) bool { return sc.Refs[a].Name < sc.Refs[b].Name }) {
+			return backupError("backup_manifest_invalid", "server config refs must be sorted", nil)
+		}
+		for j, ref := range sc.Refs {
+			if !strings.HasPrefix(ref.Name, "refs/") || !backupObjectIDPattern.MatchString(ref.Object) ||
+				(j > 0 && sc.Refs[j-1].Name == ref.Name) {
+				return backupError("backup_manifest_invalid", "server config ref inventory is invalid", nil)
+			}
+		}
+		if !sort.StringsAreSorted(sc.Directories) {
+			return backupError("backup_manifest_invalid", "server config directories must be sorted", nil)
+		}
+		for j, dir := range sc.Directories {
+			if !validBackupRelativePath(dir, false) || (j > 0 && sc.Directories[j-1] == dir) {
+				return backupError("backup_manifest_invalid", "server config directory inventory is invalid", map[string]any{"path": dir})
+			}
+		}
+		if !sort.SliceIsSorted(sc.Files, func(a, b int) bool { return sc.Files[a].Path < sc.Files[b].Path }) {
+			return backupError("backup_manifest_invalid", "server config files must be sorted", nil)
+		}
+		for j, file := range sc.Files {
+			if !validBackupRelativePath(file.Path, false) || !backupDigestPattern.MatchString(file.SHA256) ||
+				file.SizeBytes < 0 || (j > 0 && sc.Files[j-1].Path >= file.Path) {
+				return backupError("backup_manifest_invalid", "server config file inventory is invalid", map[string]any{"path": file.Path})
 			}
 		}
 	}

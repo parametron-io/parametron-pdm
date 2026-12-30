@@ -7,7 +7,8 @@
 
 PDM hybrid backups cover the complete durable state: SQLite (`pdm.db` with all
 Phase 1/2/3 tables), content-addressed object storage, bare Git repositories and
-refs, and optional local key files (`notification.key`, `presign.key`).
+refs, optional server settings (`server-config.git`), and optional local key
+files (`notification.key`, `presign.key`).
 
 The operator surface is the `parametron-pdm` CLI (and the equivalent
 `internal/pdm/backup` Go package). No HTTP backup endpoints are exposed and
@@ -55,7 +56,7 @@ parametron-pdm backup create \
 
 Result (stdout JSON) includes `backup_dir` and the deterministic manifest
 (inventory hash, database sha256/schema migrations/table counts, objects,
-repositories/refs/files, keys). The backup is built and fully verified in a
+repositories/refs/files, optional `server_config`, keys). The backup is built and fully verified in a
 sibling staging directory before atomic promotion. Destination must be outside
 the data directory and missing/empty; a non-empty destination fails
 `backup_exists`.
@@ -68,6 +69,7 @@ Artifacts produced:
   database/pdm.db                consistent SQLite snapshot (VACUUM INTO)
   objects/<aa>/<sha256>          content-addressed objects via ObjectStorage
   git/<repo-id>.git/...          bare Git directories/files/refs
+  server-config.git/...          optional server settings bare Git repository
   keys/notification.key          optional, mode 0600
   keys/presign.key               optional, mode 0600
 <backup-dir>.audit.jsonl         backup.created / backup.failed receipts

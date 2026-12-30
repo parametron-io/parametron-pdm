@@ -37,22 +37,40 @@ func verifyObjectsDirectory(backupDir string, objects []ObjectInventory) (map[st
 }
 
 func verifyRepositoryDirectory(ctx context.Context, repoDir string, inventory RepositoryInventory) error {
+	return verifyBareInventory(ctx, repoDir, inventory.Directories, inventory.Files, inventory.Refs,
+		map[string]any{"repo_id": inventory.ID})
+}
+
+func verifyServerConfigDirectory(ctx context.Context, repoDir string, inventory ServerConfigInventory) error {
+	return verifyBareInventory(ctx, repoDir, inventory.Directories, inventory.Files, inventory.Refs,
+		map[string]any{"component": "server_config"})
+}
+
+func verifyBareInventory(ctx context.Context, repoDir string, directories []string, files []FileInventory, refs []gitstore.GitRef, details map[string]any) error {
+	withDetail := func(key string, value any) map[string]any {
+		copied := make(map[string]any, len(details)+1)
+		for k, v := range details {
+			copied[k] = v
+		}
+		copied[key] = value
+		return copied
+	}
 	info, err := os.Stat(repoDir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return backupError("backup_git_missing", "backup bare git repository is missing", map[string]any{"repo_id": inventory.ID})
+			return backupError("backup_git_missing", "backup bare git repository is missing", details)
 		}
-		return backupError("backup_git_corrupt", "backup bare git repository could not be inspected", map[string]any{"repo_id": inventory.ID})
+		return backupError("backup_git_corrupt", "backup bare git repository could not be inspected", details)
 	}
 	if !info.IsDir() {
-		return backupError("backup_git_corrupt", "backup bare git path is not a directory", map[string]any{"repo_id": inventory.ID})
+		return backupError("backup_git_corrupt", "backup bare git path is not a directory", details)
 	}
-	expectedDirs := make(map[string]struct{}, len(inventory.Directories))
-	for _, dir := range inventory.Directories {
+	expectedDirs := make(map[string]struct{}, len(directories))
+	for _, dir := range directories {
 		expectedDirs[dir] = struct{}{}
 	}
-	expectedFiles := make(map[string]FileInventory, len(inventory.Files))
-	for _, file := range inventory.Files {
+	expectedFiles := make(map[string]FileInventory, len(files))
+	for _, file := range files {
 		expectedFiles[file.Path] = file
 	}
 	currentDirs := make([]string, 0)
@@ -70,32 +88,32 @@ func verifyRepositoryDirectory(ctx context.Context, repoDir string, inventory Re
 		}
 		relSlash := filepath.ToSlash(relative)
 		if entry.Type()&os.ModeSymlink != 0 {
-			return backupError("backup_git_corrupt", "backup git repository contains symlink", map[string]any{"repo_id": inventory.ID, "path": relSlash})
+			return backupError("backup_git_corrupt", "backup git repository contains symlink", withDetail("path", relSlash))
 		}
 		if entry.IsDir() {
 			if _, ok := expectedDirs[relSlash]; !ok {
-				return backupError("backup_git_corrupt", "backup git repository contains unexpected directory", map[string]any{"repo_id": inventory.ID, "path": relSlash})
+				return backupError("backup_git_corrupt", "backup git repository contains unexpected directory", withDetail("path", relSlash))
 			}
 			currentDirs = append(currentDirs, relSlash)
 			return nil
 		}
 		if !entry.Type().IsRegular() {
-			return backupError("backup_git_corrupt", "backup git repository contains unsupported file", map[string]any{"repo_id": inventory.ID, "path": relSlash})
+			return backupError("backup_git_corrupt", "backup git repository contains unsupported file", withDetail("path", relSlash))
 		}
 		expected, ok := expectedFiles[relSlash]
 		if !ok {
-			return backupError("backup_git_corrupt", "backup git repository contains unexpected file", map[string]any{"repo_id": inventory.ID, "path": relSlash})
+			return backupError("backup_git_corrupt", "backup git repository contains unexpected file", withDetail("path", relSlash))
 		}
 		fileInfo, err := entry.Info()
 		if err != nil {
-			return backupError("backup_git_corrupt", "backup git file could not be inspected", map[string]any{"repo_id": inventory.ID, "path": relSlash})
+			return backupError("backup_git_corrupt", "backup git file could not be inspected", withDetail("path", relSlash))
 		}
 		if fileInfo.Size() != expected.SizeBytes {
-			return backupError("backup_git_corrupt", "backup git file size mismatch", map[string]any{"repo_id": inventory.ID, "path": relSlash})
+			return backupError("backup_git_corrupt", "backup git file size mismatch", withDetail("path", relSlash))
 		}
 		sha, size, err := fileDigestAndSize(path)
 		if err != nil || size != expected.SizeBytes || sha != expected.SHA256 {
-			return backupError("backup_git_corrupt", "backup git file content failed integrity verification", map[string]any{"repo_id": inventory.ID, "path": relSlash})
+			return backupError("backup_git_corrupt", "backup git file content failed integrity verification", withDetail("path", relSlash))
 		}
 		currentFiles = append(currentFiles, relSlash)
 		return nil
@@ -105,27 +123,27 @@ func verifyRepositoryDirectory(ctx context.Context, repoDir string, inventory Re
 		if errors.As(err, &domainErr) {
 			return err
 		}
-		return backupError("backup_git_corrupt", "backup git repository could not be verified", map[string]any{"repo_id": inventory.ID})
+		return backupError("backup_git_corrupt", "backup git repository could not be verified", details)
 	}
 	sort.Strings(currentDirs)
 	sort.Strings(currentFiles)
-	manifestDirList := append([]string(nil), inventory.Directories...)
-	manifestFileList := make([]string, 0, len(inventory.Files))
-	for _, file := range inventory.Files {
+	manifestDirList := append([]string(nil), directories...)
+	manifestFileList := make([]string, 0, len(files))
+	for _, file := range files {
 		manifestFileList = append(manifestFileList, file.Path)
 	}
 	if !reflect.DeepEqual(currentDirs, manifestDirList) || !reflect.DeepEqual(currentFiles, manifestFileList) {
-		return backupError("backup_git_corrupt", "backup git repository inventory does not match manifest", map[string]any{"repo_id": inventory.ID})
+		return backupError("backup_git_corrupt", "backup git repository inventory does not match manifest", details)
 	}
-	refs, err := gitstore.ListRefs(ctx, repoDir)
+	listedRefs, err := gitstore.ListRefs(ctx, repoDir)
 	if err != nil {
-		return backupError("backup_git_ref_mismatch", "backup git refs could not be listed", map[string]any{"repo_id": inventory.ID})
+		return backupError("backup_git_ref_mismatch", "backup git refs could not be listed", details)
 	}
-	if !reflect.DeepEqual(refs, inventory.Refs) {
-		return backupError("backup_git_ref_mismatch", "backup git refs do not match manifest", map[string]any{"repo_id": inventory.ID})
+	if !reflect.DeepEqual(listedRefs, refs) {
+		return backupError("backup_git_ref_mismatch", "backup git refs do not match manifest", details)
 	}
 	if err := gitstore.FSCK(ctx, repoDir); err != nil {
-		return backupError("backup_git_corrupt", "backup git fsck failed", map[string]any{"repo_id": inventory.ID})
+		return backupError("backup_git_corrupt", "backup git fsck failed", details)
 	}
 	return nil
 }
@@ -193,6 +211,16 @@ func verifyBackupDirectory(ctx context.Context, backupDir string) (Manifest, err
 		if err := verifyRepositoryDirectory(ctx, repoDir, repo); err != nil {
 			return Manifest{}, err
 		}
+	}
+	serverConfigDir := filepath.Join(backupDir, serverConfigBackupPath)
+	if manifest.ServerConfig == nil {
+		if _, statErr := os.Lstat(serverConfigDir); statErr == nil {
+			return Manifest{}, backupError("backup_integrity_failed", "backup contains server-config.git not listed in manifest", map[string]any{"component": "server_config"})
+		} else if !os.IsNotExist(statErr) {
+			return Manifest{}, backupError("backup_git_corrupt", "backup server-config.git could not be inspected", map[string]any{"component": "server_config"})
+		}
+	} else if err := verifyServerConfigDirectory(ctx, serverConfigDir, *manifest.ServerConfig); err != nil {
+		return Manifest{}, err
 	}
 	if err := verifyKeysDirectory(backupDir, manifest.Keys); err != nil {
 		return Manifest{}, err

@@ -173,6 +173,28 @@ func Restore(ctx context.Context, opts RestoreOptions) (RestoreResult, error) {
 			return fail(backupError("restore_verification_failed", "restored git repository failed verification", map[string]any{"component": "git", "repo_id": repo.ID}))
 		}
 	}
+	if manifest.ServerConfig != nil {
+		inventory := *manifest.ServerConfig
+		repoDir := filepath.Join(staging, filepath.FromSlash(inventory.Path))
+		if err := os.MkdirAll(repoDir, 0o755); err != nil {
+			return fail(backupError("restore_write_failed", "create restored server settings repository directory failed", map[string]any{"component": "server_config"}))
+		}
+		for _, dir := range inventory.Directories {
+			if err := os.MkdirAll(filepath.Join(repoDir, filepath.FromSlash(dir)), 0o755); err != nil {
+				return fail(backupError("restore_write_failed", "create restored server settings directory failed", map[string]any{"component": "server_config", "path": dir}))
+			}
+		}
+		for _, file := range inventory.Files {
+			src := filepath.Join(backupAbs, filepath.FromSlash(inventory.Path), filepath.FromSlash(file.Path))
+			dst := filepath.Join(repoDir, filepath.FromSlash(file.Path))
+			if err := copyFileWithDigest(ctx, src, dst, file.SHA256, file.SizeBytes, 0o644); err != nil {
+				return fail(backupError("restore_write_failed", "restore server settings file failed", map[string]any{"component": "server_config", "path": file.Path}))
+			}
+		}
+		if err := verifyServerConfigDirectory(ctx, repoDir, inventory); err != nil {
+			return fail(backupError("restore_verification_failed", "restored server settings repository failed verification", map[string]any{"component": "server_config"}))
+		}
+	}
 	// Object storage through the configured ObjectStorage adapter.
 	var targetStore objstore.Store
 	if opts.ObjectStore != nil {
