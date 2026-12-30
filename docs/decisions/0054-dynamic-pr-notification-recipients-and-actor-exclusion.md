@@ -27,9 +27,13 @@ changes-requested PR notifications alongside approved and merged.
     review on the PR (any review status), deduplicated by user id.
   Non-PR targets resolve dynamic roles to no recipients.
 - **Actor exclusion:** After resolving all explicit and dynamic recipients,
-  `payload.ActorID` is removed before visibility/RBAC filtering, in-app
-  notification insertion, and external deliveries. Nobody receives a
-  notification for their own action.
+  the actor is excluded from in-app notification insertion and email
+  deliveries. Nobody receives an in-app or email notification for their own
+  action. **Changed by [ADR 0058](0058-webhooks-actor-only-recipient.md):**
+  webhook channel delivery is still queued when the actor is the only visible
+  recipient (or when the actor and other visible recipients exist); the actor
+  remains eligible through the same visibility/RBAC check but is never listed
+  in the webhook `recipients` array.
 - **PR notification events:** Allowed notification events add
   `pr.review_requested` and `pr.changes_requested`. `RequestPullRequestReview`
   enqueues `pr.review_requested` when it creates a new review-request marker

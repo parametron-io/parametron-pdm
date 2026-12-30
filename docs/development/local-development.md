@@ -906,9 +906,13 @@ curl -sS -X PATCH -H "$AUTH" -H 'Content-Type: application/json' -d '{"enabled":
   http://127.0.0.1:8080/api/v1/projects/customer-a/webhooks/ops-hook
 ```
 
-Outbox dispatch queues one webhook delivery per event (diff-only payload with
-allowed recipient usernames) and one email delivery per allowed recipient, only
-for enabled endpoints and visibility/RBAC-allowed recipients. Webhook requests
+Outbox dispatch queues one webhook delivery per event and enabled webhook
+endpoint when at least one rule recipient, **including the event actor**, passes
+visibility/RBAC checks; the diff-only payload contains `recipients` as an
+always-present JSON list (never `null`, never containing the actor; `[]` when
+only the actor may see the event). Email delivery is queued once per visible
+non-actor recipient with a non-empty email address, only for enabled endpoints.
+Webhook requests
 include `X-Parametron-Event`, `X-Parametron-Delivery`, `X-Parametron-Timestamp`,
 and HMAC `X-Parametron-Signature: sha256=<hex>` over
 `"<timestamp>.<raw-body>"` when a secret is set. Deliveries retry up to 3
@@ -925,8 +929,10 @@ and dynamic PR roles (`role: pr_author` resolves to the PR author; `role:
 reviewers` resolves to configured approval-team members plus users who
 reviewed the PR) through a durable outbox with debounce/coalescing, diff-only
 payloads, and visibility/RBAC filtering at dispatch. The event actor is always
-excluded during recipient resolution so nobody is notified about their own
-action. PR events include `pr.opened`, `pr.review_requested` (ask again),
+excluded from in-app notifications and email during recipient resolution so
+nobody is notified about their own action; webhooks follow the channel rule
+above (ADR 0058). PR events include `pr.opened`, `pr.review_requested` (ask
+again),
 `pr.changes_requested`, `pr.approved`, and `pr.merged`; invalid recipient roles
 fail policy validation (`invalid_value` at `recipients[j].role`).
 
