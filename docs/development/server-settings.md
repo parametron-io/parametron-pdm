@@ -24,7 +24,8 @@ defaults:
   `logo` is optional. `name` is 1–80 characters after trimming with no line
   breaks. `time_zone` must be a valid IANA time zone; empty values and `Local`
   are refused. `logo` is `logo.png` or `logo.jpg`, validated by content as PNG or
-  JPEG and at most 1 MiB.
+  JPEG and at most 1 MiB; width and height are checked from the header before
+  decoding and more than 4096 pixels in either dimension is refused.
 - `defaults.project.approvals` is `0`–`3`.
 - Unknown keys and wrong values are rejected.
 
@@ -35,16 +36,19 @@ defaults:
   is the user who saved; the committer is always `Parametron PDM`.
 - Saves are serialized in-process and with a data-directory lock. `backup
   create` takes the same lock so it never snapshots a save in progress.
+- The repository is created at the first save. First creation initializes and
+  commits in a sibling temporary directory and atomically renames it to
+  `server-config.git`; an empty `server-config.git` directory counts as "no
+  repository", and a non-empty directory is never deleted or replaced. A server
+  without the repository behaves as before.
 - Saving without a logo removes the old logo file and omits the `logo` key.
-- The repository is created at the first save. A server without it behaves as
-  before.
 
 ## Startup behavior
 
 PDM caches the last valid settings in memory:
 
-- Missing repository, or a repository without a commit: built-in values (no
-  company, approvals `1`).
+- Missing repository, an empty repository directory, or a repository without a
+  commit: built-in values (no company, approvals `1`).
 - Unreadable or invalid `server.yaml`: log an error and use built-in values.
 - Missing or invalid logo only: log an error, keep company and defaults, drop
   the logo.

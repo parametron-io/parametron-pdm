@@ -138,6 +138,29 @@ func TestBackupRestoreServerConfigAndOldBackupShape(t *testing.T) {
 	}
 }
 
+func TestBackupIgnoresEmptyServerConfigDirectory(t *testing.T) {
+	ctx := context.Background()
+	fx := newRichFixture(t)
+	emptyRepoDir := filepath.Join(fx.dataDir, serverconfig.RepoDirName)
+	if err := os.MkdirAll(emptyRepoDir, 0o755); err != nil {
+		t.Fatalf("create empty server-config dir: %v", err)
+	}
+	backupDir := filepath.Join(t.TempDir(), "backup")
+	created, err := backup.Create(ctx, backup.CreateOptions{DataDir: fx.dataDir, BackupDir: backupDir})
+	if err != nil {
+		t.Fatalf("backup.Create with empty server-config dir: %v", err)
+	}
+	if created.Manifest.ServerConfig != nil {
+		t.Fatalf("empty server-config dir must count as no repository: %+v", created.Manifest.ServerConfig)
+	}
+	if _, err := os.Stat(filepath.Join(backupDir, serverconfig.RepoDirName)); !os.IsNotExist(err) {
+		t.Fatalf("empty server-config dir was copied into backup: %v", err)
+	}
+	if _, err := backup.Verify(ctx, backup.VerifyOptions{BackupDir: backupDir}); err != nil {
+		t.Fatalf("verify backup with empty server-config source: %v", err)
+	}
+}
+
 func copyTreeForTest(src, dst string) error {
 	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
 		if err != nil {

@@ -34,16 +34,21 @@ server-wide settings before any HTTP settings API exists.
   1–80 characters after trimming with no line breaks. `time_zone` must load as
   an IANA time zone (empty and `Local` are refused) with `time/tzdata` embedded.
   `defaults.project.approvals` is `0`–`3`. Logo bytes are PNG or JPEG, validated
-  by content, and at most 1 MiB.
+  by content, and at most 1 MiB; the header is checked before full decoding and
+  width/height above 4096 pixels are refused.
 - Only PDM writes to this repository. `serverconfig.Manager` serializes saves
   (in-process mutex plus a data-directory file lock), validates the complete
   settings and logo before touching Git, and writes exactly one commit per save.
   The commit author is the saving user (Git sanitizes angle brackets in the
   author header); the committer remains `Parametron PDM`. Saving without a logo
-  removes the old logo file and `logo` key.
-- PDM loads the repository at startup into memory. Missing repository, or a
-  repository without any commit, means built-in values (no company, approvals
-  `1`) with no error. An unreadable/invalid `server.yaml` logs an error and uses
+  removes the old logo file and `logo` key. First creation initializes and
+  commits in a sibling temporary directory before atomically renaming it into
+  place; an empty `server-config.git` directory counts as no repository, while a
+  non-empty directory is never deleted or replaced.
+- PDM loads the repository at startup into memory. Missing repository, an empty
+  repository directory, or a repository without any commit means built-in
+  values (no company, approvals `1`) with no error. An unreadable/invalid
+  `server.yaml` logs an error and uses
   built-in values. A missing or invalid logo only drops the logo while keeping
   company/defaults and logging an error. The next save commits on `main` or
   creates the first commit.

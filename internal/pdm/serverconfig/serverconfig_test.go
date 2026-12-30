@@ -3,12 +3,15 @@ package serverconfig
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +29,20 @@ func testPNG(t *testing.T) []byte {
 		t.Fatalf("encode png: %v", err)
 	}
 	return buffer.Bytes()
+}
+
+func testHugePNGHeader(t *testing.T) []byte {
+	t.Helper()
+	data := append([]byte(nil), testPNG(t)...)
+	if len(data) < 33 {
+		t.Fatal("png fixture too short")
+	}
+	// Rewrite the IHDR dimensions to 40000x40000 and fix the IHDR CRC so
+	// DecodeConfig accepts the header while full decoding would allocate gigabytes.
+	binary.BigEndian.PutUint32(data[16:20], 40000)
+	binary.BigEndian.PutUint32(data[20:24], 40000)
+	binary.BigEndian.PutUint32(data[29:33], crc32.ChecksumIEEE(data[12:29]))
+	return data
 }
 
 func testJPEG(t *testing.T) []byte {
@@ -128,6 +145,9 @@ func TestValidateLogo(t *testing.T) {
 	}
 	if _, _, err := ValidateLogo([]byte("not an image")); err == nil {
 		t.Fatal("expected invalid logo error")
+	}
+	if _, _, err := ValidateLogo(testHugePNGHeader(t)); err == nil {
+		t.Fatal("expected oversized-dimension logo error from header check")
 	}
 	if _, _, err := ValidateLogo(make([]byte, MaxLogoBytes+1)); err == nil {
 		t.Fatal("expected oversized logo error")
@@ -256,6 +276,7 @@ func TestSaveRejectsInvalidValuesWithoutCommit(t *testing.T) {
 		{Settings{Defaults: Defaults{Project: ProjectDefaults{Approvals: 1}}}, []byte("fake png"), "company.logo"},
 		{Settings{Defaults: Defaults{Project: ProjectDefaults{Approvals: 1}}}, testPNG(t), "company.logo"},
 		{testSettings(), []byte("fake png"), "company.logo"},
+		{testSettings(), testHugePNGHeader(t), "company.logo"},
 		{testSettings(), make([]byte, MaxLogoBytes+1), "company.logo"},
 	}
 	for _, tc := range badCases {
@@ -368,6 +389,14 @@ func TestLoadFallbacks(t *testing.T) {
 			t.Fatalf("invalid logo fallback failed: settings=%+v logs=%q", manager.Settings(), logs)
 		}
 	})
+	t.Run("huge header logo is rejected before decoding", func(t *testing.T) {
+		dataDir := t.TempDir()
+		writeRawSettingsCommit(t, ctx, dataDir, "version: 1\ncompany:\n  name: Acme\n  logo: logo.png\n  time_zone: UTC\ndefaults:\n  project:\n    approvals: 2\n", map[string][]byte{LogoPNGFile: testHugePNGHeader(t)})
+		manager, logs := captureLoad(t, ctx, dataDir)
+		if manager.Settings().Company == nil || manager.Settings().Defaults.Project.Approvals != 2 || manager.Snapshot().HasLogo() || !strings.Contains(logs, "logo") {
+			t.Fatalf("huge header logo fallback failed: settings=%+v hasLogo=%v logs=%q", manager.Settings(), manager.Snapshot().HasLogo(), logs)
+		}
+	})
 	t.Run("repository without commit counts as no repository", func(t *testing.T) {
 		dataDir := t.TempDir()
 		if _, err := gitstore.InitBareAt(ctx, RepoPath(dataDir), "main"); err != nil {
@@ -389,6 +418,80 @@ func TestLoadFallbacks(t *testing.T) {
 			t.Fatalf("first commit must be root: %+v err=%v", meta, err)
 		}
 	})
+}
+
+func TestEmptyDirectoryCountsAsNoRepositoryAndFirstSaveRecovers(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	repoDir := RepoPath(dataDir)
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll empty repo dir: %v", err)
+	}
+	manager, logs := captureLoad(t, ctx, dataDir)
+	if manager.Settings().Company != nil || manager.Settings().Defaults.Project.Approvals != 1 || logs != "" {
+		t.Fatalf("empty directory load settings=%+v logs=%q", manager.Settings(), logs)
+	}
+	if err := manager.Save(ctx, testActor(), testSettings(), nil); err != nil {
+		t.Fatalf("Save after empty directory: %v", err)
+	}
+	head, exists, err := gitstore.Head(ctx, repoDir, "main")
+	if err != nil || !exists {
+		t.Fatalf("Head after recovery = %q exists=%v err=%v", head, exists, err)
+	}
+	entries, err := os.ReadDir(dataDir)
+	if err != nil {
+		t.Fatalf("ReadDir dataDir: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), RepoDirName+".tmp-") {
+			t.Fatalf("leftover temporary repository directory: %s", entry.Name())
+		}
+	}
+}
+
+func TestSaveCreatesFreshRepositoryEvenWithLeftoverTempDirectory(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	staleTemp := RepoPath(dataDir) + ".tmp-stale"
+	if err := os.MkdirAll(staleTemp, 0o755); err != nil {
+		t.Fatalf("create stale temp dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(staleTemp, "partial"), []byte("x"), 0o644); err != nil {
+		t.Fatalf("write stale temp file: %v", err)
+	}
+	manager := Load(ctx, dataDir, discardLogger())
+	if err := manager.Save(ctx, testActor(), testSettings(), nil); err != nil {
+		t.Fatalf("Save with leftover temp dir: %v", err)
+	}
+	head, exists, err := gitstore.Head(ctx, RepoPath(dataDir), "main")
+	if err != nil || !exists {
+		t.Fatalf("Head = %q exists=%v err=%v", head, exists, err)
+	}
+}
+
+func TestSaveRefusesToReplaceNonEmptyServerConfigPath(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	repoDir := RepoPath(dataDir)
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	keepPath := filepath.Join(repoDir, "keep.txt")
+	if err := os.WriteFile(keepPath, []byte("do not delete"), 0o644); err != nil {
+		t.Fatalf("write keep file: %v", err)
+	}
+	manager := Load(ctx, dataDir, discardLogger())
+	err := manager.Save(ctx, testActor(), testSettings(), nil)
+	if model.Code(err) != "storage_failed" {
+		t.Fatalf("Save non-empty dir code = %q err=%v", model.Code(err), err)
+	}
+	content, readErr := os.ReadFile(keepPath)
+	if readErr != nil || string(content) != "do not delete" {
+		t.Fatalf("non-empty server-config directory was modified: content=%q err=%v", content, readErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(repoDir, "HEAD")); !os.IsNotExist(statErr) {
+		t.Fatalf("non-empty directory was replaced by a repository: %v", statErr)
+	}
 }
 
 func TestSaveWaitsForDataDirLock(t *testing.T) {

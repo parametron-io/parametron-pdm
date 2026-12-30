@@ -5,9 +5,11 @@ package serverconfig
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
@@ -39,6 +41,8 @@ const (
 	LogoJPEGFile = "logo.jpg"
 	// MaxLogoBytes bounds the decoded logo size.
 	MaxLogoBytes = 1 << 20
+	// MaxLogoDimension bounds logo width and height before full decoding.
+	MaxLogoDimension = 4096
 
 	// CurrentVersion is the only supported server.yaml schema version.
 	CurrentVersion = 1
@@ -136,6 +140,15 @@ func Load(ctx context.Context, dataDir string, logger *slog.Logger) *Manager {
 	}
 	if !info.IsDir() {
 		logger.Error("server settings repository path is not a directory; using built-in values")
+		return manager
+	}
+	entries, readErr := os.ReadDir(repoDir)
+	if readErr != nil {
+		logger.Error("server settings repository could not be inspected; using built-in values", "error", readErr)
+		return manager
+	}
+	if len(entries) == 0 {
+		// An empty directory left by an interrupted first creation counts as no repository.
 		return manager
 	}
 	head, exists, err := gitstore.Head(ctx, repoDir, "main")
@@ -241,12 +254,24 @@ func validateLogo(data []byte) (logoInfo, error) {
 	if len(data) == 0 || len(data) > MaxLogoBytes {
 		return logoInfo{}, errors.New("logo size is out of range")
 	}
-	decoded, format, err := image.Decode(bytes.NewReader(data))
+	config, headerFormat, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return logoInfo{}, err
 	}
-	_ = decoded
-	switch format {
+	if headerFormat != "png" && headerFormat != "jpeg" {
+		return logoInfo{}, errors.New("unsupported logo format")
+	}
+	if config.Width <= 0 || config.Height <= 0 || config.Width > MaxLogoDimension || config.Height > MaxLogoDimension {
+		return logoInfo{}, errors.New("logo dimensions exceed the allowed limit")
+	}
+	_, decodeFormat, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return logoInfo{}, err
+	}
+	if decodeFormat != headerFormat {
+		return logoInfo{}, errors.New("logo format mismatch")
+	}
+	switch decodeFormat {
 	case "png":
 		return logoInfo{filename: LogoPNGFile, contentType: "image/png", bytes: append([]byte(nil), data...)}, nil
 	case "jpeg":
@@ -287,6 +312,22 @@ func validationError(field, message string) error {
 	return model.NewErrorWithDetails("invalid_request", message, map[string]any{"field": field})
 }
 
+func (m *Manager) newTempRepoPath() (string, error) {
+	for attempt := 0; attempt < 10; attempt++ {
+		buf := make([]byte, 8)
+		if _, err := rand.Read(buf); err != nil {
+			return "", err
+		}
+		path := filepath.Join(m.dataDir, fmt.Sprintf("%s.tmp-%s", RepoDirName, hex.EncodeToString(buf)))
+		if _, err := os.Lstat(path); os.IsNotExist(err) {
+			return path, nil
+		} else if err != nil {
+			return "", err
+		}
+	}
+	return "", errors.New("could not allocate temporary repository path")
+}
+
 // Save validates the complete new settings and logo, then writes exactly one
 // commit authored by actor to branch main and updates the in-memory snapshot.
 func (m *Manager) Save(ctx context.Context, actor model.User, settings Settings, logo []byte) error {
@@ -325,17 +366,42 @@ func (m *Manager) Save(ctx context.Context, actor model.User, settings Settings,
 	defer release()
 
 	repoDir := RepoPath(m.dataDir)
+	createFresh := false
 	if info, statErr := os.Stat(repoDir); statErr != nil {
 		if !os.IsNotExist(statErr) {
 			return model.NewError("storage_failed", "inspect server settings repository failed")
 		}
-		if _, err := gitstore.InitBareAt(ctx, repoDir, "main"); err != nil {
-			return model.NewError("storage_failed", "initialize server settings repository failed")
-		}
+		createFresh = true
 	} else if !info.IsDir() {
 		return model.NewError("storage_failed", "server settings repository path is not a directory")
+	} else {
+		entries, readErr := os.ReadDir(repoDir)
+		if readErr != nil {
+			return model.NewError("storage_failed", "inspect server settings repository failed")
+		}
+		if len(entries) == 0 {
+			createFresh = true
+		}
 	}
-	parent, exists, err := gitstore.Head(ctx, repoDir, "main")
+	workDir := repoDir
+	tempRepoDir := ""
+	if createFresh {
+		tempPath, tempErr := m.newTempRepoPath()
+		if tempErr != nil {
+			return model.NewError("storage_failed", "create temporary server settings repository path failed")
+		}
+		if _, err := gitstore.InitBareAt(ctx, tempPath, "main"); err != nil {
+			return model.NewError("storage_failed", "initialize server settings repository failed")
+		}
+		tempRepoDir = tempPath
+		workDir = tempPath
+		defer func() {
+			if tempRepoDir != "" {
+				_ = os.RemoveAll(tempRepoDir)
+			}
+		}()
+	}
+	parent, exists, err := gitstore.Head(ctx, workDir, "main")
 	if err != nil {
 		return model.NewError("storage_failed", "read server settings repository failed")
 	}
@@ -358,7 +424,7 @@ func (m *Manager) Save(ctx context.Context, actor model.User, settings Settings,
 		})
 	}
 	if parent != "" {
-		existingPaths, err := gitstore.ListTreePaths(ctx, repoDir, parent)
+		existingPaths, err := gitstore.ListTreePaths(ctx, workDir, parent)
 		if err != nil {
 			return model.NewError("storage_failed", "read server settings tree failed")
 		}
@@ -370,7 +436,7 @@ func (m *Manager) Save(ctx context.Context, actor model.User, settings Settings,
 	}
 	now := time.Now().UTC()
 	commitSHA, _, err := gitstore.BuildCommit(ctx, gitstore.BuildCommitParams{
-		RepoDir:             repoDir,
+		RepoDir:             workDir,
 		Parent:              parent,
 		IdempotencyKey:      "server-settings",
 		Message:             "Update server settings",
@@ -384,8 +450,25 @@ func (m *Manager) Save(ctx context.Context, actor model.User, settings Settings,
 	if err != nil {
 		return model.NewError("storage_failed", "construct server settings commit failed")
 	}
-	if err := gitstore.UpdateRefCAS(ctx, repoDir, "main", commitSHA, parent); err != nil {
+	if err := gitstore.UpdateRefCAS(ctx, workDir, "main", commitSHA, parent); err != nil {
 		return model.NewError("storage_failed", "update server settings branch failed")
+	}
+	if createFresh {
+		if _, statErr := os.Stat(repoDir); statErr == nil {
+			entries, readErr := os.ReadDir(repoDir)
+			if readErr != nil || len(entries) != 0 {
+				return model.NewError("storage_failed", "refusing to replace non-empty server settings path")
+			}
+			if err := os.Remove(repoDir); err != nil {
+				return model.NewError("storage_failed", "replace empty server settings directory failed")
+			}
+		} else if !os.IsNotExist(statErr) {
+			return model.NewError("storage_failed", "inspect server settings repository failed")
+		}
+		if err := os.Rename(tempRepoDir, repoDir); err != nil {
+			return model.NewError("storage_failed", "promote server settings repository failed")
+		}
+		tempRepoDir = ""
 	}
 	snapshot := Snapshot{Settings: cloneSettings(normalized)}
 	if logoData.filename != "" {

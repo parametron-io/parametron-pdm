@@ -744,12 +744,20 @@ func Create(ctx context.Context, opts CreateOptions) (CreateResult, error) {
 		if !info.IsDir() {
 			return finishFailure(backupError("backup_invalid_source", "server settings repository path is not a directory", map[string]any{"component": "server_config"}))
 		}
-		refs, directories, files, err := copyBareRepository(ctx, sourceServerConfig, stagingDir, serverConfigBackupPath, map[string]any{"component": "server_config"})
-		if err != nil {
-			return finishFailure(err)
+		entries, readErr := os.ReadDir(sourceServerConfig)
+		if readErr != nil {
+			return finishFailure(backupError("backup_invalid_source", "server settings repository could not be inspected", map[string]any{"component": "server_config"}))
 		}
-		serverConfigManifest = &ServerConfigInventory{
-			Path: serverConfigBackupPath, Refs: refs, Directories: directories, Files: files,
+		if len(entries) == 0 {
+			// An empty directory left by an interrupted first creation counts as no repository.
+		} else {
+			refs, directories, files, err := copyBareRepository(ctx, sourceServerConfig, stagingDir, serverConfigBackupPath, map[string]any{"component": "server_config"})
+			if err != nil {
+				return finishFailure(err)
+			}
+			serverConfigManifest = &ServerConfigInventory{
+				Path: serverConfigBackupPath, Refs: refs, Directories: directories, Files: files,
+			}
 		}
 	} else if !os.IsNotExist(statErr) {
 		return finishFailure(backupError("backup_invalid_source", "server settings repository could not be inspected", map[string]any{"component": "server_config"}))
