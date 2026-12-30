@@ -257,7 +257,9 @@ real CAD runtime, an external database, or network access.
   team/needed rejection, and 401/403/404 responses; notification dynamic PR
   recipient roles (pr_author/reviewers) validation and resolution, actor
   self-notification exclusion, and review-requested/changes-requested/approved/
-  merged PR notification events.
+  merged PR notification events; build-time httpapi.Version override reflected
+  on /healthz, /readyz, and parametron_pdm_build_info with t.Cleanup restore
+  and env-gated ldflags contract verification.
 - `internal/pdm/service` WorkItem coverage: Issue creation with typed field
   defaults/validation diagnostics, issue type/label checks, deterministic
   per-repo numbering and list filters, patch title/body/checklist/field/labels

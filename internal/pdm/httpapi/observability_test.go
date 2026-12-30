@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -217,4 +218,67 @@ func TestObservabilityCORSReadinessMetricsAndRateLimit(t *testing.T) {
 		t.Fatalf("healthz should bypass rate limiting, status=%d", rec.Code)
 	}
 	_ = time.Second
+}
+
+func TestObservabilityVersionReflectsInjectedServerVersion(t *testing.T) {
+	original := Version
+	t.Cleanup(func() { Version = original })
+	Version = "0.1.0-injected-test"
+	env := newTestEnv(t)
+
+	rec := env.request(t, http.MethodGet, "/healthz", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("healthz status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var health map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &health); err != nil {
+		t.Fatalf("decode healthz: %v", err)
+	}
+	if health["version"] != "0.1.0-injected-test" || health["status"] != "ok" || health["service"] != "parametron-pdm" {
+		t.Fatalf("unexpected healthz with injected Version: %+v", health)
+	}
+
+	rec = env.request(t, http.MethodGet, "/readyz", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("readyz status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var ready map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &ready); err != nil {
+		t.Fatalf("decode readyz: %v", err)
+	}
+	if ready["version"] != "0.1.0-injected-test" || ready["status"] != "ready" || ready["service"] != "parametron-pdm" {
+		t.Fatalf("unexpected readyz with injected Version: %+v", ready)
+	}
+	checks, ok := ready["checks"].(map[string]any)
+	if !ok || checks["database"] != "ok" {
+		t.Fatalf("readyz checks schema changed: %+v", ready)
+	}
+
+	rec = env.request(t, http.MethodGet, "/metrics", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("metrics status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `parametron_pdm_build_info{version="0.1.0-injected-test"} 1`) {
+		t.Fatalf("metrics missing injected build_info: %s", rec.Body.String())
+	}
+}
+
+func TestBuildTimeVersionInjectionContract(t *testing.T) {
+	expected := os.Getenv("PDM_EXPECT_BUILD_VERSION")
+	if expected == "" {
+		t.Skip("set PDM_EXPECT_BUILD_VERSION and -ldflags -X parametron/internal/pdm/httpapi.Version=... to verify build-time injection")
+	}
+	if Version != expected {
+		t.Fatalf("Version = %q, want injected %q", Version, expected)
+	}
+	env := newTestEnv(t)
+	if rec := env.request(t, http.MethodGet, "/healthz", "", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"version":"`+expected+`"`) {
+		t.Fatalf("healthz does not report injected version: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := env.request(t, http.MethodGet, "/readyz", "", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"version":"`+expected+`"`) {
+		t.Fatalf("readyz does not report injected version: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := env.request(t, http.MethodGet, "/metrics", "", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `parametron_pdm_build_info{version="`+expected+`"} 1`) {
+		t.Fatalf("metrics does not report injected version: status=%d body=%s", rec.Code, rec.Body.String())
+	}
 }

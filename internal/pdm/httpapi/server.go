@@ -19,8 +19,10 @@ import (
 	"parametron/internal/pdm/storage"
 )
 
-// Version is the PDM server version reported by the health endpoint.
-const Version = "dev"
+// Version is the PDM server version reported by the health endpoint. It is a
+// package var (default "dev") so release builds can inject it with
+// -ldflags "-X parametron/internal/pdm/httpapi.Version=0.1.0".
+var Version = "dev"
 
 const maxRequestBodyBytes = 64 << 20
 
