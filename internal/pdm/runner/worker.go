@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -71,6 +72,18 @@ func (w *Worker) Run(ctx context.Context) error {
 		return fmt.Errorf("heartbeat runner: %w", err)
 	}
 
+	heartbeatCtx, stopHeartbeat := context.WithCancel(ctx)
+	var heartbeatWG sync.WaitGroup
+	heartbeatWG.Add(1)
+	go func() {
+		defer heartbeatWG.Done()
+		w.heartbeatLoop(heartbeatCtx, runnerID)
+	}()
+	defer func() {
+		stopHeartbeat()
+		heartbeatWG.Wait()
+	}()
+
 	if w.Config.Once {
 		job, err := w.Client.Pick(ctx, runnerID)
 		if err != nil {
@@ -82,8 +95,6 @@ func (w *Worker) Run(ctx context.Context) error {
 		return w.processJob(ctx, job)
 	}
 
-	heartbeatTicker := time.NewTicker(w.Config.HeartbeatInterval)
-	defer heartbeatTicker.Stop()
 	pollTicker := time.NewTicker(w.Config.PollInterval)
 	defer pollTicker.Stop()
 
@@ -92,15 +103,29 @@ func (w *Worker) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-heartbeatTicker.C:
+		case <-pollTicker.C:
+			w.pollOnce(ctx, runnerID)
+		}
+	}
+}
+
+// heartbeatLoop sends periodic heartbeats independently of job execution so a
+// long-running job never lets the runner become stale. Failed heartbeats are
+// logged and never terminate the job; the loop stops when ctx is canceled.
+func (w *Worker) heartbeatLoop(ctx context.Context, runnerID int64) {
+	ticker := time.NewTicker(w.Config.HeartbeatInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 			if err := w.Client.Heartbeat(ctx, runnerID); err != nil {
 				if ctx.Err() != nil {
-					return nil
+					return
 				}
 				slog.Warn("runner heartbeat failed", "error", err)
 			}
-		case <-pollTicker.C:
-			w.pollOnce(ctx, runnerID)
 		}
 	}
 }
