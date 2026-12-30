@@ -513,12 +513,18 @@ func TestRealEngineFreeCADReleaseGate(t *testing.T) {
 	}
 	checks["checkout_checkin_flow"] = true
 
-	// Notifications and audit evidence: assign owner to mechanical team, create
-	// issue (enqueues notification), dispatch, query in-app/outbox/audit export.
+	// Notifications and audit evidence: assign owner + a non-actor reviewer to
+	// mechanical team, create issue (enqueues notification; actor exclusion means
+	// the owner who created it is not notified, while the reviewer is), dispatch,
+	// query in-app/outbox/audit export.
+	reviewer, err := h.store.CreateUser(ctx, "release-gate-reviewer", "release-gate-reviewer@example.test", false)
+	if err != nil {
+		t.Fatalf("create release gate reviewer: %v", err)
+	}
 	body = h.do(t, "PUT", "/api/v1/projects/"+releaseGateProjectSlug+"/teams/mechanical/members", bootstrapToken, map[string]any{
-		"user_ids": []int64{h.user.ID},
+		"user_ids": []int64{h.user.ID, reviewer.ID},
 	})
-	body.expect(t, 200, "assign release gate owner to mechanical team")
+	body.expect(t, 200, "assign release gate owner and reviewer to mechanical team")
 	body = h.do(t, "POST", repoBase+"/work-items", bootstrapToken, map[string]any{
 		"issue_type": "defect", "title": "Release gate real Engine+FreeCAD execution",
 	})
@@ -526,10 +532,6 @@ func TestRealEngineFreeCADReleaseGate(t *testing.T) {
 	var issue model.WorkItem
 	if err := json.Unmarshal(body.body, &issue); err != nil || issue.Number != 1 {
 		t.Fatalf("decode release gate issue: %+v err=%v", issue, err)
-	}
-	reviewer, err := h.store.CreateUser(ctx, "release-gate-reviewer", "release-gate-reviewer@example.test", false)
-	if err != nil {
-		t.Fatalf("create release gate reviewer: %v", err)
 	}
 	if _, err := h.service.ReplaceTeamMembers(ctx, h.user, releaseGateProjectSlug, "managers", service.ReplaceTeamMembersInput{UserIDs: []int64{reviewer.ID}}, validationMeta()); err != nil {
 		t.Fatalf("assign release gate reviewer to managers: %v", err)
@@ -568,14 +570,26 @@ func TestRealEngineFreeCADReleaseGate(t *testing.T) {
 	if err := json.Unmarshal(notificationsBody.body, &notifications); err != nil || len(notifications.Notifications) == 0 {
 		t.Fatalf("release gate notifications missing: %v body=%s", err, notificationsBody.body)
 	}
-	foundIssueNotification := false
 	for _, item := range notifications.Notifications {
 		if item.EventType == "issue.opened" {
+			t.Fatalf("release gate actor received own issue.opened notification: %+v", item)
+		}
+	}
+	reviewerNotifications, err := h.service.ListNotifications(ctx, reviewer, service.NotificationListFilter{
+		ProjectID: project.ID, Limit: 200,
+	})
+	if err != nil || len(reviewerNotifications) == 0 {
+		t.Fatalf("release gate reviewer notifications missing: %+v err=%v", reviewerNotifications, err)
+	}
+	foundIssueNotification := false
+	for _, item := range reviewerNotifications {
+		if item.EventType == "issue.opened" && item.RecipientUserID == reviewer.ID &&
+			item.TargetType == "work_item" && item.TargetID == fmt.Sprintf("%d", issue.Number) {
 			foundIssueNotification = true
 		}
 	}
 	if !foundIssueNotification {
-		t.Fatalf("release gate in-app notifications lack issue.opened: %+v", notifications.Notifications)
+		t.Fatalf("release gate non-actor reviewer notifications lack issue.opened for issue #%d: %+v", issue.Number, reviewerNotifications)
 	}
 	outboxBody := h.do(t, "GET", "/api/v1/projects/"+releaseGateProjectSlug+"/notification-outbox?event_type=issue.opened&limit=50", bootstrapToken, nil)
 	outboxBody.expect(t, 200, "list notification outbox")
