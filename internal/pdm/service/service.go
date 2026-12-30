@@ -19,6 +19,7 @@ import (
 	"parametron/internal/pdm/keyring"
 	"parametron/internal/pdm/model"
 	"parametron/internal/pdm/objstore"
+	"parametron/internal/pdm/serverconfig"
 	"parametron/internal/pdm/store"
 )
 
@@ -30,6 +31,7 @@ type Service struct {
 	objects             objstore.Store
 	presigner           *objstore.Presigner
 	urlSigner           objstore.URLSigner
+	serverConfig        *serverconfig.Manager
 	locks               *branchLocker
 	pickSemaphore       chan struct{}
 	notifications       *notificationHub
@@ -135,6 +137,19 @@ func NewWithObjectURLSignerAndNotificationKeyring(st *store.Store, gitRoot strin
 		jobLeaseDuration:         JobTokenTTL,
 		staleJobPolicy:           string(store.StaleJobPolicyRequeue),
 	}
+}
+
+func (s *Service) ConfigureServerSettings(manager *serverconfig.Manager) {
+	s.serverConfig = manager
+}
+
+// SaveServerSettings validates the complete server-wide settings and logo,
+// writes one commit authored by actor, and updates the in-memory settings.
+func (s *Service) SaveServerSettings(ctx context.Context, actor model.User, settings serverconfig.Settings, logo []byte) error {
+	if s.serverConfig == nil {
+		return model.NewError("storage_failed", "server settings are not configured")
+	}
+	return s.serverConfig.Save(ctx, actor, settings, logo)
 }
 
 func newLockGroupID() (string, error) {

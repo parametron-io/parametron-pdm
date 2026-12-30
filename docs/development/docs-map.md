@@ -26,6 +26,7 @@ are maintained in `parametron-docs`:
 | Repository architecture and subsystem invariants | [Architecture and Invariants](architecture.md) |
 | Local build, run, and storage layout | [Local Development](local-development.md) |
 | Container image, Compose usage, and GHCR publishing | [Running with Docker](docker.md) |
+| Server-wide settings in `server-config.git` / `server.yaml` | [Server-Wide Settings](server-settings.md) |
 | Legacy compiled-policy migration via `.parametron` config PR and stuck read-only repository recovery | [Legacy Policy Migration Guide](legacy-policy-migration.md) |
 | Test layers and verification commands | [Testing Strategy](testing-strategy.md) |
 | Hybrid backup/restore operator runbook | [Backup and Restore Runbook](backup-restore-runbook.md) |
@@ -84,6 +85,8 @@ are maintained in `parametron-docs`:
 | Project teams list and approval settings read/update endpoints | [ADR 0053](../decisions/0053-project-teams-and-approval-settings-endpoints.md) |
 | Dynamic PR notification recipients (pr_author/reviewers) and actor exclusion | [ADR 0054](../decisions/0054-dynamic-pr-notification-recipients-and-actor-exclusion.md) |
 | Build-time server version injection (`-ldflags -X`) | [ADR 0055](../decisions/0055-build-time-server-version-injection.md) |
+| Versioned server-wide settings in `server.yaml` | [ADR 0056](../decisions/0056-server-settings-server-yaml.md) |
+| Server-wide settings file and behavior | [Server-Wide Settings](server-settings.md) |
 | Production validation targets and CI stages | [Production Validation](production-validation.md) |
 | Read-only repository browsing, commit history, and diffs | [ADR 0031](../decisions/0031-read-only-repository-browsing.md) |
 | Project and repository lifecycle management (rename, archive, delete, retention) | [ADR 0032](../decisions/0032-project-repository-lifecycle.md) |

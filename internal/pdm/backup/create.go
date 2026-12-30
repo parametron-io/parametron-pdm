@@ -21,6 +21,7 @@ import (
 	"parametron/internal/pdm/gitstore"
 	"parametron/internal/pdm/model"
 	"parametron/internal/pdm/objstore"
+	"parametron/internal/pdm/serverconfig"
 	"parametron/internal/pdm/storage"
 )
 
@@ -453,13 +454,32 @@ func verifyManifestRepositories(repos []sqliteRepositoryRow, manifestRepositorie
 }
 
 func copyRepositoryBare(ctx context.Context, sourceDir, backupDir, relativeRepoPath string, repoID int64) (RepositoryInventory, error) {
+	details := map[string]any{"repo_id": repoID}
+	refs, directories, files, err := copyBareRepository(ctx, sourceDir, backupDir, relativeRepoPath, details)
+	if err != nil {
+		return RepositoryInventory{}, err
+	}
+	return RepositoryInventory{
+		ID: repoID, Path: relativeRepoPath, Refs: refs, Directories: directories, Files: files,
+	}, nil
+}
+
+func copyBareRepository(ctx context.Context, sourceDir, backupDir, relativeRepoPath string, details map[string]any) ([]gitstore.GitRef, []string, []FileInventory, error) {
+	withDetail := func(key string, value any) map[string]any {
+		copied := make(map[string]any, len(details)+1)
+		for k, v := range details {
+			copied[k] = v
+		}
+		copied[key] = value
+		return copied
+	}
 	info, err := os.Stat(sourceDir)
 	if err != nil || !info.IsDir() {
-		return RepositoryInventory{}, backupError("backup_git_missing", "source bare git repository is missing", map[string]any{"repo_id": repoID})
+		return nil, nil, nil, backupError("backup_git_missing", "source bare git repository is missing", details)
 	}
 	destRoot := filepath.Join(backupDir, filepath.FromSlash(relativeRepoPath))
 	if err := os.MkdirAll(destRoot, 0o755); err != nil {
-		return RepositoryInventory{}, backupError("backup_write_failed", "create backup git directory failed", map[string]any{"repo_id": repoID})
+		return nil, nil, nil, backupError("backup_write_failed", "create backup git directory failed", details)
 	}
 	directories := make([]string, 0)
 	files := make([]FileInventory, 0)
@@ -476,10 +496,10 @@ func copyRepositoryBare(ctx context.Context, sourceDir, backupDir, relativeRepoP
 		}
 		relativeSlash := filepath.ToSlash(relative)
 		if !validBackupRelativePath(relativeSlash, false) {
-			return backupError("backup_invalid_source", "git repository contains unsafe path", map[string]any{"repo_id": repoID, "path": relativeSlash})
+			return backupError("backup_invalid_source", "git repository contains unsafe path", withDetail("path", relativeSlash))
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
-			return backupError("backup_invalid_source", "git repository contains symlink", map[string]any{"repo_id": repoID, "path": relativeSlash})
+			return backupError("backup_invalid_source", "git repository contains symlink", withDetail("path", relativeSlash))
 		}
 		dest := filepath.Join(destRoot, relative)
 		if entry.IsDir() {
@@ -490,7 +510,7 @@ func copyRepositoryBare(ctx context.Context, sourceDir, backupDir, relativeRepoP
 			return nil
 		}
 		if !entry.Type().IsRegular() {
-			return backupError("backup_invalid_source", "git repository contains unsupported file type", map[string]any{"repo_id": repoID, "path": relativeSlash})
+			return backupError("backup_invalid_source", "git repository contains unsupported file type", withDetail("path", relativeSlash))
 		}
 		sourceInfo, err := entry.Info()
 		if err != nil {
@@ -523,23 +543,21 @@ func copyRepositoryBare(ctx context.Context, sourceDir, backupDir, relativeRepoP
 			return closeErr
 		}
 		if written != sourceInfo.Size() {
-			return backupError("backup_invalid_source", "git file copy size mismatch", map[string]any{"repo_id": repoID, "path": relativeSlash})
+			return backupError("backup_invalid_source", "git file copy size mismatch", withDetail("path", relativeSlash))
 		}
 		files = append(files, FileInventory{Path: relativeSlash, SHA256: hex.EncodeToString(hasher.Sum(nil)), SizeBytes: written})
 		return nil
 	})
 	if err != nil {
-		return RepositoryInventory{}, wrapBackupError(err)
+		return nil, nil, nil, wrapBackupError(err)
 	}
 	refs, err := gitstore.ListRefs(ctx, destRoot)
 	if err != nil {
-		return RepositoryInventory{}, backupError("backup_git_corrupt", "list copied git refs failed", map[string]any{"repo_id": repoID})
+		return nil, nil, nil, backupError("backup_git_corrupt", "list copied git refs failed", details)
 	}
 	sort.Strings(directories)
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
-	return RepositoryInventory{
-		ID: repoID, Path: relativeRepoPath, Refs: refs, Directories: directories, Files: files,
-	}, nil
+	return refs, directories, files, nil
 }
 
 func snapshotAndInventoryDatabase(ctx context.Context, dataDir, stagingDir string) (DatabaseInventory, []sqliteRepositoryRow, []sqliteObjectReference, error) {
@@ -626,6 +644,11 @@ func Create(ctx context.Context, opts CreateOptions) (CreateResult, error) {
 	if objects == nil {
 		objects = objstore.NewLocal(filepath.Join(dataDir, "objects"))
 	}
+	releaseLock, err := serverconfig.AcquireLock(ctx, dataDir)
+	if err != nil {
+		return finishFailure(backupError("backup_invalid_source", "lock source data directory failed", nil))
+	}
+	defer releaseLock()
 	stagingDir := backupDir + ".tmp"
 	_ = os.RemoveAll(stagingDir)
 	if err := os.MkdirAll(filepath.Dir(stagingDir), 0o755); err != nil {
@@ -715,6 +738,31 @@ func Create(ctx context.Context, opts CreateOptions) (CreateResult, error) {
 		return finishFailure(err)
 	}
 
+	var serverConfigManifest *ServerConfigInventory
+	sourceServerConfig := filepath.Join(dataDir, serverconfig.RepoDirName)
+	if info, statErr := os.Stat(sourceServerConfig); statErr == nil {
+		if !info.IsDir() {
+			return finishFailure(backupError("backup_invalid_source", "server settings repository path is not a directory", map[string]any{"component": "server_config"}))
+		}
+		entries, readErr := os.ReadDir(sourceServerConfig)
+		if readErr != nil {
+			return finishFailure(backupError("backup_invalid_source", "server settings repository could not be inspected", map[string]any{"component": "server_config"}))
+		}
+		if len(entries) == 0 {
+			// An empty directory left by an interrupted first creation counts as no repository.
+		} else {
+			refs, directories, files, err := copyBareRepository(ctx, sourceServerConfig, stagingDir, serverConfigBackupPath, map[string]any{"component": "server_config"})
+			if err != nil {
+				return finishFailure(err)
+			}
+			serverConfigManifest = &ServerConfigInventory{
+				Path: serverConfigBackupPath, Refs: refs, Directories: directories, Files: files,
+			}
+		}
+	} else if !os.IsNotExist(statErr) {
+		return finishFailure(backupError("backup_invalid_source", "server settings repository could not be inspected", map[string]any{"component": "server_config"}))
+	}
+
 	keyManifest := make([]KeyInventory, 0)
 	for _, name := range backupKeyNames {
 		source := filepath.Join(dataDir, name)
@@ -743,7 +791,7 @@ func Create(ctx context.Context, opts CreateOptions) (CreateResult, error) {
 	manifest := Manifest{
 		Format: FormatName, FormatVersion: FormatVersion,
 		Database: databaseInventory, Objects: objectManifest,
-		Repositories: repoManifest, Keys: keyManifest,
+		Repositories: repoManifest, ServerConfig: serverConfigManifest, Keys: keyManifest,
 	}
 	if err := WriteManifest(filepath.Join(stagingDir, ManifestFile), manifest); err != nil {
 		return finishFailure(backupError("backup_write_failed", "write backup manifest failed", nil))

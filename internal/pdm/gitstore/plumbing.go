@@ -277,6 +277,16 @@ type BuildCommitParams struct {
 	Message        string
 	AuthorDate     time.Time
 	Changes        []CommitChange
+	// AuthorName and AuthorEmail override the fixed PDM commit author identity
+	// for commits that must attribute a specific user. The committer identity
+	// always stays the fixed PDM identity.
+	AuthorName  string
+	AuthorEmail string
+	// OmitIntentTrailer writes Message without the check-in intent trailer.
+	OmitIntentTrailer bool
+	// StoreBinaryVerbatim stores binary changes as raw blobs instead of
+	// LFS-style pointers.
+	StoreBinaryVerbatim bool
 }
 
 // BuildCommit constructs a deterministic commit from the parent tree and the
@@ -318,10 +328,16 @@ func BuildCommit(ctx context.Context, params BuildCommitParams) (commitSHA, tree
 	indexFile := filepath.Join(tempDir, "index")
 	authorDate := params.AuthorDate.UTC()
 	gitDate := "@" + strconv.FormatInt(authorDate.Unix(), 10) + " +0000"
+	authorName := CommitAuthorName
+	authorEmail := CommitAuthorEmail
+	if strings.TrimSpace(params.AuthorName) != "" || strings.TrimSpace(params.AuthorEmail) != "" {
+		authorName = sanitizeGitIdent(params.AuthorName)
+		authorEmail = sanitizeGitIdent(params.AuthorEmail)
+	}
 	env := []string{
 		"GIT_INDEX_FILE=" + indexFile,
-		"GIT_AUTHOR_NAME=" + CommitAuthorName,
-		"GIT_AUTHOR_EMAIL=" + CommitAuthorEmail,
+		"GIT_AUTHOR_NAME=" + authorName,
+		"GIT_AUTHOR_EMAIL=" + authorEmail,
 		"GIT_COMMITTER_NAME=" + CommitAuthorName,
 		"GIT_COMMITTER_EMAIL=" + CommitAuthorEmail,
 		"GIT_AUTHOR_DATE=" + gitDate,
@@ -344,7 +360,10 @@ func BuildCommit(ctx context.Context, params BuildCommitParams) (commitSHA, tree
 		case "delete":
 			fmt.Fprintf(&indexInfo, "0 0000000000000000000000000000000000000000\t%s\n", change.Path)
 		case "add", "modify":
-			stored := StoredBlobContent(change.Content, change.SHA256)
+			stored := change.Content
+			if !params.StoreBinaryVerbatim {
+				stored = StoredBlobContent(change.Content, change.SHA256)
+			}
 			blobResult, err := runGit(ctx, params.RepoDir, env, stored, "hash-object", "-w", "--stdin")
 			if err != nil {
 				return "", "", err
@@ -375,6 +394,12 @@ func BuildCommit(ctx context.Context, params BuildCommitParams) (commitSHA, tree
 	if strings.TrimSpace(params.Message) != "" {
 		message = strings.TrimRight(params.Message, "\n") + "\n\n" + intentTrailerKey + params.IdempotencyKey + "\n"
 	}
+	if params.OmitIntentTrailer {
+		message = strings.TrimRight(params.Message, "\n") + "\n"
+		if strings.TrimSpace(params.Message) == "" {
+			message = "Update settings\n"
+		}
+	}
 	commitArgs := []string{"commit-tree", treeSHA}
 	for _, parent := range parents {
 		commitArgs = append(commitArgs, "-p", parent)
@@ -388,6 +413,35 @@ func BuildCommit(ctx context.Context, params BuildCommitParams) (commitSHA, tree
 		return "", "", fmt.Errorf("unexpected commit object id %q", commitSHA)
 	}
 	return commitSHA, treeSHA, nil
+}
+
+func sanitizeGitIdent(value string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '\x00', '\r', '\n':
+			return -1
+		default:
+			return r
+		}
+	}, value)
+}
+
+// FileContentAtCommit returns the raw blob content of path in commit.
+func FileContentAtCommit(ctx context.Context, repoDir, commit, path string) ([]byte, error) {
+	if !gitObjectIDPattern.MatchString(commit) {
+		return nil, fmt.Errorf("invalid commit id %q", commit)
+	}
+	if err := validateBrowsePath(path); err != nil {
+		return nil, err
+	}
+	result, err := runGit(ctx, repoDir, nil, nil, "cat-file", "blob", commit+":"+path)
+	if err != nil {
+		if result.exitCode != 0 {
+			return nil, ErrPathNotFound
+		}
+		return nil, err
+	}
+	return append([]byte(nil), result.stdout...), nil
 }
 
 // UpdateRefCAS updates refs/heads/<branch> with compare-and-swap semantics.

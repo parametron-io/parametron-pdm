@@ -74,6 +74,17 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   report active locks, latest job id/status, open PRs, and review counts/PR
   head; responses omit server timestamps for determinism. See
   [ADR 0020](../decisions/0020-project-manager-views.md).
+- **Server-wide settings boundary:** server-wide company identity and project
+  defaults live in the bare Git repository `<data-dir>/server-config.git`
+  (branch `main`, `server.yaml` plus optional `logo.png`/`logo.jpg`), with no
+  `repositories` row. Saves are validated before Git, serialized, and create one
+  commit authored by the saving user; startup falls back to built-in values on
+  missing/invalid `server.yaml` or drops only an invalid logo. New projects
+  copy `defaults.project.approvals` into `.parametron` approval `needed`;
+  existing projects never change. Hybrid backups include it through an optional
+  `server_config` manifest field while `format_version` stays `"1"`. See
+  [ADR 0056](../decisions/0056-server-settings-server-yaml.md) and
+  [Server-Wide Settings](server-settings.md).
 - **Storage quota boundary:** project `storage_quota_bytes` (`NULL` unlimited,
   `0` zero bytes, positive limit) bounds distinct content digests referenced by
   non-config repositories across lfs objects, artifacts, and accepted record

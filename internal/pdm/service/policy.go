@@ -16,6 +16,7 @@ import (
 	"parametron/internal/pdm/model"
 	"parametron/internal/pdm/objstore"
 	policypkg "parametron/internal/pdm/policy"
+	"parametron/internal/pdm/serverconfig"
 	"parametron/internal/pdm/store"
 )
 
@@ -290,7 +291,11 @@ func (s *Service) bootstrapProjectConfiguration(
 		return model.Project{}, err
 	}
 
-	files, err := policypkg.DefaultTemplateFiles()
+	approvals := serverconfig.DefaultApprovals
+	if s.serverConfig != nil {
+		approvals = s.serverConfig.Settings().Defaults.Project.Approvals
+	}
+	files, err := policypkg.DefaultTemplateFilesWithApprovals(approvals)
 	if err != nil {
 		return model.Project{}, model.NewError("storage_failed", "load default policy templates failed")
 	}

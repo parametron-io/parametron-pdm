@@ -26,15 +26,29 @@ func InitBare(ctx context.Context, gitRoot string, repoID int64, defaultBranch s
 	if err := validateBranch(defaultBranch); err != nil {
 		return "", err
 	}
+	return initBareAtPath(ctx, filepath.Join(gitRoot, fmt.Sprintf("%d.git", repoID)), gitRoot, defaultBranch)
+}
 
-	path := filepath.Join(gitRoot, fmt.Sprintf("%d.git", repoID))
+// InitBareAt initializes a bare Git repository at an explicit path with the
+// given default branch and returns that path.
+func InitBareAt(ctx context.Context, path, defaultBranch string) (string, error) {
+	if strings.TrimSpace(path) == "" {
+		return "", fmt.Errorf("repository path must not be empty")
+	}
+	if err := validateBranch(defaultBranch); err != nil {
+		return "", err
+	}
+	return initBareAtPath(ctx, path, filepath.Dir(path), defaultBranch)
+}
+
+func initBareAtPath(ctx context.Context, path, parentDir, defaultBranch string) (string, error) {
 	if _, err := os.Stat(path); err == nil {
 		return "", fmt.Errorf("bare repository already exists: %s", path)
 	} else if !os.IsNotExist(err) {
 		return "", fmt.Errorf("stat bare repository path: %w", err)
 	}
 
-	if err := os.MkdirAll(gitRoot, 0o755); err != nil {
+	if err := os.MkdirAll(parentDir, 0o755); err != nil {
 		return "", fmt.Errorf("create git root: %w", err)
 	}
 
