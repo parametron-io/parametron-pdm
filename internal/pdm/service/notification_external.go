@@ -629,13 +629,14 @@ func (s *Service) buildOutboxDeliveries(
 	outboxID int64,
 	projectSlug, repoSlug, summaryText string,
 	allowed []model.User,
+	webhookEligible bool,
 	now time.Time,
 ) ([]store.CreateNotificationDeliveryParams, error) {
 	endpoints, err := s.store.ListEnabledWebhookEndpoints(ctx, payload.ProjectID)
 	if err != nil {
 		return nil, model.NewError("storage_failed", "list enabled notification endpoints failed")
 	}
-	if len(endpoints) == 0 || len(allowed) == 0 {
+	if len(endpoints) == 0 {
 		return nil, nil
 	}
 	base := map[string]any{
@@ -675,6 +676,9 @@ func (s *Service) buildOutboxDeliveries(
 	for _, endpoint := range endpoints {
 		switch endpoint.TargetType {
 		case "webhook":
+			if !webhookEligible {
+				continue
+			}
 			deliveries = append(deliveries, store.CreateNotificationDeliveryParams{
 				ProjectID: payload.ProjectID, OutboxID: outboxID, EndpointID: endpoint.ID,
 				EventType: payload.EventType, RuleName: payload.RuleName,

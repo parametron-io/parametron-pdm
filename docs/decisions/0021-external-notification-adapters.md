@@ -48,11 +48,16 @@ without external network/SMTP requirements in the default test suite.
   enabled project endpoints sorted by id; visibility/RBAC-filtered allowed
   recipients are computed first; if no allowed recipients no external delivery
   is queued (hidden `in-revision` repos and unauthorized users are never
-  forwarded). Webhook endpoints get one delivery per event with a diff-only
-  payload (summary/diff/project/repo/target/recipients usernames); email
-  endpoints get one delivery per allowed recipient with non-empty email and a
-  diff-only payload (no full bodies). `notification.dispatched` audit includes
-  `deliveryCount`; no secret/config values.
+  forwarded). **Changed by [ADR 0058](0058-webhooks-actor-only-recipient.md):**
+  the webhook eligibility rule now also counts the event actor when the actor
+  is a rule recipient who may see the event, so a webhook is still queued with
+  `recipients: []` when the actor is the only visible recipient; in-app and
+  email still exclude the actor. Webhook endpoints get one delivery per event
+  with a diff-only payload (summary/diff/project/repo/target/recipients
+  usernames); email endpoints get one delivery per allowed recipient with
+  non-empty email and a diff-only payload (no full bodies).
+  `notification.dispatched` audit includes `deliveryCount`; no secret/config
+  values.
 - **Delivery dispatch and retries:** `DispatchNotifications` processes due
   delivery rows after outbox dispatch in ascending id order using the same
   controlled clock. Webhook delivery sends POST with deterministic headers

@@ -472,13 +472,37 @@ func (s *Service) dispatchNotificationOutboxItem(ctx context.Context, item model
 		return nil, err
 	}
 	allowed := make([]model.User, 0, len(recipients))
+	actorIsRecipient := false
 	for _, user := range recipients {
+		if payload.ActorID > 0 && user.ID == payload.ActorID {
+			actorIsRecipient = true
+			continue
+		}
 		ok, err := s.notificationRecipientAllowed(ctx, user, payload.RepoID, payload.ProjectID)
 		if err != nil {
 			return nil, err
 		}
 		if ok {
 			allowed = append(allowed, user)
+		}
+	}
+	// Webhooks go to a channel, not a person: send one when at least one rule
+	// recipient (the actor included) may see the event, even though in-app and
+	// email still never notify the actor and the actor never appears in the
+	// webhook recipients list.
+	webhookEligible := len(allowed) > 0
+	if actorIsRecipient && payload.ActorID > 0 {
+		actor, actorErr := s.store.GetUserByID(ctx, payload.ActorID)
+		if actorErr == nil {
+			actorAllowed, err := s.notificationRecipientAllowed(ctx, actor, payload.RepoID, payload.ProjectID)
+			if err != nil {
+				return nil, err
+			}
+			if actorAllowed {
+				webhookEligible = true
+			}
+		} else if model.Code(actorErr) != "user_not_found" && model.Code(actorErr) != "not_found" {
+			return nil, actorErr
 		}
 	}
 	summaryBase := payload.Summary
@@ -522,7 +546,7 @@ func (s *Service) dispatchNotificationOutboxItem(ctx context.Context, item model
 			SummaryPayload: string(encodedSummary),
 		})
 	}
-	deliveries, err := s.buildOutboxDeliveries(ctx, payload, item.ID, project.Slug, repoSlug, summaryText, allowed, now)
+	deliveries, err := s.buildOutboxDeliveries(ctx, payload, item.ID, project.Slug, repoSlug, summaryText, allowed, webhookEligible, now)
 	if err != nil {
 		return nil, err
 	}
@@ -661,10 +685,9 @@ func (s *Service) resolveNotificationRecipients(ctx context.Context, payload not
 			}
 		}
 	}
-	// Nobody receives a notification for their own action.
-	if payload.ActorID > 0 {
-		delete(recipients, payload.ActorID)
-	}
+	// The actor stays in the resolved set so dispatch can evaluate webhook
+	// eligibility with the same visibility/RBAC check; in-app and email exclude
+	// the actor separately.
 	users := make([]model.User, 0, len(recipients))
 	for _, user := range recipients {
 		users = append(users, user)
