@@ -51,8 +51,11 @@ type Config struct {
 	PollInterval      time.Duration
 	HeartbeatInterval time.Duration
 	JobTimeout        time.Duration
-	Once              bool
-	Help              bool
+	// TransferIdleTimeout bounds no-progress periods during workspace downloads
+	// and artifact uploads; zero uses DefaultTransferIdleTimeout (60s).
+	TransferIdleTimeout time.Duration
+	Once                bool
+	Help                bool
 }
 
 // Parse parses runner command-line arguments.
@@ -64,19 +67,20 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	adaptersDefault := DefaultAdapters
 	capabilitiesDefault := DefaultCapabilities
 	cfg := Config{
-		PDMURL:            DefaultPDMURL,
-		Name:              defaultName,
-		OS:                runtime.GOOS,
-		EngineVersion:     DefaultEngineVersion,
-		LicenseSlots:      DefaultLicenseSlots,
-		Scope:             DefaultScope,
-		EngineBin:         DefaultEngineBin,
-		ShellInterpreter:  DefaultShellInterpreter,
-		ContainerRuntime:  DefaultContainerRuntime,
-		WorkDir:           DefaultWorkDir,
-		PollInterval:      DefaultPollInterval,
-		HeartbeatInterval: DefaultHeartbeatInterval,
-		JobTimeout:        DefaultJobTimeout,
+		PDMURL:              DefaultPDMURL,
+		Name:                defaultName,
+		OS:                  runtime.GOOS,
+		EngineVersion:       DefaultEngineVersion,
+		LicenseSlots:        DefaultLicenseSlots,
+		Scope:               DefaultScope,
+		EngineBin:           DefaultEngineBin,
+		ShellInterpreter:    DefaultShellInterpreter,
+		ContainerRuntime:    DefaultContainerRuntime,
+		WorkDir:             DefaultWorkDir,
+		PollInterval:        DefaultPollInterval,
+		HeartbeatInterval:   DefaultHeartbeatInterval,
+		JobTimeout:          DefaultJobTimeout,
+		TransferIdleTimeout: DefaultTransferIdleTimeout,
 	}
 
 	flags := flag.NewFlagSet("parametron-runner", flag.ContinueOnError)

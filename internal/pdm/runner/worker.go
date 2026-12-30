@@ -24,9 +24,10 @@ type Worker struct {
 // NewWorker builds a Worker from config.
 func NewWorker(cfg Config) *Worker {
 	client := &Client{
-		BaseURL: strings.TrimRight(cfg.PDMURL, "/"),
-		Token:   cfg.Token,
-		HTTP:    &http.Client{},
+		BaseURL:             strings.TrimRight(cfg.PDMURL, "/"),
+		Token:               cfg.Token,
+		HTTP:                &http.Client{},
+		TransferIdleTimeout: cfg.TransferIdleTimeout,
 	}
 	interpreter := cfg.ShellInterpreter
 	if strings.TrimSpace(interpreter) == "" {

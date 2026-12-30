@@ -96,12 +96,18 @@ func (e *ContainerExecutor) RunJob(ctx context.Context, job *PickedJob, workDir 
 	if client == nil {
 		client = &Client{}
 	}
-	ws, failure := prepareGenericWorkspace(ctx, client, job, workDir)
+	if job == nil {
+		return failureCompletion(1, "invalid_job", "job is required", "")
+	}
+	definition := job.JobDefinition
+	runTimeout := effectiveJobTimeout(timeout, definition)
+	runCtx, cancel := context.WithTimeout(ctx, runTimeout)
+	defer cancel()
+	ws, failure := prepareGenericWorkspace(runCtx, client, job, workDir)
 	if failure != nil {
 		return *failure
 	}
 	defer ws.cleanup()
-	definition := job.JobDefinition
 	_, relWorkDir, err := resolveWorkingDirectory(ws.Workspace, definition.WorkingDirectory)
 	if err != nil {
 		if errors.Is(err, errWorkingDirectoryMissing) {
@@ -132,8 +138,6 @@ func (e *ContainerExecutor) RunJob(ctx context.Context, job *PickedJob, workDir 
 	if runtime == nil {
 		runtime = CommandContainerRuntime{RuntimeBin: defaultContainerExec}
 	}
-	runCtx, cancel := context.WithTimeout(ctx, effectiveJobTimeout(timeout, definition))
-	defer cancel()
 	logCapture := newBoundedLogBuffer(maxCapturedLogBytes)
 	exitCode, runErr := runtime.Run(runCtx, ContainerExecutionRequest{
 		JobID: job.ID, Image: image, Command: command, WorkingDirectory: relWorkDir,
@@ -160,7 +164,7 @@ func (e *ContainerExecutor) RunJob(ctx context.Context, job *PickedJob, workDir 
 		failure.Failure.LogTail = logTail
 		return *failure
 	}
-	descriptors, failure := uploadGenericArtifacts(ctx, client, job, artifacts, logTail)
+	descriptors, failure := uploadGenericArtifacts(runCtx, client, job, artifacts, logTail)
 	if failure != nil {
 		return *failure
 	}

@@ -21,12 +21,18 @@ func (e *ShellExecutor) RunJob(ctx context.Context, job *PickedJob, workDir stri
 	if client == nil {
 		client = &Client{}
 	}
-	ws, failure := prepareGenericWorkspace(ctx, client, job, workDir)
+	if job == nil {
+		return failureCompletion(1, "invalid_job", "job is required", "")
+	}
+	definition := job.JobDefinition
+	runTimeout := effectiveJobTimeout(timeout, definition)
+	runCtx, cancel := context.WithTimeout(ctx, runTimeout)
+	defer cancel()
+	ws, failure := prepareGenericWorkspace(runCtx, client, job, workDir)
 	if failure != nil {
 		return *failure
 	}
 	defer ws.cleanup()
-	definition := job.JobDefinition
 	workingDir, _, err := resolveWorkingDirectory(ws.Workspace, definition.WorkingDirectory)
 	if err != nil {
 		if errors.Is(err, errWorkingDirectoryMissing) {
@@ -50,7 +56,7 @@ func (e *ShellExecutor) RunJob(ctx context.Context, job *PickedJob, workDir stri
 	}
 	command.Dir = workingDir
 	command.Env = buildShellEnvironment(ws, definition.Environment)
-	exitCode, outcome, logTail, startErr := executeBoundedCommand(ctx, command, effectiveJobTimeout(timeout, definition))
+	exitCode, outcome, logTail, startErr := executeBoundedCommand(runCtx, command, runTimeout)
 	if startErr != nil {
 		return failureCompletion(-1, "shell_start_failed", "failed to start shell process", "")
 	}
@@ -62,7 +68,7 @@ func (e *ShellExecutor) RunJob(ctx context.Context, job *PickedJob, workDir stri
 		failure.Failure.LogTail = logTail
 		return *failure
 	}
-	descriptors, failure := uploadGenericArtifacts(ctx, client, job, artifacts, logTail)
+	descriptors, failure := uploadGenericArtifacts(runCtx, client, job, artifacts, logTail)
 	if failure != nil {
 		return *failure
 	}
