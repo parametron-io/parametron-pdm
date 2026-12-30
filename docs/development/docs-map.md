@@ -25,6 +25,7 @@ are maintained in `parametron-docs`:
 | Phase 1 Hello CAD end-to-end proof and exit evidence | [Hello CAD End-to-End Proof](hello-cad-e2e.md) |
 | Repository architecture and subsystem invariants | [Architecture and Invariants](architecture.md) |
 | Local build, run, and storage layout | [Local Development](local-development.md) |
+| Container image, Compose usage, and GHCR publishing | [Running with Docker](docker.md) |
 | Legacy compiled-policy migration via `.parametron` config PR and stuck read-only repository recovery | [Legacy Policy Migration Guide](legacy-policy-migration.md) |
 | Test layers and verification commands | [Testing Strategy](testing-strategy.md) |
 | Hybrid backup/restore operator runbook | [Backup and Restore Runbook](backup-restore-runbook.md) |

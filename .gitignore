@@ -74,3 +74,6 @@ Thumbs.db
 
 # Local production validation evidence workspace
 /validation-workspace/
+
+# Local container/deployment secrets
+/secrets/
