@@ -86,7 +86,12 @@ jobs:
           chmod 0755 "$work" "$work/secrets"
           chmod 0777 "$work/backups"
           printf 'smoke-bootstrap-token-value\n' > "$work/secrets/bootstrap-token"
-          chmod 0644 "$work/secrets/bootstrap-token"
+          # Match compose.yaml's non-Swarm file-secret permission contract:
+          # the file is mounted read-only with host ownership preserved, so it
+          # must be owned by container UID/GID 10001 and mode 0400.
+          sudo chown 10001:10001 "$work/secrets/bootstrap-token"
+          sudo chmod 0400 "$work/secrets/bootstrap-token"
+          test "$(stat -c '%u:%g %a' "$work/secrets/bootstrap-token")" = "10001:10001 400"
 
           start_container() {
             docker run -d --name pdm-smoke --platform linux/amd64               -p 127.0.0.1:18080:8080               -v "${volume}:/data"               -v "$work/secrets:/run/secrets:ro"               -e PDM_BOOTSTRAP_TOKEN_FILE=/run/secrets/bootstrap-token               "$image" >/dev/null
@@ -107,6 +112,12 @@ jobs:
               echo "container exit code $code after SIGTERM"; exit 1
             fi
           }
+
+          # Verify the compose-format file secret is readable as UID 10001.
+          docker run --rm --platform linux/amd64 \
+            -v "$work/secrets:/run/secrets:ro" \
+            --entrypoint /bin/cat "$image" /run/secrets/bootstrap-token \
+            | grep -qx 'smoke-bootstrap-token-value'
 
           start_container
           curl -fsS http://127.0.0.1:18080/healthz | grep -F "\"version\":\"${SMOKE_VERSION}\""
@@ -156,12 +167,10 @@ jobs:
           {
             echo "tags<<EOF"
             echo "ghcr.io/parametron-io/parametron-pdm:${VERSION}"
-            if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; then
+            if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
               MAJOR_MINOR="${VERSION%%.*}.$(echo "$VERSION" | cut -d. -f2)"
               echo "ghcr.io/parametron-io/parametron-pdm:${MAJOR_MINOR}"
-              if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-                echo "ghcr.io/parametron-io/parametron-pdm:latest"
-              fi
+              echo "ghcr.io/parametron-io/parametron-pdm:latest"
             fi
             echo "EOF"
           } >> "$GITHUB_OUTPUT"

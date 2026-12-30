@@ -24,15 +24,37 @@ the named volume `parametron-pdm-data`.
    chmod 700 secrets
    umask 077
    openssl rand -hex 32 > secrets/bootstrap-token
-   chmod 600 secrets/bootstrap-token
+   sudo chown 10001:10001 secrets/bootstrap-token
+   sudo chmod 0400 secrets/bootstrap-token
    ```
 
    `compose.yaml` provides this file as the Compose secret
    `pdm_bootstrap_token` (mounted read-only at
-   `/run/secrets/pdm_bootstrap_token` for UID/GID `10001` mode `0400`) and sets
+   `/run/secrets/pdm_bootstrap_token`) and sets
    `PDM_BOOTSTRAP_TOKEN_FILE=/run/secrets/pdm_bootstrap_token`. The bootstrap
    token seeds the break-glass credential on first startup; later rotations
    persist in the database.
+
+   **Secret file permissions:** Outside Docker Swarm, file-based Compose secrets
+   are read-only bind mounts that preserve the host file's owner and mode;
+   Compose ignores service-level `uid`/`gid`/`mode` on file secrets (those
+   long-syntax fields apply to Swarm). The container runs as UID/GID `10001`,
+   so secret files must be owned/readable by `10001:10001` with restrictive
+   mode, for example:
+
+   ```bash
+   sudo chown 10001:10001 secrets/bootstrap-token
+   sudo chmod 0400 secrets/bootstrap-token
+   ```
+
+   The same ownership/mode rule applies to optional S3 `*_FILE` secrets
+   (for example `secrets/s3-secret-access-key` mounted at
+   `/run/secrets/s3-secret-access-key` with `PDM_S3_SECRET_ACCESS_KEY_FILE`):
+   `sudo chown 10001:10001 <file> && sudo chmod 0400 <file>`. Own the secret
+   files as root or the deployment account with mode `0400`/`0440` as
+   appropriate so only the PDM container UID and administrators can read them.
+   On a host without passwordless `sudo`, use root or a host account that can
+   assign ownership to UID/GID `10001`.
 
 2. Pull and start:
 
@@ -142,6 +164,11 @@ access key/session token files under `/run/secrets` (see the commented block in
 - `PDM_S3_SECRET_ACCESS_KEY_FILE`, optional `PDM_S3_SESSION_TOKEN_FILE`
 - Optional `PDM_S3_PATH_STYLE`, `PDM_S3_USE_TLS`, `PDM_S3_TIMEOUT`,
   `PDM_S3_RETRIES`, `PDM_S3_PRESIGN_TTL`
+
+The S3 secret/session token files mounted under `/run/secrets` follow the same
+non-Swarm Compose permission rule: make them owned/readable by UID/GID `10001`
+(for example `sudo chown 10001:10001 secrets/s3-secret-access-key && sudo chmod
+0400 secrets/s3-secret-access-key`).
 
 Pass the same `PDM_*` environment/secret files to `backup`/`restore` when S3
 is enabled. See [Object Storage Adapter and Migration](object-storage-migration.md)

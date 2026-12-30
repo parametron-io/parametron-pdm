@@ -19,8 +19,6 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
 
 FROM alpine:3.21 AS runtime
 
-ARG PDM_VERSION=dev
-
 RUN apk add --no-cache git ca-certificates tzdata \
     && addgroup -S -g 10001 parametron \
     && adduser -S -D -H -u 10001 -G parametron -h /data -s /sbin/nologin parametron \
