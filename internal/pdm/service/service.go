@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"parametron/internal/pdm/audit"
@@ -32,6 +33,7 @@ type Service struct {
 	presigner           *objstore.Presigner
 	urlSigner           objstore.URLSigner
 	serverConfig        *serverconfig.Manager
+	setupFinishMu       sync.Mutex
 	locks               *branchLocker
 	pickSemaphore       chan struct{}
 	notifications       *notificationHub

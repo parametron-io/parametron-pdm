@@ -238,14 +238,16 @@ func ValidateSettings(settings Settings) (Settings, error) {
 	return normalized, nil
 }
 
+const LogoValidationMessage = "logo must be a PNG or JPEG image of at most 1 MiB and 4096 x 4096 pixels"
+
 // ValidateLogo validates logo bytes and returns the canonical filename/content type.
 func ValidateLogo(data []byte) (filename, contentType string, err error) {
 	if len(data) == 0 {
-		return "", "", validationError("company.logo", "logo is empty")
+		return "", "", validationError("company.logo", LogoValidationMessage)
 	}
 	info, err := validateLogo(data)
 	if err != nil {
-		return "", "", validationError("company.logo", "logo must be a PNG or JPEG image of at most 1 MiB")
+		return "", "", validationError("company.logo", LogoValidationMessage)
 	}
 	return info.filename, info.contentType, nil
 }
@@ -342,7 +344,7 @@ func (m *Manager) Save(ctx context.Context, actor model.User, settings Settings,
 	if len(logo) > 0 {
 		logoData, err = validateLogo(logo)
 		if err != nil {
-			return validationError("company.logo", "logo must be a PNG or JPEG image of at most 1 MiB")
+			return validationError("company.logo", LogoValidationMessage)
 		}
 	}
 	authorName := strings.TrimSpace(actor.Username)

@@ -162,6 +162,9 @@ func (h *Handler) withBodyLimit(next http.Handler) http.Handler {
 		if limit <= 0 {
 			limit = maxRequestBodyBytes
 		}
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/setup" {
+			limit = 2 << 20
+		}
 		if r.ContentLength > limit {
 			writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds configured limit")
 			return

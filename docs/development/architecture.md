@@ -74,6 +74,19 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   report active locks, latest job id/status, open PRs, and review counts/PR
   head; responses omit server timestamps for determinism. See
   [ADR 0020](../decisions/0020-project-manager-views.md).
+- **First-server setup boundary:** a persistent `server_setup` marker (never
+  cleared; migration-backfilled for active real administrators and set by
+  existing admin creation/enable and every startup when one exists) gates the
+  unauthenticated `/api/v1/setup*` endpoints. While setup is needed, startup
+  prints an in-memory cryptographic setup code banner to stdout only; five wrong
+  codes lock both code requests for 60 seconds server-wide. Finishing checks the
+  marker first, validates fields/conflicts, writes the `server.yaml` commit,
+  then atomically creates the first instance administrator, session, audit
+  events, and marker in one transaction. Bootstrap tokens are optional; without
+  one the fixed `admin` user is not created and `admin` stays reserved
+  case-insensitively. Backup verify/restore accept an exact migration prefix so
+  0.1.0 backups restore and migrate on next start. See
+  [ADR 0057](../decisions/0057-first-server-setup.md).
 - **Server-wide settings boundary:** server-wide company identity and project
   defaults live in the bare Git repository `<data-dir>/server-config.git`
   (branch `main`, `server.yaml` plus optional `logo.png`/`logo.jpg`), with no

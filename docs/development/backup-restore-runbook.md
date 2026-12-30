@@ -20,8 +20,11 @@ for local/S3 migration procedures.
 
 ## Prerequisites
 
-- Run backup/restore on the same PDM version whose embedded migrations match the
-  backup (`schema_migrations` must equal `storage.ExpectedMigrationVersions`).
+- Creating a backup requires the exact current embedded migration list
+  (`schema_migrations` equals `storage.ExpectedMigrationVersions`). Verifying
+  and restoring a backup accept an exact beginning (prefix) of the current
+  migration list; the next normal server start applies the remaining migrations.
+  Any other difference (including a backup from a newer version) is refused.
 - For a strictly consistent cross-component snapshot (DB + objects + Git),
   quiesce or stop writes during `backup create`. The SQLite snapshot itself is
   taken with `VACUUM INTO` and all DB inventory/verification derives from that
@@ -89,8 +92,9 @@ Verification checks:
 - manifest presence, strict JSON/format/version, structural/path ordering and
   inventory hash;
 - database file SHA-256/size, SQLite `integrity_check=ok`, empty
-  `foreign_key_check`, exact migrations, exact all-table row counts, repository
-  rows vs manifest, orphan record input/artifact link checks;
+  `foreign_key_check`, migrations as an exact prefix of the current list, exact
+  all-table row counts, repository rows vs manifest, orphan record
+  input/artifact link checks;
 - every DB object reference (`lfs_objects`, `artifacts`, record manifests,
   normalized payloads, raw evidence, packaged artifact files) exists with
   matching size; every object file matches SHA-256/size;

@@ -137,6 +137,9 @@ var emailPattern = regexp.MustCompile(`^[^@\s]+@[^@\s]+$`)
 
 // ValidateUsername validates a PDM user login name.
 func ValidateUsername(username string) error {
+	if strings.EqualFold(username, "admin") {
+		return NewError("invalid_username", "username is reserved")
+	}
 	if !usernamePattern.MatchString(username) {
 		return NewError("invalid_username", "username must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 	}

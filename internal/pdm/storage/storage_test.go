@@ -3,8 +3,20 @@ package storage
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func migrationPrefixBefore(t *testing.T, versions []string, prefix string) int {
+	t.Helper()
+	for index, version := range versions {
+		if strings.HasPrefix(version, prefix) {
+			return index
+		}
+	}
+	t.Fatalf("migration prefix %s not found in %v", prefix, versions)
+	return 0
+}
 
 func openTestDB(t *testing.T) *DB {
 	t.Helper()
@@ -36,7 +48,7 @@ func TestMigrateCreatesCoreSchemaAndIsIdempotent(t *testing.T) {
 		"record_packages", "normalized_records", "normalized_record_inputs",
 		"normalized_record_artifact_links", "record_package_raw_evidence", "record_package_artifact_files",
 		"storage_quota_reservations", "repo_sync_plans", "webhook_endpoints", "notification_deliveries",
-		"user_sessions", "user_api_tokens", "bootstrap_credentials", "runner_credentials", "schema_migrations",
+		"user_sessions", "user_api_tokens", "bootstrap_credentials", "runner_credentials", "schema_migrations", "server_setup",
 	} {
 		var name string
 		err := db.QueryRowContext(ctx,
@@ -51,8 +63,8 @@ func TestMigrateCreatesCoreSchemaAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&applied); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if applied != 22 {
-		t.Fatalf("schema_migrations count = %d, want 22", applied)
+	if applied != 23 {
+		t.Fatalf("schema_migrations count = %d, want 23", applied)
 	}
 }
 
@@ -71,7 +83,8 @@ func TestMigration0020UpgradesLegacySchema(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
 		t.Fatalf("create legacy schema_migrations: %v", err)
 	}
-	for _, version := range versions[:len(versions)-1] {
+	prefix := migrationPrefixBefore(t, versions, "0020_")
+	for _, version := range versions[:prefix] {
 		content, readErr := migrationFS.ReadFile("migrations/" + version)
 		if readErr != nil {
 			t.Fatalf("read migration %s: %v", version, readErr)
@@ -121,7 +134,8 @@ func TestMigration0021UpgradesLegacySchemaWithMergeIntents(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
 		t.Fatalf("create legacy schema_migrations: %v", err)
 	}
-	for _, version := range versions[:len(versions)-1] {
+	prefix := migrationPrefixBefore(t, versions, "0021_")
+	for _, version := range versions[:prefix] {
 		content, readErr := migrationFS.ReadFile("migrations/" + version)
 		if readErr != nil {
 			t.Fatalf("read migration %s: %v", version, readErr)
@@ -192,7 +206,8 @@ func TestMigration0022UpgradesLegacyNotificationDedupKeys(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
 		t.Fatalf("create legacy schema_migrations: %v", err)
 	}
-	for _, version := range versions[:len(versions)-1] {
+	prefix := migrationPrefixBefore(t, versions, "0022_")
+	for _, version := range versions[:prefix] {
 		content, readErr := migrationFS.ReadFile("migrations/" + version)
 		if readErr != nil {
 			t.Fatalf("read migration %s: %v", version, readErr)
@@ -252,6 +267,87 @@ func TestMigration0022UpgradesLegacyNotificationDedupKeys(t *testing.T) {
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("migrated dedup keys = %v, want %v", got, want)
 	}
+}
+
+func TestMigration0023BackfillsSetupMarkerForRealAdmin(t *testing.T) {
+	seedPrefix := func(t *testing.T) (*DB, context.Context) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "legacy-0022.db")
+		db, err := Open(path)
+		if err != nil {
+			t.Fatalf("Open legacy DB: %v", err)
+		}
+		ctx := context.Background()
+		versions, err := ExpectedMigrationVersions()
+		if err != nil {
+			t.Fatalf("ExpectedMigrationVersions: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+			t.Fatalf("create legacy schema_migrations: %v", err)
+		}
+		prefix := migrationPrefixBefore(t, versions, "0023_")
+		for _, version := range versions[:prefix] {
+			content, readErr := migrationFS.ReadFile("migrations/" + version)
+			if readErr != nil {
+				t.Fatalf("read migration %s: %v", version, readErr)
+			}
+			if _, execErr := db.ExecContext(ctx, string(content)); execErr != nil {
+				t.Fatalf("apply legacy migration %s: %v", version, execErr)
+			}
+			if _, insertErr := db.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`, version, "2026-01-01T00:00:00Z"); insertErr != nil {
+				t.Fatalf("record legacy migration %s: %v", version, insertErr)
+			}
+		}
+		return db, ctx
+	}
+	t.Run("active real administrator sets marker", func(t *testing.T) {
+		db, ctx := seedPrefix(t)
+		defer db.Close()
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO users (username, email, password_hash, is_instance_admin, created_at)
+			 VALUES ('root', 'root@example.test', 'real-hash', 1, '2026-01-01T00:00:00Z')`); err != nil {
+			t.Fatalf("seed real admin: %v", err)
+		}
+		if err := db.Migrate(ctx); err != nil {
+			t.Fatalf("Migrate: %v", err)
+		}
+		var count int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM server_setup WHERE id = 1`).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("setup marker count=%d err=%v", count, err)
+		}
+	})
+	t.Run("bootstrap empty-hash admin does not set marker", func(t *testing.T) {
+		db, ctx := seedPrefix(t)
+		defer db.Close()
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO users (username, email, password_hash, is_instance_admin, created_at)
+			 VALUES ('admin', 'admin@parametron.local', '', 1, '2026-01-01T00:00:00Z')`); err != nil {
+			t.Fatalf("seed bootstrap admin: %v", err)
+		}
+		if err := db.Migrate(ctx); err != nil {
+			t.Fatalf("Migrate: %v", err)
+		}
+		var count int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM server_setup WHERE id = 1`).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("setup marker count=%d err=%v want 0", count, err)
+		}
+	})
+	t.Run("disabled real administrator does not set marker", func(t *testing.T) {
+		db, ctx := seedPrefix(t)
+		defer db.Close()
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO users (username, email, password_hash, is_instance_admin, disabled_at, created_at)
+			 VALUES ('root', 'root@example.test', 'real-hash', 1, '2026-01-02T00:00:00Z', '2026-01-01T00:00:00Z')`); err != nil {
+			t.Fatalf("seed disabled admin: %v", err)
+		}
+		if err := db.Migrate(ctx); err != nil {
+			t.Fatalf("Migrate: %v", err)
+		}
+		var count int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM server_setup WHERE id = 1`).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("setup marker count=%d err=%v want 0", count, err)
+		}
+	})
 }
 
 func TestForeignKeysAreEnforced(t *testing.T) {

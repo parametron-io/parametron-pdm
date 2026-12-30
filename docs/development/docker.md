@@ -14,10 +14,61 @@ Engine, and FreeCAD are not bundled in this image and run separately.
 
 The reference [`compose.yaml`](../../compose.yaml) pulls
 `ghcr.io/parametron-io/parametron-pdm:0.1.0` by default and keeps its data in
-the named volume `parametron-pdm-data`.
+the named volume `parametron-pdm-data`. No secret file is required for a new
+server.
 
-1. Create the local secret directory and bootstrap token file (never commit
-   secrets; `/secrets/` is ignored by Git and excluded from Docker builds):
+1. Pull and start:
+
+   ```bash
+   docker compose pull
+   docker compose up -d
+   docker compose ps
+   ```
+
+2. Verify liveness, readiness, and the injected build version:
+
+   ```bash
+   curl -fsS http://127.0.0.1:8080/healthz
+   curl -fsS http://127.0.0.1:8080/readyz
+   ```
+
+   `/healthz` and `/readyz` report `"version":"0.1.0"` for this image and keep
+   their existing schemas. The default bind is loopback-only
+   (`127.0.0.1:8080:8080`); expose it only through your own secure network
+   boundary.
+
+3. Finish the first server setup:
+
+   On a server whose database has no completed setup yet, startup prints a
+   one-time setup code block to standard output:
+
+   ```bash
+   docker compose logs parametron-pdm | grep -A4 "not set up yet"
+   ```
+
+   ```text
+   ============================================
+     This server is not set up yet.
+     Setup code: K7QF-2M9X
+     Open Parametron Studio and connect to it.
+   ============================================
+   ```
+
+   Open Parametron Studio and connect to this server, then complete the setup
+   with that code (company, time zone, optional logo, first administrator, and
+   project approval default). The code lives only in process memory: restarting
+   the server invalidates it and prints a new code while setup is still needed.
+   Once setup completes, the marker is persisted and later startups do not print
+   a code. `GET /api/v1/setup`, `GET /api/v1/setup/logo`,
+   `POST /api/v1/setup/verify`, and `POST /api/v1/setup` are the corresponding
+   unauthenticated setup endpoints documented in
+   [`api/openapi.yaml`](../../api/openapi.yaml).
+
+   **Optional bootstrap token:** Existing servers that use a break-glass
+   bootstrap token keep working unchanged. To enable one on a new or existing
+   server, uncomment the bootstrap secret lines in `compose.yaml`, create the
+   file (never commit secrets; `/secrets/` is ignored by Git and excluded from
+   Docker builds), and point `PDM_BOOTSTRAP_TOKEN_FILE` at it:
 
    ```bash
    mkdir -p secrets
@@ -28,12 +79,10 @@ the named volume `parametron-pdm-data`.
    sudo chmod 0400 secrets/bootstrap-token
    ```
 
-   `compose.yaml` provides this file as the Compose secret
-   `pdm_bootstrap_token` (mounted read-only at
-   `/run/secrets/pdm_bootstrap_token`) and sets
-   `PDM_BOOTSTRAP_TOKEN_FILE=/run/secrets/pdm_bootstrap_token`. The bootstrap
-   token seeds the break-glass credential on first startup; later rotations
-   persist in the database.
+   The bootstrap token seeds the persisted break-glass credential on first
+   startup only; later rotations persist in the database. Without a bootstrap
+   token there is no bootstrap sign-in. Either way the username `admin` is
+   reserved and cannot be created or used for the first setup administrator.
 
    **Secret file permissions:** Outside Docker Swarm, file-based Compose secrets
    are read-only bind mounts that preserve the host file's owner and mode;
@@ -55,26 +104,6 @@ the named volume `parametron-pdm-data`.
    appropriate so only the PDM container UID and administrators can read them.
    On a host without passwordless `sudo`, use root or a host account that can
    assign ownership to UID/GID `10001`.
-
-2. Pull and start:
-
-   ```bash
-   docker compose pull
-   docker compose up -d
-   docker compose ps
-   ```
-
-3. Verify liveness, readiness, and the injected build version:
-
-   ```bash
-   curl -fsS http://127.0.0.1:8080/healthz
-   curl -fsS http://127.0.0.1:8080/readyz
-   ```
-
-   `/healthz` and `/readyz` report `"version":"0.1.0"` for this image and keep
-   their existing schemas. The default bind is loopback-only
-   (`127.0.0.1:8080:8080`); expose it only through your own secure network
-   boundary.
 
 ## Building locally
 
@@ -177,11 +206,11 @@ for adapter behavior and migration steps.
 
 ## Secrets and environment notes
 
-- Never put bootstrap tokens, S3 secret keys, or session tokens directly in
-  `compose.yaml` or the repository. Use `PDM_BOOTSTRAP_TOKEN_FILE`,
-  `PDM_RUNNER_TOKEN_FILE` (only if legacy runner tokens are enabled),
-  `PDM_PRESIGN_KEY_FILE`, `PDM_NOTIFICATION_KEY_FILE`, and
-  `PDM_S3_SECRET_ACCESS_KEY_FILE` / `PDM_S3_SESSION_TOKEN_FILE`.
+- Never put S3 secret keys or session tokens directly in
+  `compose.yaml` or the repository. Optional secrets use
+  `PDM_BOOTSTRAP_TOKEN_FILE`, `PDM_RUNNER_TOKEN_FILE` (only if legacy runner
+  tokens are enabled), `PDM_PRESIGN_KEY_FILE`, `PDM_NOTIFICATION_KEY_FILE`,
+  and `PDM_S3_SECRET_ACCESS_KEY_FILE` / `PDM_S3_SESSION_TOKEN_FILE`.
 - Configure the image with `PDM_ADDR` (default `:8080`), `PDM_DATA_DIR`
   (default `/data`), and other existing `PDM_*` variables from the
   [Local Development](local-development.md) and

@@ -190,7 +190,6 @@ func TestParseRejectsUnexpectedArgumentsAndInvalidConfiguration(t *testing.T) {
 		args []string
 	}{
 		{"missing tokens", nil},
-		{"missing bootstrap", []string{"--runner-token", "runner"}},
 		{"missing runner", []string{"--bootstrap-token", "boot"}},
 		{"empty runner", []string{"--bootstrap-token", "boot", "--runner-token", "  "}},
 		{"extra args", append(append([]string{}, base...), "extra")},
@@ -224,6 +223,23 @@ func TestParseRejectsUnexpectedArgumentsAndInvalidConfiguration(t *testing.T) {
 				t.Fatalf("error leaked secret value: %v", err)
 			}
 		})
+	}
+}
+
+func TestParseBootstrapTokenOptional(t *testing.T) {
+	cfg, err := Parse([]string{"--runner-token", "runner"}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("Parse without bootstrap token: %v", err)
+	}
+	if cfg.BootstrapToken != "" || cfg.BootstrapTokenFile != "" || cfg.RunnerToken != "runner" {
+		t.Fatalf("unexpected optional bootstrap config: %+v", cfg)
+	}
+	cfg, err = Parse([]string{"--runner-legacy-token-enabled=false"}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("Parse strict mode without tokens: %v", err)
+	}
+	if cfg.BootstrapToken != "" || cfg.RunnerToken != "" || cfg.RunnerLegacyTokenEnabled {
+		t.Fatalf("unexpected strict no-token config: %+v", cfg)
 	}
 }
 
@@ -453,7 +469,6 @@ func TestParseRejectsInvalidRunnerLifecycleConfiguration(t *testing.T) {
 		{"zero offline", with("--runner-offline-after", "0s")},
 		{"offline before stale", with("--runner-stale-after", "5m", "--runner-offline-after", "1m")},
 		{"zero job lease", with("--job-lease-duration", "0s")},
-		{"strict missing bootstrap", []string{"--runner-legacy-token-enabled=false"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
