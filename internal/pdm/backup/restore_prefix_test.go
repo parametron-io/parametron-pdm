@@ -24,8 +24,8 @@ func TestVerifyAndRestoreAcceptExactMigrationPrefixAndNextStartMigrates(t *testi
 	if _, err := db.ExecContext(ctx, `DROP TABLE server_setup`); err != nil {
 		t.Fatalf("drop server_setup: %v", err)
 	}
-	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version LIKE '0023_%'`); err != nil {
-		t.Fatalf("delete 0023 migration: %v", err)
+	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version LIKE '0023_%' OR version LIKE '0024_%'`); err != nil {
+		t.Fatalf("delete 0023/0024 migrations: %v", err)
 	}
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO users (username, email, password_hash, is_instance_admin, created_at)
