@@ -83,6 +83,12 @@ func (s *Service) CreateUploadTarget(ctx context.Context, actor model.User, repo
 	}, nil
 }
 
+// VerifyObjectPresign validates a presigned object URL signature and expiry
+// without reading the request body.
+func (s *Service) VerifyObjectPresign(method, digest, expiresRaw, signature string) error {
+	return s.verifyPresign(method, digest, expiresRaw, signature)
+}
+
 // PutObject verifies a presigned PUT URL and streams content into object
 // storage, rejecting digest mismatches without creating an object.
 func (s *Service) PutObject(ctx context.Context, digest, expiresRaw, signature string, body io.Reader) (objstore.Info, error) {

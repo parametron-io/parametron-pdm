@@ -68,8 +68,6 @@ func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir str
 	if timeout <= 0 {
 		timeout = DefaultJobTimeout
 	}
-	jobCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	jobDir := filepath.Join(workDir, "jobs", strconv.FormatInt(job.ID, 10))
 	workspace := filepath.Join(jobDir, "workspace")
 	outputDir := filepath.Join(jobDir, "output")
@@ -88,7 +86,7 @@ func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir str
 	if client == nil {
 		client = &Client{}
 	}
-	if err := materializeWorkspace(jobCtx, client, workspace, job.Workspace.Files); err != nil {
+	if err := materializeWorkspace(ctx, client, workspace, job.Workspace.Files); err != nil {
 		code := "workspace_materialization_failed"
 		if errors.Is(err, errWorkspacePath) {
 			code = "invalid_workspace_path"
@@ -108,6 +106,8 @@ func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir str
 	if err := command.Start(); err != nil {
 		return failureCompletion(-1, "engine_start_failed", "failed to start engine process", "")
 	}
+	jobCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- command.Wait() }()
 
@@ -172,12 +172,12 @@ func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir str
 
 	descriptors := make([]ArtifactDescriptor, 0, len(artifacts))
 	for _, artifact := range artifacts {
-		target, err := client.CreateArtifactUploadTarget(jobCtx, job.ID, job.JobToken, artifact.Source.SHA256, artifact.Source.SizeBytes)
+		target, err := client.CreateArtifactUploadTarget(ctx, job.ID, job.JobToken, artifact.Source.SHA256, artifact.Source.SizeBytes)
 		if err != nil {
 			return failureCompletion(0, "artifact_upload_failed", "artifact upload target failed for "+artifact.Name, tailLog(logBuffer.Bytes()))
 		}
 		if !target.AlreadyPresent {
-			if err := client.UploadFile(jobCtx, target.UploadURL, artifact.Source); err != nil {
+			if err := client.UploadFile(ctx, target.UploadURL, artifact.Source); err != nil {
 				return failureCompletion(0, "artifact_upload_failed", "artifact upload failed for "+artifact.Name, tailLog(logBuffer.Bytes()))
 			}
 		}
@@ -188,7 +188,7 @@ func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir str
 			SHA256:      artifact.Source.SHA256,
 		})
 	}
-	packageUpload, packageFailure := uploadRecordPackage(jobCtx, client, job, runRoot, recordData)
+	packageUpload, packageFailure := uploadRecordPackage(ctx, client, job, runRoot, recordData)
 	if packageFailure != nil {
 		packageFailure.Failure.LogTail = tailLog(logBuffer.Bytes())
 		return *packageFailure

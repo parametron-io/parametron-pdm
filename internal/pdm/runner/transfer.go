@@ -26,6 +26,11 @@ const (
 	transferReadBufferBytes    = 32 * 1024
 )
 
+var defaultTransferRetryDelays = []time.Duration{
+	1 * time.Second,
+	3 * time.Second,
+}
+
 var (
 	errTransferIdleTimeout    = errors.New("transfer made no progress before idle timeout")
 	errTransferFileChanged    = errors.New("upload source file changed")
@@ -114,6 +119,32 @@ func (c *Client) transferIdleTimeout() time.Duration {
 	return DefaultTransferIdleTimeout
 }
 
+func (c *Client) transferRetryDelay(attempt int) time.Duration {
+	delays := defaultTransferRetryDelays
+	if c != nil && len(c.transferRetryDelays) > 0 {
+		delays = c.transferRetryDelays
+	}
+	index := attempt - 1
+	if index < 0 || index >= len(delays) {
+		return 0
+	}
+	return delays[index]
+}
+
+func waitForTransferRetry(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 // DownloadFileToFile streams downloadURL into destination, verifies exact size
 // and SHA-256, and renames the temporary workspace file into place only on
 // success. Broken transfers retry up to three times from the beginning.
@@ -137,6 +168,11 @@ func (c *Client) DownloadFileToFile(ctx context.Context, downloadURL, destinatio
 			return err
 		}
 		lastErr = err
+		if attempt < maxTransferAttempts {
+			if waitErr := waitForTransferRetry(ctx, c.transferRetryDelay(attempt)); waitErr != nil {
+				return waitErr
+			}
+		}
 	}
 	return fmt.Errorf("download %s failed after %d attempts: %w", destination, maxTransferAttempts, lastErr)
 }
@@ -336,6 +372,11 @@ func (c *Client) UploadFile(ctx context.Context, uploadURL string, source Upload
 			return err
 		}
 		lastErr = err
+		if attempt < maxTransferAttempts {
+			if waitErr := waitForTransferRetry(ctx, c.transferRetryDelay(attempt)); waitErr != nil {
+				return waitErr
+			}
+		}
 	}
 	return fmt.Errorf("upload failed after %d attempts: %w", maxTransferAttempts, lastErr)
 }
@@ -376,7 +417,11 @@ func (c *Client) uploadFileAttempt(ctx context.Context, uploadURL string, source
 		reset:  watchdog.reset,
 		hasher: hasher,
 	}
-	request, err := http.NewRequestWithContext(attemptCtx, http.MethodPut, c.resolveURL(uploadURL), reader)
+	var body io.Reader = reader
+	if source.SizeBytes == 0 {
+		body = http.NoBody
+	}
+	request, err := http.NewRequestWithContext(attemptCtx, http.MethodPut, c.resolveURL(uploadURL), body)
 	if err != nil {
 		return fmt.Errorf("build upload request: %w", err)
 	}
@@ -399,94 +444,4 @@ func (c *Client) uploadFileAttempt(ctx context.Context, uploadURL string, source
 		return errTransferFileChanged
 	}
 	return nil
-}
-
-// UploadObject uploads in-memory bytes to a presigned PUT URL with exact
-// Content-Length, idle timeout, and bounded retry behavior. File-backed runner
-// outputs use UploadFile instead.
-func (c *Client) UploadObject(ctx context.Context, uploadURL string, data []byte) error {
-	var lastErr error
-	for attempt := 1; attempt <= maxTransferAttempts; attempt++ {
-		err := c.uploadBytesAttempt(ctx, uploadURL, data)
-		if err == nil {
-			return nil
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if !isRetryableTransferError(err) {
-			return err
-		}
-		lastErr = err
-	}
-	return fmt.Errorf("upload failed after %d attempts: %w", maxTransferAttempts, lastErr)
-}
-
-func (c *Client) uploadBytesAttempt(ctx context.Context, uploadURL string, data []byte) error {
-	watchdog, attemptCtx := newTransferWatchdog(ctx, c.transferIdleTimeout())
-	defer watchdog.stop()
-	reader := &progressReader{reader: bytes.NewReader(data), reset: watchdog.reset, hasher: sha256.New()}
-	request, err := http.NewRequestWithContext(attemptCtx, http.MethodPut, c.resolveURL(uploadURL), reader)
-	if err != nil {
-		return fmt.Errorf("build upload request: %w", err)
-	}
-	request.ContentLength = int64(len(data))
-	request.Header.Set("Content-Type", "application/octet-stream")
-	md5sum := md5.Sum(data)
-	request.Header.Set("Content-MD5", base64.StdEncoding.EncodeToString(md5sum[:]))
-	response, err := c.httpClient().Do(request)
-	if err != nil {
-		return transferContextError(ctx, attemptCtx, err)
-	}
-	defer response.Body.Close()
-	payload, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return &transferHTTPError{Status: response.StatusCode, Body: string(bytes.TrimSpace(payload))}
-	}
-	return nil
-}
-
-// DownloadFile fetches a presigned workspace file URL into memory for legacy
-// callers. Workspace materialization uses DownloadFileToFile so large files
-// never accumulate in memory.
-func (c *Client) DownloadFile(ctx context.Context, downloadURL string) ([]byte, error) {
-	var lastErr error
-	for attempt := 1; attempt <= maxTransferAttempts; attempt++ {
-		data, err := c.downloadBytesAttempt(ctx, downloadURL)
-		if err == nil {
-			return data, nil
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if !isRetryableTransferError(err) {
-			return nil, err
-		}
-		lastErr = err
-	}
-	return nil, fmt.Errorf("download failed after %d attempts: %w", maxTransferAttempts, lastErr)
-}
-
-func (c *Client) downloadBytesAttempt(ctx context.Context, downloadURL string) ([]byte, error) {
-	watchdog, attemptCtx := newTransferWatchdog(ctx, c.transferIdleTimeout())
-	defer watchdog.stop()
-	request, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, c.resolveURL(downloadURL), nil)
-	if err != nil {
-		return nil, fmt.Errorf("build download request: %w", err)
-	}
-	response, err := c.httpClient().Do(request)
-	if err != nil {
-		return nil, transferContextError(ctx, attemptCtx, err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		payload, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-		return nil, &transferHTTPError{Status: response.StatusCode, Body: string(bytes.TrimSpace(payload))}
-	}
-	var buffer bytes.Buffer
-	reader := &progressReader{reader: response.Body, reset: watchdog.reset, hasher: sha256.New()}
-	if _, err := io.Copy(&buffer, reader); err != nil {
-		return nil, transferContextError(ctx, attemptCtx, err)
-	}
-	return buffer.Bytes(), nil
 }

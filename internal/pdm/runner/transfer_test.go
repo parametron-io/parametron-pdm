@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,9 +15,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"parametron/internal/pdm/model"
 )
 
 func transferSHA(content []byte) string {
@@ -38,7 +42,11 @@ func assertNoDownloadTempFiles(t *testing.T, directory string) {
 }
 
 func scopeClient(server *httptest.Server) *Client {
-	return &Client{BaseURL: server.URL, HTTP: server.Client()}
+	return &Client{
+		BaseURL:             server.URL,
+		HTTP:                server.Client(),
+		transferRetryDelays: []time.Duration{5 * time.Millisecond, 10 * time.Millisecond},
+	}
 }
 
 func TestDownloadStreamsVerifiesSizeSHAAndCleansTemporaryFiles(t *testing.T) {
@@ -558,6 +566,333 @@ func TestUploadFileStreamsExactContentLengthAndRetries(t *testing.T) {
 			}
 		case <-time.After(2 * time.Second):
 			t.Fatal("upload did not stop after cancel")
+		}
+	})
+}
+
+func TestTransferRetryWaitsAndStopsOnCancel(t *testing.T) {
+	if len(defaultTransferRetryDelays) != 2 ||
+		defaultTransferRetryDelays[0] != 1*time.Second ||
+		defaultTransferRetryDelays[1] != 3*time.Second {
+		t.Fatalf("defaultTransferRetryDelays = %v, want [1s 3s]", defaultTransferRetryDelays)
+	}
+
+	firstDelay := 40 * time.Millisecond
+	secondDelay := 100 * time.Millisecond
+	content := []byte("retry-backoff-content")
+	digest := transferSHA(content)
+
+	t.Run("download waits before second and third attempts", func(t *testing.T) {
+		var mu sync.Mutex
+		var times []time.Time
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			times = append(times, time.Now())
+			mu.Unlock()
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer server.Close()
+		client := &Client{
+			BaseURL:             server.URL,
+			HTTP:                server.Client(),
+			transferRetryDelays: []time.Duration{firstDelay, secondDelay},
+		}
+		err := client.DownloadFileToFile(context.Background(), "/fail", filepath.Join(t.TempDir(), "file.bin"), digest, int64(len(content)))
+		if err == nil {
+			t.Fatal("expected download error after retries")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(times) != 3 {
+			t.Fatalf("attempts = %d, want 3", len(times))
+		}
+		if gap := times[1].Sub(times[0]); gap < firstDelay {
+			t.Fatalf("gap before 2nd attempt = %v, want >= %v", gap, firstDelay)
+		}
+		if gap := times[2].Sub(times[1]); gap < secondDelay {
+			t.Fatalf("gap before 3rd attempt = %v, want >= %v", gap, secondDelay)
+		}
+	})
+
+	t.Run("upload waits before second and third attempts", func(t *testing.T) {
+		sourcePath := filepath.Join(t.TempDir(), "artifact.bin")
+		if err := os.WriteFile(sourcePath, content, 0o644); err != nil {
+			t.Fatalf("write source: %v", err)
+		}
+		source, err := PrepareUploadFile(sourcePath)
+		if err != nil {
+			t.Fatalf("PrepareUploadFile: %v", err)
+		}
+		var mu sync.Mutex
+		var times []time.Time
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			mu.Lock()
+			times = append(times, time.Now())
+			mu.Unlock()
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer server.Close()
+		client := &Client{
+			BaseURL:             server.URL,
+			HTTP:                server.Client(),
+			transferRetryDelays: []time.Duration{firstDelay, secondDelay},
+		}
+		err = client.UploadFile(context.Background(), "/fail", source)
+		if err == nil {
+			t.Fatal("expected upload error after retries")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(times) != 3 {
+			t.Fatalf("attempts = %d, want 3", len(times))
+		}
+		if gap := times[1].Sub(times[0]); gap < firstDelay {
+			t.Fatalf("gap before 2nd attempt = %v, want >= %v", gap, firstDelay)
+		}
+		if gap := times[2].Sub(times[1]); gap < secondDelay {
+			t.Fatalf("gap before 3rd attempt = %v, want >= %v", gap, secondDelay)
+		}
+	})
+
+	t.Run("cancel during download retry wait stops immediately", func(t *testing.T) {
+		var calls atomic.Int32
+		firstAttemptDone := make(chan struct{}, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+			select {
+			case firstAttemptDone <- struct{}{}:
+			default:
+			}
+		}))
+		defer server.Close()
+		client := &Client{
+			BaseURL:             server.URL,
+			HTTP:                server.Client(),
+			transferRetryDelays: []time.Duration{5 * time.Second, 5 * time.Second},
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		started := time.Now()
+		go func() {
+			done <- client.DownloadFileToFile(ctx, "/fail", filepath.Join(t.TempDir(), "file.bin"), digest, int64(len(content)))
+		}()
+		select {
+		case <-firstAttemptDone:
+		case <-time.After(2 * time.Second):
+			cancel()
+			t.Fatal("first download attempt did not run")
+		}
+		time.Sleep(15 * time.Millisecond)
+		cancel()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("error = %v, want context.Canceled", err)
+			}
+		case <-time.After(1 * time.Second):
+			t.Fatal("download retry wait did not stop on cancel")
+		}
+		if elapsed := time.Since(started); elapsed > 1*time.Second {
+			t.Fatalf("cancel during wait took %v", elapsed)
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("attempts = %d, want 1", calls.Load())
+		}
+	})
+
+	t.Run("cancel during upload retry wait stops immediately", func(t *testing.T) {
+		sourcePath := filepath.Join(t.TempDir(), "artifact.bin")
+		if err := os.WriteFile(sourcePath, content, 0o644); err != nil {
+			t.Fatalf("write source: %v", err)
+		}
+		source, err := PrepareUploadFile(sourcePath)
+		if err != nil {
+			t.Fatalf("PrepareUploadFile: %v", err)
+		}
+		var calls atomic.Int32
+		firstAttemptDone := make(chan struct{}, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			calls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+			select {
+			case firstAttemptDone <- struct{}{}:
+			default:
+			}
+		}))
+		defer server.Close()
+		client := &Client{
+			BaseURL:             server.URL,
+			HTTP:                server.Client(),
+			transferRetryDelays: []time.Duration{5 * time.Second, 5 * time.Second},
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		started := time.Now()
+		go func() {
+			done <- client.UploadFile(ctx, "/fail", source)
+		}()
+		select {
+		case <-firstAttemptDone:
+		case <-time.After(2 * time.Second):
+			cancel()
+			t.Fatal("first upload attempt did not run")
+		}
+		time.Sleep(15 * time.Millisecond)
+		cancel()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("error = %v, want context.Canceled", err)
+			}
+		case <-time.After(1 * time.Second):
+			t.Fatal("upload retry wait did not stop on cancel")
+		}
+		if elapsed := time.Since(started); elapsed > 1*time.Second {
+			t.Fatalf("cancel during wait took %v", elapsed)
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("attempts = %d, want 1", calls.Load())
+		}
+	})
+}
+
+type staticContainerRuntime struct {
+	run func(ctx context.Context, request ContainerExecutionRequest, stdout, stderr io.Writer) (int, error)
+}
+
+func (r staticContainerRuntime) Run(ctx context.Context, request ContainerExecutionRequest, stdout, stderr io.Writer) (int, error) {
+	return r.run(ctx, request, stdout, stderr)
+}
+
+func TestExecutorsDoNotApplyJobTimeoutToTransfers(t *testing.T) {
+	input := []byte("slow-transfer-workspace-input")
+	inputDigest := transferSHA(input)
+	const jobTimeout = 80 * time.Millisecond
+	const transferDelay = 160 * time.Millisecond
+
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/workspace/input":
+			w.Header().Set("Content-Length", strconv.Itoa(len(input)))
+			w.WriteHeader(http.StatusOK)
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			time.Sleep(transferDelay)
+			_, _ = w.Write(input)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/objects"):
+			var req struct {
+				SHA256    string `json:"sha256"`
+				SizeBytes int64  `json:"size_bytes"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(UploadTarget{
+				SHA256:    req.SHA256,
+				SizeBytes: req.SizeBytes,
+				UploadURL: server.URL + "/upload/" + req.SHA256,
+			})
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/upload/"):
+			time.Sleep(transferDelay)
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client := &Client{
+		BaseURL:             server.URL,
+		HTTP:                server.Client(),
+		TransferIdleTimeout: 5 * time.Second,
+		transferRetryDelays: []time.Duration{5 * time.Millisecond, 10 * time.Millisecond},
+	}
+	workspaceFiles := []WorkspaceFile{
+		{Path: "input.txt", SHA256: inputDigest, SizeBytes: int64(len(input)), DownloadURL: server.URL + "/workspace/input"},
+	}
+
+	t.Run("engine executor", func(t *testing.T) {
+		scriptPath := filepath.Join(t.TempDir(), "fake-engine.sh")
+		script := `#!/bin/sh
+out=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--out" ]; then
+    out="$2"
+    shift 2
+  else
+    shift
+  fi
+done
+mkdir -p "$out/parametron-record-package"
+printf 'engine-artifact' > "$out/artifact.txt"
+printf '{"status":"success","artifacts":[{"productId":"p1","type":"step","filename":"artifact.txt","path":"artifact.txt"}]}' > "$out/prm.report.json"
+printf '{"records":[],"artifacts":[],"rawEvidence":[]}' > "$out/parametron-record-package/prm.record-package.json"
+`
+		if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+			t.Fatalf("write fake engine: %v", err)
+		}
+		executor := &EngineExecutor{EngineBin: scriptPath, Client: client}
+		job := &PickedJob{
+			ID:       101,
+			JobToken: "job-token",
+			Executor: "engine",
+		}
+		job.Workspace.Files = workspaceFiles
+		completion := executor.RunJob(context.Background(), job, t.TempDir(), jobTimeout)
+		if completion.Status != "passed" {
+			t.Fatalf("engine completion = %+v (failure=%+v), want passed", completion, completion.Failure)
+		}
+	})
+
+	t.Run("shell executor", func(t *testing.T) {
+		executor := &ShellExecutor{Client: client}
+		job := &PickedJob{
+			ID:       102,
+			JobToken: "job-token",
+			Executor: "shell",
+			JobDefinition: model.JobDefinition{
+				Executor:  "shell",
+				Script:    "cp input.txt out.txt",
+				Artifacts: []string{"out.txt"},
+			},
+		}
+		job.Workspace.Files = workspaceFiles
+		completion := executor.RunJob(context.Background(), job, t.TempDir(), jobTimeout)
+		if completion.Status != "passed" {
+			t.Fatalf("shell completion = %+v (failure=%+v), want passed", completion, completion.Failure)
+		}
+	})
+
+	t.Run("container executor", func(t *testing.T) {
+		executor := &ContainerExecutor{
+			Client: client,
+			Runtime: staticContainerRuntime{run: func(ctx context.Context, request ContainerExecutionRequest, stdout, stderr io.Writer) (int, error) {
+				if err := os.WriteFile(filepath.Join(request.WorkspaceDir, "out.txt"), []byte("container-artifact"), 0o644); err != nil {
+					return 1, err
+				}
+				return 0, nil
+			}},
+		}
+		job := &PickedJob{
+			ID:       103,
+			JobToken: "job-token",
+			Executor: "container",
+			JobDefinition: model.JobDefinition{
+				Executor:  "container",
+				Image:     "example/image:1",
+				Command:   []string{"echo", "ok"},
+				Artifacts: []string{"out.txt"},
+			},
+		}
+		job.Workspace.Files = workspaceFiles
+		completion := executor.RunJob(context.Background(), job, t.TempDir(), jobTimeout)
+		if completion.Status != "passed" {
+			t.Fatalf("container completion = %+v (failure=%+v), want passed", completion, completion.Failure)
 		}
 	})
 }

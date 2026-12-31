@@ -126,6 +126,7 @@ type Client struct {
 	// TransferIdleTimeout bounds how long a single transfer may make no
 	// progress before it is aborted. Zero uses DefaultTransferIdleTimeout.
 	TransferIdleTimeout time.Duration
+	transferRetryDelays []time.Duration
 }
 
 func (c *Client) endpoint(path string) string {

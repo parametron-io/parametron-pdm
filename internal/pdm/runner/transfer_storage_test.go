@@ -156,3 +156,42 @@ func TestRunnerStreamingTransferFakeS3DirectSignedURLs(t *testing.T) {
 		t.Fatalf("failed fake S3 download left destination: %v", statErr)
 	}
 }
+
+func TestRunnerUploadEmptyFileFakeS3(t *testing.T) {
+	ctx := context.Background()
+	fake := s3test.New()
+	defer fake.Close()
+	s3Store, err := objstore.NewS3(objstore.S3Config{
+		Endpoint: fake.URL(), Bucket: "pdm-objects", Region: "us-east-1",
+		AccessKeyID: "test-access", SecretAccessKey: "test-secret",
+		PathStyle: true, Timeout: 5 * time.Second, Retries: 0,
+		HTTPClient: fake.HTTP.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewS3: %v", err)
+	}
+	presigner := objstore.NewS3Presigner(s3Store, time.Minute)
+	sourcePath := filepath.Join(t.TempDir(), "empty.bin")
+	if err := os.WriteFile(sourcePath, nil, 0o644); err != nil {
+		t.Fatalf("write empty source: %v", err)
+	}
+	source, err := runner.PrepareUploadFile(sourcePath)
+	if err != nil {
+		t.Fatalf("PrepareUploadFile: %v", err)
+	}
+	if source.SizeBytes != 0 || source.SHA256 != transferDigest(nil) {
+		t.Fatalf("empty source = %+v", source)
+	}
+	putURL, _, err := presigner.PresignedURL("PUT", source.SHA256, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("presign PUT: %v", err)
+	}
+	client := &runner.Client{BaseURL: "http://pdm.invalid", HTTP: fake.HTTP.Client()}
+	if err := client.UploadFile(ctx, putURL, source); err != nil {
+		t.Fatalf("empty S3 UploadFile: %v", err)
+	}
+	stored, err := s3Store.Read(ctx, source.SHA256)
+	if err != nil || len(stored) != 0 {
+		t.Fatalf("stored empty object = %d bytes err=%v", len(stored), err)
+	}
+}
