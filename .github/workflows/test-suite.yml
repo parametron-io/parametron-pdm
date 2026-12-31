@@ -104,9 +104,10 @@ jobs:
         if: steps.scope.outputs.run_tests == 'true'
         working-directory: internal/pdm/runner
         run: |
-          NIX_PATH="$(nix develop ../.. --command bash -c 'printf "%s" "$PATH"')"
-          NIX_GOCACHE="$(nix develop ../.. --command go env GOCACHE)"
-          NIX_GOPATH="$(nix develop ../.. --command go env GOPATH)"
-          nix develop ../.. --command go test -c -o "$RUNNER_TEMP/runner.test" .
-          sudo env "PATH=$NIX_PATH" "GOCACHE=$NIX_GOCACHE" "GOPATH=$NIX_GOPATH" \
+          nix develop ../../.. --command bash -c '
+            printf "%s\0%s\0%s\0%s" "$PATH" "$(go env GOCACHE)" "$(go env GOPATH)" "$(go env GOMODCACHE)" > "$RUNNER_TEMP/runner-nix-env"
+            go test -c -o "$RUNNER_TEMP/runner.test" .
+          '
+          mapfile -d '' -t nix_env < "$RUNNER_TEMP/runner-nix-env"
+          sudo env "PATH=${nix_env[0]}" "GOCACHE=${nix_env[1]}" "GOPATH=${nix_env[2]}" "GOMODCACHE=${nix_env[3]}" \
             "$RUNNER_TEMP/runner.test" -test.v -test.count=1

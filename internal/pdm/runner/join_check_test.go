@@ -132,6 +132,7 @@ func TestJoinFirstStartRestartNoKeyAndNewServer(t *testing.T) {
 		PollInterval: 20 * time.Millisecond, HeartbeatInterval: 50 * time.Millisecond, JobTimeout: time.Second,
 		Once: true, usesJoinMode: true,
 	})
+	w.isRootFunc = func() bool { return false }
 	err := w.Run(context.Background())
 	if err == nil || err.Error() != msgNoJoinKey {
 		t.Fatalf("no key error = %v, want %q", err, msgNoJoinKey)
