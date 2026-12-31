@@ -670,7 +670,7 @@ def check_dns_restart(harness: Harness) -> None:
     server_name = f"pdm-dns-{harness.suffix}"
     join_runner = f"runner-dns-join-{harness.suffix}"
     runner_name = f"runner-dns-{harness.suffix}"
-    unknown_name = f"pdm-dns-unknown-{harness.suffix}"
+    unknown_name = f"pdm-dns-unknown-{harness.suffix}.invalid"
     docker("network", "create", dns_network)
     try:
         server_port = free_port()
