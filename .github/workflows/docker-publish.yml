@@ -272,13 +272,16 @@ jobs:
 
       - name: Check out pinned FreeCAD fixture
         if: steps.scope.outputs.runner == 'true'
-        uses: actions/checkout@v6
-        with:
-          repository: parametron-io/parametron-freecad
-          ref: ${{ steps.pins.outputs.freecad_commit }}
-          path: freecad-src
-          fetch-depth: 1
-          lfs: true
+        shell: bash
+        env:
+          FREECAD_COMMIT: ${{ steps.pins.outputs.freecad_commit }}
+        run: |
+          set -euo pipefail
+          git init freecad-src
+          git -C freecad-src remote add origin https://github.com/parametron-io/parametron-freecad.git
+          git -C freecad-src fetch --depth 1 origin "$FREECAD_COMMIT"
+          git -C freecad-src checkout --detach FETCH_HEAD
+          git -C freecad-src lfs pull --include "tests/fixtures/canonical_lifecycle/**"
 
       - name: Test runner image with real server and MinIO containers
         if: steps.scope.outputs.runner == 'true'
