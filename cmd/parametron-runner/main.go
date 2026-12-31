@@ -28,6 +28,7 @@ func run(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	cfg.SuppressResultOnShutdown = true
 	slog.Info("parametron-runner starting", "pdm", cfg.PDMURL, "name", cfg.Name, "engine", cfg.EngineVersion)
 	return runner.NewWorker(cfg).Run(ctx)
 }

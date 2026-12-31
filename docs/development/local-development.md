@@ -617,7 +617,9 @@ with the job user's UID until none remain, and reaps ended children with
 `wait4` on their exact PID before reading results or starting the next job.
 This covers `setsid`, double forks, and `env -i`; an unrelated process of the
 same user outside the runner's process subtree is never touched. If processes
-remain after the cleanup limit, the job fails instead of passing. Without
+remain after the cleanup limit, the job fails instead of passing; in join mode
+with a job user the runner reports that failed job, takes no other job, and
+exits with an error so a container restart policy can start it again. Without
 `--job-user`, process handling is unchanged (process-group kill only) and no
 subreaper/tree cleanup is enabled. See
 [ADR 0060](../decisions/0060-runner-job-files-and-process-cleanup.md).

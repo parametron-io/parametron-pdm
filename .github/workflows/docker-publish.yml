@@ -1,11 +1,21 @@
-name: Docker image
+name: Docker images
 
 on:
   pull_request:
     paths:
       - Dockerfile
+      - Dockerfile.runner
       - .dockerignore
       - compose.yaml
+      - docker/**
+      - go.mod
+      - go.sum
+      - LICENSE
+      - cmd/parametron-pdm/**
+      - cmd/parametron-runner/**
+      - internal/pdm/runner/**
+      - internal/pdm/model/**
+      - scripts/test_runner_image.py
       - .github/workflows/docker-publish.yml
   push:
     tags:
@@ -17,7 +27,7 @@ on:
         required: false
         default: ""
       push:
-        description: "Push the image to GHCR"
+        description: "Push the images to GHCR"
         required: false
         type: boolean
         default: true
@@ -26,51 +36,170 @@ permissions:
   contents: read
 
 jobs:
-  build-pr:
-    name: Build image smoke check (linux/amd64, no push)
-    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.event.inputs.push != 'true')
+  build-test:
+    name: Build and test images (linux/amd64)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: read
+    outputs:
+      publish: ${{ steps.scope.outputs.publish }}
+      version: ${{ steps.scope.outputs.version }}
+      runner_version: ${{ steps.scope.outputs.runner_version }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Determine changed image inputs and versions
+        id: scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_PUSH: ${{ github.event.inputs.push }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            merge_base=$(git merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA")
+            mapfile -d '' -t changed < <(git diff --no-renames --name-only -z "$merge_base" "$PR_HEAD_SHA")
+            server=false
+            runner=false
+            for file in "${changed[@]}"; do
+              case "$file" in
+                Dockerfile|.dockerignore|compose.yaml|.github/workflows/docker-publish.yml) server=true ;;
+              esac
+              case "$file" in
+                Dockerfile.runner|.dockerignore|docker/*|go.mod|go.sum|LICENSE|cmd/parametron-runner/*|internal/pdm/runner/*|internal/pdm/model/*|scripts/test_runner_image.py|.github/workflows/docker-publish.yml) runner=true ;;
+              esac
+            done
+            {
+              echo "server=$server"
+              echo "runner=$runner"
+              echo "publish=false"
+              echo "version=0.1.0"
+              echo "runner_version=0.2.0"
+            } >> "$GITHUB_OUTPUT"
+            echo "Changed files:"
+            printf '  %s\n' "${changed[@]}"
+            echo "server=$server runner=$runner"
+            exit 0
+          fi
+          if [ "$EVENT_NAME" = "push" ]; then
+            RAW="$REF_NAME"
+            PUBLISH=true
+          else
+            RAW="${INPUT_VERSION:-dev}"
+            PUBLISH="${INPUT_PUSH:-true}"
+          fi
+          VERSION="${RAW#v}"
+          if [ -z "$VERSION" ]; then VERSION="dev"; fi
+          {
+            echo "server=true"
+            echo "runner=true"
+            echo "publish=$PUBLISH"
+            echo "version=$VERSION"
+            echo "runner_version=$VERSION"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "tags<<EOF"
+            echo "ghcr.io/parametron-io/parametron-pdm:${VERSION}"
+            echo "ghcr.io/parametron-io/parametron-runner:${VERSION}"
+            if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              MAJOR_MINOR="${VERSION%%.*}.$(echo "$VERSION" | cut -d. -f2)"
+              echo "ghcr.io/parametron-io/parametron-pdm:${MAJOR_MINOR}"
+              echo "ghcr.io/parametron-io/parametron-runner:${MAJOR_MINOR}"
+              echo "ghcr.io/parametron-io/parametron-pdm:latest"
+              echo "ghcr.io/parametron-io/parametron-runner:latest"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Read pinned source versions
+        id: pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          . docker/runner-pins.env
+          {
+            echo "engine_commit=$ENGINE_COMMIT"
+            echo "freecad_commit=$FREECAD_COMMIT"
+            echo "freecad_version=$FREECAD_VERSION"
+            echo "minio_url=$MINIO_BINARY_URL"
+            echo "minio_sha256=$MINIO_BINARY_SHA256"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Determine build version
-        id: version
-        shell: bash
-        env:
-          INPUT_VERSION: ${{ github.event.inputs.version }}
-        run: |
-          set -euo pipefail
-          RAW="${INPUT_VERSION:-0.1.0}"
-          VERSION="${RAW#v}"
-          if [ -z "$VERSION" ]; then VERSION="0.1.0"; fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Build image without pushing
+      - name: Build server image without pushing
+        if: steps.scope.outputs.server == 'true' || steps.scope.outputs.runner == 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64
           push: false
           load: true
-          tags: parametron-pdm:pr-smoke
+          tags: parametron-pdm:ci
           build-args: |
-            PDM_VERSION=${{ steps.version.outputs.version }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+            PDM_VERSION=${{ steps.scope.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.title=Parametron PDM
+            org.opencontainers.image.description=Parametron PDM orchestrator server
+            org.opencontainers.image.version=${{ steps.scope.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=pdm-server
+          cache-to: type=gha,mode=max,scope=pdm-server
 
-      - name: Smoke test built image (no push)
+      - name: Build runner image without pushing
+        if: steps.scope.outputs.runner == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.runner
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: parametron-runner:ci
+          build-args: |
+            RUNNER_VERSION=${{ steps.scope.outputs.runner_version }}
+            PDM_COMMIT=${{ github.sha }}
+            ENGINE_COMMIT=${{ steps.pins.outputs.engine_commit }}
+            FREECAD_COMMIT=${{ steps.pins.outputs.freecad_commit }}
+            FREECAD_VERSION=${{ steps.pins.outputs.freecad_version }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.title=Parametron Runner
+            org.opencontainers.image.description=Parametron Runner with Engine and FreeCAD 1.1.4
+            org.opencontainers.image.version=${{ steps.scope.outputs.runner_version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Build test MinIO image
+        if: steps.scope.outputs.runner == 'true'
         shell: bash
         env:
-          SMOKE_VERSION: ${{ steps.version.outputs.version }}
+          MINIO_URL: ${{ steps.pins.outputs.minio_url }}
+          MINIO_SHA256: ${{ steps.pins.outputs.minio_sha256 }}
         run: |
           set -euo pipefail
-          image=parametron-pdm:pr-smoke
+          docker build -f docker/minio-test.Dockerfile \
+            --build-arg MINIO_BINARY_URL="$MINIO_URL" \
+            --build-arg MINIO_BINARY_SHA256="$MINIO_SHA256" \
+            -t parametron-minio:test .
+
+      - name: Smoke test built server image (no push)
+        if: steps.scope.outputs.server == 'true'
+        shell: bash
+        env:
+          SMOKE_VERSION: ${{ steps.scope.outputs.version }}
+        run: |
+          set -euo pipefail
+          image=parametron-pdm:ci
           test "$(docker run --rm --platform linux/amd64 --entrypoint id "$image" -u)" = "10001"
 
           work="$(mktemp -d)"
@@ -86,15 +215,17 @@ jobs:
           chmod 0755 "$work" "$work/secrets"
           chmod 0777 "$work/backups"
           printf 'smoke-bootstrap-token-value\n' > "$work/secrets/bootstrap-token"
-          # Match compose.yaml's non-Swarm file-secret permission contract:
-          # the file is mounted read-only with host ownership preserved, so it
-          # must be owned by container UID/GID 10001 and mode 0400.
           sudo chown 10001:10001 "$work/secrets/bootstrap-token"
           sudo chmod 0400 "$work/secrets/bootstrap-token"
           test "$(stat -c '%u:%g %a' "$work/secrets/bootstrap-token")" = "10001:10001 400"
 
           start_container() {
-            docker run -d --name pdm-smoke --platform linux/amd64               -p 127.0.0.1:18080:8080               -v "${volume}:/data"               -v "$work/secrets:/run/secrets:ro"               -e PDM_BOOTSTRAP_TOKEN_FILE=/run/secrets/bootstrap-token               "$image" >/dev/null
+            docker run -d --name pdm-smoke --platform linux/amd64 \
+              -p 127.0.0.1:18080:8080 \
+              -v "${volume}:/data" \
+              -v "$work/secrets:/run/secrets:ro" \
+              -e PDM_BOOTSTRAP_TOKEN_FILE=/run/secrets/bootstrap-token \
+              "$image" >/dev/null
             for _ in $(seq 1 40); do
               if curl -fsS http://127.0.0.1:18080/readyz >/dev/null 2>&1; then return 0; fi
               if ! docker ps --format '{{.Names}}' | grep -qx pdm-smoke; then
@@ -113,7 +244,6 @@ jobs:
             fi
           }
 
-          # Verify the compose-format file secret is readable as UID 10001.
           docker run --rm --platform linux/amd64 \
             -v "$work/secrets:/run/secrets:ro" \
             --entrypoint /bin/cat "$image" /run/secrets/bootstrap-token \
@@ -122,58 +252,114 @@ jobs:
           start_container
           curl -fsS http://127.0.0.1:18080/healthz | grep -F "\"version\":\"${SMOKE_VERSION}\""
           curl -fsS http://127.0.0.1:18080/readyz | grep -F '"status":"ready"'
-          curl -fsS -X POST             -H "Authorization: Bearer smoke-bootstrap-token-value"             -H "Content-Type: application/json"             -d '{"slug":"smoke","name":"Smoke"}'             http://127.0.0.1:18080/api/v1/projects >/dev/null
+          auth="Authorization: Bearer smoke-bootstrap-token-value"
+          curl -fsS -X POST -H "$auth" -H "Content-Type: application/json" \
+            -d '{"slug":"smoke","name":"Smoke"}' \
+            http://127.0.0.1:18080/api/v1/projects >/dev/null
           stop_container
 
           start_container
-          curl -fsS -H "Authorization: Bearer smoke-bootstrap-token-value"             http://127.0.0.1:18080/api/v1/projects/smoke | grep -F '"slug":"smoke"'
+          curl -fsS -H "$auth" http://127.0.0.1:18080/api/v1/projects/smoke | grep -F '"slug":"smoke"'
           stop_container
 
-          docker run --rm --platform linux/amd64             -v "${volume}:/data" -v "$work/backups:/backups"             "$image" backup create --data-dir /data --out /backups/smoke-backup >/dev/null
-          docker run --rm --platform linux/amd64             -v "$work/backups:/backups"             "$image" backup verify --backup /backups/smoke-backup >/dev/null
-          echo "container smoke checks passed (uid=10001, healthz=${SMOKE_VERSION}, readyz, volume persistence, backup, SIGTERM exit 0)"
+          docker run --rm --platform linux/amd64 \
+            -v "${volume}:/data" -v "$work/backups:/backups" \
+            "$image" backup create --data-dir /data --out /backups/smoke-backup >/dev/null
+          docker run --rm --platform linux/amd64 \
+            -v "$work/backups:/backups" \
+            "$image" backup verify --backup /backups/smoke-backup >/dev/null
+          echo "server image smoke checks passed (uid=10001, healthz=${SMOKE_VERSION}, readyz, volume persistence, backup, SIGTERM exit 0)"
+
+      - name: Check out pinned FreeCAD fixture
+        if: steps.scope.outputs.runner == 'true'
+        shell: bash
+        env:
+          FREECAD_COMMIT: ${{ steps.pins.outputs.freecad_commit }}
+        run: |
+          set -euo pipefail
+          git init freecad-src
+          git -C freecad-src remote add origin https://github.com/parametron-io/parametron-freecad.git
+          git -C freecad-src fetch --depth 1 origin "$FREECAD_COMMIT"
+          git -C freecad-src checkout --detach FETCH_HEAD
+          git -C freecad-src lfs pull --include "tests/fixtures/canonical_lifecycle/**"
+
+      - name: Test runner image with real server and MinIO containers
+        if: steps.scope.outputs.runner == 'true'
+        shell: bash
+        env:
+          PARAMETRON_RUNNER_IMAGE: parametron-runner:ci
+          PARAMETRON_PDM_IMAGE: parametron-pdm:ci
+          PARAMETRON_MINIO_IMAGE: parametron-minio:test
+          PARAMETRON_FREECAD_FIXTURE: ${{ github.workspace }}/freecad-src/tests/fixtures/canonical_lifecycle
+          PARAMETRON_RUNNER_VERSION: ${{ steps.scope.outputs.runner_version }}
+          PARAMETRON_PDM_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/test_runner_image.py
+
+      - name: Package tested images for publish
+        if: steps.scope.outputs.publish == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ steps.scope.outputs.version }}
+          RUNNER_VERSION: ${{ steps.scope.outputs.runner_version }}
+        run: |
+          set -euo pipefail
+          rm -rf image-artifact
+          mkdir -p image-artifact
+          # Save exactly the images built and tested in this job for the publish job.
+          docker save parametron-pdm:ci parametron-runner:ci | gzip -1 > image-artifact/images.tar.gz
+          {
+            echo "ghcr.io/parametron-io/parametron-pdm:${VERSION}"
+            echo "ghcr.io/parametron-io/parametron-runner:${RUNNER_VERSION}"
+            if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              MAJOR_MINOR="${VERSION%%.*}.$(echo "$VERSION" | cut -d. -f2)"
+              echo "ghcr.io/parametron-io/parametron-pdm:${MAJOR_MINOR}"
+              echo "ghcr.io/parametron-io/parametron-runner:${MAJOR_MINOR}"
+              echo "ghcr.io/parametron-io/parametron-pdm:latest"
+              echo "ghcr.io/parametron-io/parametron-runner:latest"
+            fi
+          } > image-artifact/tags.txt
+          sha256sum image-artifact/images.tar.gz > image-artifact/images.tar.gz.sha256
+
+      - name: Upload tested images artifact
+        if: steps.scope.outputs.publish == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tested-container-images
+          path: image-artifact
+          retention-days: 1
+          compression-level: 0
 
   publish:
-    name: Publish image to GHCR (linux/amd64)
-    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.event.inputs.push == 'true')
+    name: Publish tested images to GHCR
+    needs: build-test
+    if: needs.build-test.result == 'success' && needs.build-test.outputs.publish == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
+      - name: Download tested images artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: tested-container-images
+          path: image-artifact
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Determine version and tags
-        id: version
+      - name: Verify artifact checksum
         shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          REF_NAME: ${{ github.ref_name }}
-          INPUT_VERSION: ${{ github.event.inputs.version }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = "push" ]; then
-            RAW="$REF_NAME"
-          else
-            RAW="${INPUT_VERSION:-dev}"
-          fi
-          VERSION="${RAW#v}"
-          if [ -z "$VERSION" ]; then VERSION="dev"; fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          {
-            echo "tags<<EOF"
-            echo "ghcr.io/parametron-io/parametron-pdm:${VERSION}"
-            if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              MAJOR_MINOR="${VERSION%%.*}.$(echo "$VERSION" | cut -d. -f2)"
-              echo "ghcr.io/parametron-io/parametron-pdm:${MAJOR_MINOR}"
-              echo "ghcr.io/parametron-io/parametron-pdm:latest"
-            fi
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
+          sha256sum -c image-artifact/images.tar.gz.sha256
+
+      - name: Load tested images
+        shell: bash
+        run: |
+          set -euo pipefail
+          gzip -dc image-artifact/images.tar.gz | docker load
+          docker image inspect parametron-pdm:ci >/dev/null
+          docker image inspect parametron-runner:ci >/dev/null
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
@@ -182,20 +368,24 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push linux/amd64 image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64
-          push: true
-          build-args: |
-            PDM_VERSION=${{ steps.version.outputs.version }}
-          tags: ${{ steps.version.outputs.tags }}
-          labels: |
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.title=Parametron PDM
-            org.opencontainers.image.description=Parametron PDM orchestrator server
-            org.opencontainers.image.version=${{ steps.version.outputs.version }}
-            org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Tag and push tested images
+        shell: bash
+        env:
+          VERSION: ${{ needs.build-test.outputs.version }}
+          RUNNER_VERSION: ${{ needs.build-test.outputs.runner_version }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            case "$tag" in
+              ghcr.io/parametron-io/parametron-pdm:*)
+                docker tag parametron-pdm:ci "$tag"
+                docker push "$tag"
+                ;;
+              ghcr.io/parametron-io/parametron-runner:*)
+                docker tag parametron-runner:ci "$tag"
+                docker push "$tag"
+                ;;
+            esac
+          done < image-artifact/tags.txt
+          echo "published server ${VERSION} and runner ${RUNNER_VERSION} from the same tested workflow run"

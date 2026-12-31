@@ -58,8 +58,12 @@ type Config struct {
 	// TransferIdleTimeout bounds no-progress periods during workspace downloads
 	// and artifact uploads; zero uses DefaultTransferIdleTimeout (60s).
 	TransferIdleTimeout time.Duration
-	Once                bool
-	Help                bool
+	// SuppressResultOnShutdown skips the job completion report when the worker
+	// context is canceled; the entrypoint uses it for SIGTERM/Ctrl+C so the
+	// server returns the interrupted job to waiting.
+	SuppressResultOnShutdown bool
+	Once                     bool
+	Help                     bool
 
 	// usesJoinMode is true when the runner was started without --token (using
 	// PARAMETRON_JOIN_KEY and/or saved state in DataDir).

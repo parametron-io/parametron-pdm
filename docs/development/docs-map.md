@@ -89,6 +89,7 @@ are maintained in `parametron-docs`:
 | First-server setup with a setup code | [ADR 0057](../decisions/0057-first-server-setup.md) |
 | Webhook delivery when the actor is the only recipient | [ADR 0058](../decisions/0058-webhooks-actor-only-recipient.md) |
 | Job-written file safety and job process cleanup | [ADR 0060](../decisions/0060-runner-job-files-and-process-cleanup.md) |
+| Runner Docker image with Engine and FreeCAD 1.1.4 | [ADR 0061](../decisions/0061-runner-docker-image.md) |
 | Server-wide settings file and behavior | [Server-Wide Settings](server-settings.md) |
 | Production validation targets and CI stages | [Production Validation](production-validation.md) |
 | Read-only repository browsing, commit history, and diffs | [ADR 0031](../decisions/0031-read-only-repository-browsing.md) |

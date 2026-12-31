@@ -367,7 +367,9 @@ Secret rules:
    subtree descendant with the job user's UID until none remain, reaping ended
    children with `wait4` on their exact PID before reading results or starting
    the next job; a process of the same user outside the runner's process tree
-   is untouched, and cleanup that cannot finish fails the job. Without
+   is untouched, and cleanup that cannot finish fails the job; in join mode
+   with a job user the runner reports that failure and exits with an error so a
+   container restart policy restarts it. Without
    `--job-user`, process handling stays process-group kill only and no
    subreaper/tree cleanup is enabled. Job-written files are opened
    non-blockingly through `os.OpenRoot` and must be regular files, so a named

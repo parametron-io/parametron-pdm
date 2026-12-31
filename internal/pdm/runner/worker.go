@@ -35,6 +35,7 @@ type Worker struct {
 	isRootFunc       func() bool
 	checkFunc        func(ctx context.Context, storageOrigin *string) selfCheckResult
 	onReady          func(runnerID int64, name string)
+	fatalErr         error
 }
 
 // NewWorker builds a Worker from config.
@@ -161,6 +162,9 @@ func (w *Worker) runCheck(ctx context.Context, storageOrigin *string, user *jobU
 // Run registers the runner and processes jobs until the context is canceled or
 // one cycle completes in once mode.
 func (w *Worker) Run(ctx context.Context) error {
+	if err := cleanJobsDirectory(w.Config.WorkDir); err != nil {
+		return fmt.Errorf("clean work directory jobs: %w", err)
+	}
 	jobUser, err := w.prepareJobUser()
 	if err != nil {
 		return err
@@ -458,6 +462,12 @@ func (w *Worker) runJoinMode(ctx context.Context, user *jobUser) error {
 		if ctx.Err() != nil {
 			return nil
 		}
+		if sessionOutcome == sessionFatal {
+			if w.fatalErr != nil {
+				return w.fatalErr
+			}
+			return errors.New("runner stopped after fatal job process cleanup failure")
+		}
 		if sessionOutcome == sessionRefused {
 			msgLog.Say(msgTokenRefused)
 			if !sleepWithCtx(w.effectiveRefusedRetry()) {
@@ -472,6 +482,7 @@ type sessionExitReason int
 const (
 	sessionCanceled sessionExitReason = iota
 	sessionRefused
+	sessionFatal
 )
 
 func (w *Worker) runConnectedSession(ctx context.Context, serverURL string, runnerID int64, runnerName string, storageOrigin *string, checkFailed bool, user *jobUser) sessionExitReason {
@@ -655,7 +666,12 @@ func (w *Worker) runConnectedSession(ctx context.Context, serverURL string, runn
 	}
 
 	if !checkFailed {
-		if refused := w.pollOnceJoin(ctx, serverURL, runnerID, markDisconnected, markConnected); refused {
+		refused, fatal := w.pollOnceJoin(ctx, serverURL, runnerID, markDisconnected, markConnected)
+		if fatal != nil {
+			w.fatalErr = fatal
+			return sessionFatal
+		}
+		if refused {
 			return sessionRefused
 		}
 	}
@@ -696,7 +712,12 @@ func (w *Worker) runConnectedSession(ctx context.Context, serverURL string, runn
 			if shouldSkipPoll() {
 				continue
 			}
-			if refused := w.pollOnceJoin(ctx, serverURL, runnerID, markDisconnected, markConnected); refused {
+			refused, fatal := w.pollOnceJoin(ctx, serverURL, runnerID, markDisconnected, markConnected)
+			if fatal != nil {
+				w.fatalErr = fatal
+				return sessionFatal
+			}
+			if refused {
 				return sessionRefused
 			}
 		}
@@ -815,17 +836,17 @@ func (w *Worker) effectiveCapabilities() []string {
 }
 
 func (w *Worker) pollOnce(ctx context.Context, runnerID int64) {
-	_ = w.pollOnceJoin(ctx, w.Client.BaseURL, runnerID, nil, nil)
+	_, _ = w.pollOnceJoin(ctx, w.Client.BaseURL, runnerID, nil, nil)
 }
 
-func (w *Worker) pollOnceJoin(ctx context.Context, serverURL string, runnerID int64, onDisconnected func(bool), onConnected func()) (refused bool) {
+func (w *Worker) pollOnceJoin(ctx context.Context, serverURL string, runnerID int64, onDisconnected func(bool), onConnected func()) (refused bool, fatal error) {
 	job, err := w.Client.Pick(ctx, runnerID)
 	if err != nil {
 		if ctx.Err() != nil {
-			return false
+			return false, nil
 		}
 		if w.Config.usesJoinMode && isTokenRefusedError(err) {
-			return true
+			return true, nil
 		}
 		if w.Config.usesJoinMode {
 			if onDisconnected != nil && (isCertError(err) || isConnectionError(err)) {
@@ -833,29 +854,45 @@ func (w *Worker) pollOnceJoin(ctx context.Context, serverURL string, runnerID in
 			}
 			if msg, _ := classifyJoinOrServerError(serverURL, err); msg != "" {
 				w.effectiveMessages().Say(msg)
-				return false
+				return false, nil
 			}
 		}
 		slog.Warn("runner pick failed", "error", err)
-		return false
+		return false, nil
 	}
 	if onConnected != nil {
 		onConnected()
 	}
 	if job == nil {
-		return false
+		return false, nil
 	}
 	if err := w.processJob(ctx, job); err != nil {
+		if errors.Is(err, errJobProcessCleanupFatal) {
+			return false, err
+		}
 		if ctx.Err() == nil {
 			slog.Warn("runner job processing failed", "error", err, "job_id", job.ID)
 		}
 	}
-	return false
+	return false, nil
+}
+
+var errJobProcessCleanupFatal = errors.New("job process cleanup failed; runner must stop")
+
+func (w *Worker) activeJobUser() bool {
+	return (w.Executor != nil && w.Executor.JobUser != nil) || (w.ShellExecutor != nil && w.ShellExecutor.JobUser != nil)
 }
 
 func (w *Worker) processJob(ctx context.Context, job *PickedJob) error {
 	completion := w.executeJob(ctx, job)
+	if w.Config.SuppressResultOnShutdown && ctx.Err() != nil {
+		slog.Info("runner stopping without reporting job result", "job_id", job.ID)
+		return nil
+	}
+	return w.completeJob(ctx, job, completion)
+}
 
+func (w *Worker) completeJob(ctx context.Context, job *PickedJob, completion Completion) error {
 	var completeCtx context.Context
 	var cancel context.CancelFunc
 	if ctx.Err() != nil {
@@ -864,8 +901,17 @@ func (w *Worker) processJob(ctx context.Context, job *PickedJob) error {
 		completeCtx, cancel = context.WithTimeout(ctx, 30*time.Second)
 	}
 	defer cancel()
-	if err := w.Client.Complete(completeCtx, job.ID, job.JobToken, completion); err != nil {
-		return fmt.Errorf("complete job %d: %w", job.ID, err)
+	completeErr := w.Client.Complete(completeCtx, job.ID, job.JobToken, completion)
+	cleanupFailed := completion.Status == "failed" && completion.Failure != nil && completion.Failure.Code == "job_process_cleanup_failed"
+	fatal := cleanupFailed && w.Config.usesJoinMode && w.activeJobUser()
+	if fatal {
+		if completeErr != nil {
+			return fmt.Errorf("%w: complete job %d: %v", errJobProcessCleanupFatal, job.ID, completeErr)
+		}
+		return fmt.Errorf("%w: job %d", errJobProcessCleanupFatal, job.ID)
+	}
+	if completeErr != nil {
+		return fmt.Errorf("complete job %d: %w", job.ID, completeErr)
 	}
 	slog.Info("runner job completed", "job_id", job.ID, "status", completion.Status, "executor", job.Executor)
 	return nil

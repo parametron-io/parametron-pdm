@@ -54,7 +54,11 @@ the next job ran as the same user.
     unrelated same-user processes safe. The runner uses Linux `/proc` and
     `prctl`; non-Linux and Windows process cleanup are out of scope.
   - The cleanup applies to Engine and shell executors. The container executor
-    is out of scope for this decision.
+    is out of scope for this decision. In join mode with a job user, if cleanup
+    still cannot finish, the runner reports the job failed with
+    `job_process_cleanup_failed`, takes no further job, and exits with an error
+    so a container restart policy restarts it and removes the old container's
+    processes.
 - **Without a job user, process behaviour is unchanged.** When the runner is
   not started as root with `--job-user`, jobs run as the runner user, no
   subreaper or tree cleanup is enabled, and cleanup remains the existing
