@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -283,57 +285,76 @@ func classifyGenericProcessOutcome(executorName string, exitCode int, outcome, l
 	return nil
 }
 
-func collectJobArtifacts(workspace string, patterns []string) ([]collectedArtifact, *Completion) {
+func hasGlobMeta(pattern string) bool {
+	return strings.ContainsAny(pattern, "*?[")
+}
+
+func collectJobArtifactsInRoot(jobRoot *os.Root, wsRel string, patterns []string) ([]collectedArtifact, *Completion) {
 	if len(patterns) == 0 {
 		return []collectedArtifact{}, nil
 	}
 	byName := map[string]collectedArtifact{}
+	wsPrefix := strings.TrimSuffix(path.Clean(wsRel), "/") + "/"
 	for _, pattern := range patterns {
 		trimmed := strings.TrimSpace(pattern)
 		if trimmed == "" || strings.HasPrefix(trimmed, "/") || strings.Contains(trimmed, "\\") || strings.ContainsRune(trimmed, 0) {
 			failure := failureCompletion(0, "artifact_invalid", "artifact pattern is invalid: "+pattern, "")
 			return nil, &failure
 		}
-		cleaned := filepath.Clean(filepath.FromSlash(trimmed))
-		if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+		cleaned := path.Clean(trimmed)
+		if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
 			failure := failureCompletion(0, "artifact_invalid", "artifact pattern escapes the workspace: "+pattern, "")
 			return nil, &failure
 		}
-		fullPattern := filepath.Join(workspace, cleaned)
-		matches, err := filepath.Glob(fullPattern)
-		if err != nil {
-			failure := failureCompletion(0, "artifact_invalid", "artifact pattern is invalid: "+pattern, "")
-			return nil, &failure
+		fullPattern := path.Join(wsRel, cleaned)
+		var matches []string
+		if hasGlobMeta(cleaned) {
+			var err error
+			matches, err = fs.Glob(jobRoot.FS(), fullPattern)
+			if err != nil {
+				failure := failureCompletion(0, "artifact_invalid", "artifact pattern is invalid: "+pattern, "")
+				return nil, &failure
+			}
+			if len(matches) == 0 {
+				failure := failureCompletion(0, "artifact_missing", "declared artifact pattern matched no files: "+pattern, "")
+				return nil, &failure
+			}
+		} else {
+			matches = []string{fullPattern}
 		}
-		if len(matches) == 0 {
-			failure := failureCompletion(0, "artifact_missing", "declared artifact pattern matched no files: "+pattern, "")
-			return nil, &failure
-		}
-		for _, match := range matches {
-			relative, err := filepath.Rel(workspace, match)
-			if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		for _, matchSlash := range matches {
+			if !strings.HasPrefix(matchSlash, wsPrefix) {
 				failure := failureCompletion(0, "artifact_invalid", "artifact path escapes the workspace: "+pattern, "")
 				return nil, &failure
 			}
-			info, err := os.Stat(match)
+			name := strings.TrimPrefix(matchSlash, wsPrefix)
+			osRel := filepath.FromSlash(matchSlash)
+			info, err := jobRoot.Stat(osRel)
 			if err != nil {
-				failure := failureCompletion(0, "artifact_missing", "declared artifact is missing: "+filepath.ToSlash(relative), "")
+				if errors.Is(err, os.ErrNotExist) {
+					failure := failureCompletion(0, "artifact_missing", "declared artifact is missing: "+name, "")
+					return nil, &failure
+				}
+				failure := failureCompletion(0, "artifact_invalid", "declared artifact is invalid or escapes job directory: "+name, "")
 				return nil, &failure
 			}
 			if info.IsDir() {
-				failure := failureCompletion(0, "artifact_invalid", "declared artifact path is a directory: "+filepath.ToSlash(relative), "")
+				failure := failureCompletion(0, "artifact_invalid", "declared artifact path is a directory: "+name, "")
+				return nil, &failure
+			}
+			if !info.Mode().IsRegular() {
+				failure := failureCompletion(0, "artifact_invalid", "declared artifact is not a regular file: "+name, "")
 				return nil, &failure
 			}
 			if info.Size() > maxJobArtifactBytes {
-				failure := failureCompletion(0, "artifact_too_large", "declared artifact exceeds size limit: "+filepath.ToSlash(relative), "")
+				failure := failureCompletion(0, "artifact_too_large", "declared artifact exceeds size limit: "+name, "")
 				return nil, &failure
 			}
-			source, err := PrepareUploadFile(match)
+			source, err := PrepareUploadFileInRoot(jobRoot, osRel)
 			if err != nil {
-				failure := failureCompletion(0, "artifact_missing", "declared artifact could not be read: "+filepath.ToSlash(relative), "")
+				failure := failureCompletion(0, "artifact_invalid", "declared artifact could not be read safely: "+name, "")
 				return nil, &failure
 			}
-			name := filepath.ToSlash(relative)
 			byName[name] = collectedArtifact{Name: name, ContentType: contentTypeForPath(name), Source: source}
 		}
 	}

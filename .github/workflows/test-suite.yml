@@ -99,3 +99,14 @@ jobs:
       - name: Run Go vet
         if: steps.scope.outputs.run_tests == 'true'
         run: nix develop --command go vet ./...
+
+      - name: Run runner tests as root
+        if: steps.scope.outputs.run_tests == 'true'
+        working-directory: internal/pdm/runner
+        run: |
+          NIX_PATH="$(nix develop ../.. --command bash -c 'printf "%s" "$PATH"')"
+          NIX_GOCACHE="$(nix develop ../.. --command go env GOCACHE)"
+          NIX_GOPATH="$(nix develop ../.. --command go env GOPATH)"
+          nix develop ../.. --command go test -c -o "$RUNNER_TEMP/runner.test" .
+          sudo env "PATH=$NIX_PATH" "GOCACHE=$NIX_GOCACHE" "GOPATH=$NIX_GOPATH" \
+            "$RUNNER_TEMP/runner.test" -test.v -test.count=1

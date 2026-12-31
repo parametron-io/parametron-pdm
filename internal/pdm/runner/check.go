@@ -73,13 +73,17 @@ func checkStorageOrigin(ctx context.Context, httpClient *http.Client, storageOri
 	if httpClient == nil {
 		httpClient = &http.Client{}
 	}
+	checkClient := *httpClient
+	checkClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
 	checkCtx, cancel := context.WithTimeout(ctx, defaultStorageCheckLimit)
 	defer cancel()
 	req, err := http.NewRequestWithContext(checkCtx, http.MethodHead, storageOrigin, nil)
 	if err != nil {
 		return false, formatStorageUnreachable(storageOrigin), err
 	}
-	resp, err := httpClient.Do(req)
+	resp, err := checkClient.Do(req)
 	if err != nil {
 		if isCertError(err) {
 			return false, formatUntrustedCert(storageOrigin), err

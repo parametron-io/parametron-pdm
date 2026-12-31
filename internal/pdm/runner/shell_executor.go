@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -31,6 +32,11 @@ func (e *ShellExecutor) RunJob(ctx context.Context, job *PickedJob, workDir stri
 		return *failure
 	}
 	defer ws.cleanup()
+	jobRoot, err := os.OpenRoot(ws.JobDir)
+	if err != nil {
+		return failureCompletion(1, "workspace_prepare_failed", "failed to open job directory root", "")
+	}
+	defer jobRoot.Close()
 	workingDir, _, err := resolveWorkingDirectory(ws.Workspace, definition.WorkingDirectory)
 	if err != nil {
 		if errors.Is(err, errWorkingDirectoryMissing) {
@@ -61,7 +67,7 @@ func (e *ShellExecutor) RunJob(ctx context.Context, job *PickedJob, workDir stri
 	if failure := classifyGenericProcessOutcome("shell", exitCode, outcome, logTail); failure != nil {
 		return *failure
 	}
-	artifacts, failure := collectJobArtifacts(ws.Workspace, definition.Artifacts)
+	artifacts, failure := collectJobArtifactsInRoot(jobRoot, "workspace", definition.Artifacts)
 	if failure != nil {
 		failure.Failure.LogTail = logTail
 		return *failure

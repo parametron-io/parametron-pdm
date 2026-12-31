@@ -186,6 +186,7 @@ func TestJoinFirstStartRestartNoKeyAndNewServer(t *testing.T) {
 	})
 	w.freeCADBin = freecadOK
 	w.messages = ml
+	w.isRootFunc = func() bool { return false }
 	if err := w.Run(context.Background()); err != nil {
 		t.Fatalf("first start: %v", err)
 	}
@@ -220,6 +221,7 @@ func TestJoinFirstStartRestartNoKeyAndNewServer(t *testing.T) {
 		JobTimeout: time.Second, Once: true, usesJoinMode: true,
 	})
 	w2.freeCADBin = freecadOK
+	w2.isRootFunc = func() bool { return false }
 	if err := w2.Run(context.Background()); err != nil {
 		t.Fatalf("restart with same key: %v", err)
 	}
@@ -246,6 +248,7 @@ func TestJoinFirstStartRestartNoKeyAndNewServer(t *testing.T) {
 		JobTimeout: time.Second, Once: true, usesJoinMode: true,
 	})
 	w3.freeCADBin = freecadOK
+	w3.isRootFunc = func() bool { return false }
 	if err := w3.Run(context.Background()); err != nil {
 		t.Fatalf("restart with new server: %v", err)
 	}
@@ -284,6 +287,7 @@ func TestJoinNewKeyOverOldDataLostAnswerAndFullDisk(t *testing.T) {
 		JobTimeout: time.Second, Once: true, usesJoinMode: true,
 	})
 	wFull.stateStore = ssFull
+	wFull.isRootFunc = func() bool { return false }
 	if err := wFull.Run(context.Background()); !errors.Is(err, syscall.ENOSPC) {
 		t.Fatalf("full disk error = %v, want ENOSPC", err)
 	}
@@ -319,6 +323,7 @@ func TestJoinNewKeyOverOldDataLostAnswerAndFullDisk(t *testing.T) {
 	})
 	wRefuse.refusedRetry = time.Second
 	wRefuse.messages = ml
+	wRefuse.isRootFunc = func() bool { return false }
 	_ = wRefuse.Run(ctx)
 	got, _ = ss.loadState()
 	if got == nil || *got != oldState {
@@ -375,6 +380,7 @@ func TestJoinNewKeyOverOldDataLostAnswerAndFullDisk(t *testing.T) {
 	})
 	wLost.freeCADBin = freecadOK
 	wLost.maxBackoff = 15 * time.Millisecond
+	wLost.isRootFunc = func() bool { return false }
 	if err := wLost.Run(context.Background()); err != nil {
 		t.Fatalf("lost answer retry failed: %v", err)
 	}
@@ -411,6 +417,7 @@ func TestJoinNewKeyOverOldDataLostAnswerAndFullDisk(t *testing.T) {
 		JobTimeout: time.Second, Once: true, usesJoinMode: true,
 	})
 	wSaveFail.stateStore = ssSaveFail
+	wSaveFail.isRootFunc = func() bool { return false }
 	if err := wSaveFail.Run(context.Background()); !errors.Is(err, syscall.ENOSPC) {
 		t.Fatalf("saveState full disk error = %v, want ENOSPC", err)
 	}
@@ -424,7 +431,7 @@ func TestJoinNewKeyOverOldDataLostAnswerAndFullDisk(t *testing.T) {
 }
 
 func TestSelfCheckStorageFailureFreeCADFailureRecoveryAndCheckRequested(t *testing.T) {
-	// 1. Storage check: any HTTP status counts as reached; unreachable fails with exact message.
+	// 1. Storage check: any HTTP status (including redirects to unreachable hosts) counts as reached.
 	storageSrv := newFakeJoinServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 	})
@@ -433,6 +440,14 @@ func TestSelfCheckStorageFailureFreeCADFailureRecoveryAndCheckRequested(t *testi
 	res := runSelfCheck(context.Background(), storageSrv.Client(), &origin, freecadOK, 5*time.Second, nil)
 	if res.Check.Status != model.RunnerCheckPassed || res.CADVersion != "1.1.0" {
 		t.Fatalf("storage 403 + freecad ok = %+v", res)
+	}
+	redirectSrv := newFakeJoinServer(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://127.0.0.1:1/unreachable", http.StatusFound)
+	})
+	redirectOrigin := redirectSrv.URL
+	res = runSelfCheck(context.Background(), redirectSrv.Client(), &redirectOrigin, freecadOK, 5*time.Second, nil)
+	if res.Check.Status != model.RunnerCheckPassed {
+		t.Fatalf("storage redirect should count as reached without following: %+v", res)
 	}
 	storageSrv.Close()
 	res = runSelfCheck(context.Background(), &http.Client{}, &origin, freecadOK, 5*time.Second, nil)
@@ -512,6 +527,7 @@ func TestSelfCheckStorageFailureFreeCADFailureRecoveryAndCheckRequested(t *testi
 	})
 	w.failedHBInterval = 15 * time.Millisecond
 	w.failedCheckRetry = 50 * time.Millisecond
+	w.isRootFunc = func() bool { return false }
 	w.checkFunc = func(ctx context.Context, storageOrigin *string) selfCheckResult {
 		n := checkCalls.Add(1)
 		if n == 1 {
@@ -658,40 +674,350 @@ func TestJobCannotReadDataDirOrRunnerProcAsJobUser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveJobUser(%s): %v", userName, err)
 	}
-	runnerToken := "pdp_runner_rootsec0000111122223333444455556666777788889999aaaabbbb"
-	dataDir := t.TempDir()
-	workDir := t.TempDir()
+	// Use directories directly under /tmp so nobody can traverse into workDir
+	// and execute fakeEngine (t.TempDir() creates a 0700 parent directory).
+	workDir, err := os.MkdirTemp("", "parametron-root-work-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp workDir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(workDir) })
 	if err := os.Chmod(workDir, 0o755); err != nil {
 		t.Fatalf("chmod workDir: %v", err)
 	}
+	binDir, err := os.MkdirTemp("", "parametron-root-bin-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp binDir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(binDir) })
+	if err := os.Chmod(binDir, 0o755); err != nil {
+		t.Fatalf("chmod binDir: %v", err)
+	}
+	dataDir, err := os.MkdirTemp("", "parametron-root-data-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp dataDir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dataDir) })
+
+	runnerToken := "pdp_runner_rootsec0000111122223333444455556666777788889999aaaabbbb"
 	if err := newStateStore(dataDir).saveState(RunnerState{
 		Server: "http://127.0.0.1:1", Token: runnerToken, RunnerID: 1, JoinKeyHash: hashJoinKey("k"),
 	}); err != nil {
 		t.Fatalf("saveState: %v", err)
 	}
+	stateFile := filepath.Join(dataDir, runnerStateFileName)
 	probe := fmt.Sprintf(`
+echo "UID=$(id -u)"
 if cat %q 2>/dev/null; then echo "DATA_LEAK=yes"; else echo "DATA_LEAK=no"; fi
 if cat /proc/%d/environ 2>/dev/null; then echo "PROC_LEAK=yes"; else echo "PROC_LEAK=no"; fi
 exit 1
-`, filepath.Join(dataDir, runnerStateFileName), os.Getpid())
+`, stateFile, os.Getpid())
 
 	shellRes := (&ShellExecutor{Client: &Client{Token: runnerToken}, JobUser: ju}).RunJob(
 		context.Background(),
 		&PickedJob{ID: 201, Executor: "shell", JobDefinition: model.JobDefinition{Executor: "shell", Script: probe}},
 		workDir, 5*time.Second,
 	)
-	if shellRes.Failure == nil || !strings.Contains(shellRes.Failure.LogTail, "DATA_LEAK=no") || !strings.Contains(shellRes.Failure.LogTail, "PROC_LEAK=no") {
+	if shellRes.Failure == nil || !strings.Contains(shellRes.Failure.LogTail, fmt.Sprintf("UID=%d", ju.UID)) ||
+		!strings.Contains(shellRes.Failure.LogTail, "DATA_LEAK=no") || !strings.Contains(shellRes.Failure.LogTail, "PROC_LEAK=no") {
 		t.Fatalf("shell root isolation failed: %+v", shellRes)
 	}
-	fakeEngine := filepath.Join(t.TempDir(), "fake-engine")
+
+	// Shell symlink artifact pointing to state.json must be rejected as root.
+	uploadCalled := false
+	uploadSrv := newFakeJoinServer(t, func(w http.ResponseWriter, r *http.Request) {
+		uploadCalled = true
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	symlinkRes := (&ShellExecutor{Client: &Client{BaseURL: uploadSrv.URL, Token: runnerToken}, JobUser: ju}).RunJob(
+		context.Background(),
+		&PickedJob{
+			ID: 203, Executor: "shell", JobToken: "jt",
+			JobDefinition: model.JobDefinition{
+				Executor:  "shell",
+				Script:    fmt.Sprintf("ln -s %q out.txt", stateFile),
+				Artifacts: []string{"out.txt"},
+			},
+		},
+		workDir, 5*time.Second,
+	)
+	if symlinkRes.Status != "failed" || uploadCalled {
+		t.Fatalf("shell symlink to state.json as root should fail without upload: %+v uploadCalled=%v", symlinkRes, uploadCalled)
+	}
+
+	fakeEngine := filepath.Join(binDir, "fake-engine")
 	if err := os.WriteFile(fakeEngine, []byte("#!/bin/sh\n"+probe+"\n"), 0o755); err != nil {
 		t.Fatalf("write fake engine: %v", err)
 	}
 	engRes := (&EngineExecutor{EngineBin: fakeEngine, Client: &Client{Token: runnerToken}, JobUser: ju}).RunJob(
 		context.Background(), &PickedJob{ID: 202, Executor: "engine"}, workDir, 5*time.Second,
 	)
-	if engRes.Failure == nil || !strings.Contains(engRes.Failure.LogTail, "DATA_LEAK=no") || !strings.Contains(engRes.Failure.LogTail, "PROC_LEAK=no") {
+	if engRes.Failure == nil || !strings.Contains(engRes.Failure.LogTail, fmt.Sprintf("UID=%d", ju.UID)) ||
+		!strings.Contains(engRes.Failure.LogTail, "DATA_LEAK=no") || !strings.Contains(engRes.Failure.LogTail, "PROC_LEAK=no") {
 		t.Fatalf("engine root isolation failed: %+v", engRes)
+	}
+}
+
+func TestArtifactSymlinkConfinementShellAndEngine(t *testing.T) {
+	dataDir := t.TempDir()
+	workDir := t.TempDir()
+	outsideDir := t.TempDir()
+	runnerToken := "pdp_runner_symsec0000111122223333444455556666777788889999aaaabbbb"
+	if err := newStateStore(dataDir).saveState(RunnerState{
+		Server: "http://127.0.0.1:1", Token: runnerToken, RunnerID: 1, JoinKeyHash: hashJoinKey("k"),
+	}); err != nil {
+		t.Fatalf("saveState: %v", err)
+	}
+	stateFile := filepath.Join(dataDir, runnerStateFileName)
+	outsideSecret := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outsideSecret, []byte("outside-secret"), 0o600); err != nil {
+		t.Fatalf("write outside secret: %v", err)
+	}
+
+	var uploadedMu sync.Mutex
+	uploaded := map[string][]byte{}
+	srv := newFakeJoinServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/objects") {
+			var req struct {
+				SHA256    string `json:"sha256"`
+				SizeBytes int64  `json:"size_bytes"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(UploadTarget{
+				SHA256:    req.SHA256,
+				SizeBytes: req.SizeBytes,
+				UploadURL: "/upload/" + req.SHA256,
+			})
+			return
+		}
+		if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/upload/") {
+			buf := make([]byte, r.ContentLength)
+			_, _ = r.Body.Read(buf)
+			uploadedMu.Lock()
+			uploaded[strings.TrimPrefix(r.URL.Path, "/upload/")] = buf
+			uploadedMu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	client := &Client{BaseURL: srv.URL, Token: runnerToken}
+
+	// Shell: symlink to state.json -> rejected.
+	sh := &ShellExecutor{Client: client}
+	res := sh.RunJob(context.Background(), &PickedJob{
+		ID: 301, Executor: "shell", JobToken: "jt",
+		JobDefinition: model.JobDefinition{
+			Executor: "shell", Script: fmt.Sprintf("ln -s %q out.txt", stateFile), Artifacts: []string{"out.txt"},
+		},
+	}, workDir, 5*time.Second)
+	if res.Status != "failed" || res.Failure == nil || res.Failure.Code != "artifact_invalid" {
+		t.Fatalf("shell symlink to state.json = %+v, want artifact_invalid", res)
+	}
+
+	// Shell: symlink to outside directory -> rejected.
+	res = sh.RunJob(context.Background(), &PickedJob{
+		ID: 302, Executor: "shell", JobToken: "jt",
+		JobDefinition: model.JobDefinition{
+			Executor: "shell", Script: fmt.Sprintf("ln -s %q outdir", outsideDir), Artifacts: []string{"outdir/secret.txt"},
+		},
+	}, workDir, 5*time.Second)
+	if res.Status != "failed" || res.Failure == nil || res.Failure.Code != "artifact_invalid" {
+		t.Fatalf("shell symlink to outside dir = %+v, want artifact_invalid", res)
+	}
+
+	// Shell: symlink inside job folder -> allowed and uploaded.
+	res = sh.RunJob(context.Background(), &PickedJob{
+		ID: 303, Executor: "shell", JobToken: "jt",
+		JobDefinition: model.JobDefinition{
+			Executor: "shell", Script: "printf 'inside-ok' > real.txt && ln -s real.txt link.txt", Artifacts: []string{"link.txt"},
+		},
+	}, workDir, 5*time.Second)
+	if res.Status != "passed" || len(res.Artifacts) != 1 || res.Artifacts[0].Name != "link.txt" {
+		t.Fatalf("shell inside symlink = %+v, want passed with link.txt", res)
+	}
+
+	// Engine helper writing a valid layout with customizable snippet.
+	runEngineCase := func(id int64, body string) Completion {
+		t.Helper()
+		script := fmt.Sprintf(`#!/bin/sh
+set -eu
+out=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --out) out="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+run="$out/run"
+mkdir -p "$run/products" "$run/parametron-record-package/records" "$run/parametron-record-package/raw"
+printf '{"schemaVersion":"1.0","status":"success","artifacts":[{"productId":"P","type":"step","filename":"out.step","path":"products/out.step"}]}\n' > "$run/prm.report.json"
+printf 'ok-step' > "$run/products/out.step"
+printf '{"family":"execution","version":"1.0","recordKey":"k","identity":{"ID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Algorithm":"sha256-canonical-json-v1","Family":"execution","Version":"1.0"},"provenance":{},"execution":{"outcome":"succeeded"},"jobs":[],"relatedRecords":{}}\n' > "$run/parametron-record-package/records/exec.json"
+printf '{"schemaVersion":"1.0","packageKey":"t","layoutVersion":"1.0","ownership":{"producer":"engine","localOutputEmitter":"engine","ingestionTarget":"pdm-server","durableStorageOwner":"pdm-server"},"records":[{"family":"execution","contractPath":"records/exec.json","recordKey":"k","identityId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],"rawEvidence":[]}\n' > "$run/parametron-record-package/prm.record-package.json"
+%s
+`, body)
+		bin := filepath.Join(t.TempDir(), "fake-engine")
+		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+			t.Fatalf("write fake engine: %v", err)
+		}
+		return (&EngineExecutor{EngineBin: bin, Client: client}).RunJob(
+			context.Background(), &PickedJob{ID: id, Executor: "engine", JobToken: "jt"}, workDir, 5*time.Second,
+		)
+	}
+
+	// Engine: artifact symlink to state.json -> rejected.
+	if res = runEngineCase(310, fmt.Sprintf("rm -f \"$run/products/out.step\" && ln -s %q \"$run/products/out.step\"", stateFile)); res.Status != "failed" {
+		t.Fatalf("engine artifact symlink to state.json = %+v, want failed", res)
+	}
+	// Engine: artifact symlink to outside directory -> rejected.
+	if res = runEngineCase(311, fmt.Sprintf("rm -rf \"$run/products\" && ln -s %q \"$run/products\"", outsideDir)); res.Status != "failed" {
+		t.Fatalf("engine dir symlink to outside dir = %+v, want failed", res)
+	}
+	// Engine: report symlink to state.json -> rejected.
+	if res = runEngineCase(312, fmt.Sprintf("rm -f \"$run/prm.report.json\" && ln -s %q \"$run/prm.report.json\"", stateFile)); res.Status != "failed" {
+		t.Fatalf("engine report symlink to state.json = %+v, want failed", res)
+	}
+	// Engine: record package manifest symlink to state.json -> rejected.
+	if res = runEngineCase(313, fmt.Sprintf("rm -f \"$run/parametron-record-package/prm.record-package.json\" && ln -s %q \"$run/parametron-record-package/prm.record-package.json\"", stateFile)); res.Status != "failed" {
+		t.Fatalf("engine manifest symlink to state.json = %+v, want failed", res)
+	}
+	// Engine: record package file symlink to state.json -> rejected.
+	if res = runEngineCase(314, fmt.Sprintf("rm -f \"$run/parametron-record-package/records/exec.json\" && ln -s %q \"$run/parametron-record-package/records/exec.json\"", stateFile)); res.Status != "failed" {
+		t.Fatalf("engine record file symlink to state.json = %+v, want failed", res)
+	}
+	// Engine: relative symlink inside job folder -> allowed and passes.
+	if res = runEngineCase(315, "printf 'real-step' > \"$run/products/real.step\" && rm -f \"$run/products/out.step\" && ln -s real.step \"$run/products/out.step\""); res.Status != "passed" {
+		t.Fatalf("engine inside symlink = %+v, want passed", res)
+	}
+	// Ensure runner token was never uploaded anywhere.
+	uploadedMu.Lock()
+	defer uploadedMu.Unlock()
+	for sha, data := range uploaded {
+		if strings.Contains(string(data), runnerToken) {
+			t.Fatalf("uploaded object %s leaked runner token", sha)
+		}
+	}
+}
+
+type failingRoundTripper struct {
+	down         atomic.Bool
+	pickFailures atomic.Int32
+	base         http.RoundTripper
+}
+
+func (f *failingRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	if f.down.Load() {
+		if r.URL.Path == "/api/v1/runner/tasks/pick" {
+			f.pickFailures.Add(1)
+		}
+		return nil, syscall.ECONNREFUSED
+	}
+	return f.base.RoundTrip(r)
+}
+
+func TestLostConnectionWhileRunningMessagesReconnectAndBackoff(t *testing.T) {
+	srv := newFakeJoinServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/runner/register":
+			_, _ = w.Write([]byte(`{"id":15,"name":"conn-r","status":"online","storage_origin":null}`))
+		case "/api/v1/runner/heartbeat":
+			_, _ = w.Write([]byte(`{"check_requested":false}`))
+		case "/api/v1/runner/tasks/pick":
+			_, _ = w.Write([]byte(`{"job":null}`))
+		}
+	})
+	rt := &failingRoundTripper{base: http.DefaultTransport}
+	dataDir := t.TempDir()
+	_ = newStateStore(dataDir).saveState(RunnerState{
+		Server: srv.URL, Token: "pdp_runner_conntoken000000000000000000000000000000000000000000000000",
+		RunnerID: 15, JoinKeyHash: hashJoinKey("join-77777-77777-77777-77777"),
+	})
+
+	var mu sync.Mutex
+	var lines []string
+	ml := &messageLog{
+		now:    time.Now,
+		repeat: 10 * time.Minute,
+		emit: func(msg string) {
+			mu.Lock()
+			lines = append(lines, msg)
+			mu.Unlock()
+		},
+	}
+	countMsg := func(substr string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for _, l := range lines {
+			if strings.Contains(l, substr) {
+				n++
+			}
+		}
+		return n
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := NewWorker(Config{
+		DataDir: dataDir, WorkDir: t.TempDir(), Name: "conn-r", OS: "linux", EngineVersion: "dev",
+		Adapters: []string{"freecad"}, Capabilities: []string{"engine"}, LicenseSlots: 1,
+		PollInterval: 20 * time.Millisecond, HeartbeatInterval: 20 * time.Millisecond, JobTimeout: time.Second,
+		usesJoinMode: true,
+	})
+	w.Client.HTTP = &http.Client{Transport: rt}
+	w.messages = ml
+	w.maxBackoff = 120 * time.Millisecond
+	w.isRootFunc = func() bool { return false }
+	w.checkFunc = func(ctx context.Context, storageOrigin *string) selfCheckResult {
+		return selfCheckResult{Check: &model.RunnerCheck{Status: model.RunnerCheckPassed}, CADVersion: "1.0.0"}
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+
+	// Wait for initial ready.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && countMsg("Ready for work.") < 1 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if countMsg("Ready for work.") != 1 {
+		cancel()
+		<-done
+		t.Fatalf("expected initial Ready message, got %q", lines)
+	}
+
+	// Simulate outage.
+	rt.down.Store(true)
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && countMsg("Cannot reach") < 1 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Over 400ms with 20ms PollInterval, unbacked-off polling would do ~20 picks;
+	// with 120ms backoff cap it should do far fewer (<= 6).
+	time.Sleep(400 * time.Millisecond)
+	if got := countMsg("Cannot reach"); got != 1 {
+		cancel()
+		<-done
+		t.Fatalf("Cannot reach emitted %d times, want 1; lines=%q", got, lines)
+	}
+	if picks := rt.pickFailures.Load(); picks > 6 {
+		cancel()
+		<-done
+		t.Fatalf("pick did not back off during outage: got %d failed picks in 400ms", picks)
+	}
+
+	// Bring server back and verify Ready is logged again.
+	rt.down.Store(false)
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && countMsg("Ready for work.") < 2 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if got := countMsg("Ready for work."); got < 2 {
+		t.Fatalf("expected Ready message again after reconnect, got %d; lines=%q", got, lines)
 	}
 }
 
@@ -729,7 +1055,14 @@ func TestRunnerHasNoListeningSocket(t *testing.T) {
 		}
 	})
 
-	binDir := t.TempDir()
+	binDir, err := os.MkdirTemp("", "parametron-listen-bin-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp binDir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(binDir) })
+	if err := os.Chmod(binDir, 0o755); err != nil {
+		t.Fatalf("chmod binDir: %v", err)
+	}
 	runnerBin := filepath.Join(binDir, "parametron-runner")
 	build := exec.Command("go", "build", "-o", runnerBin, "../../../cmd/parametron-runner")
 	if out, err := build.CombinedOutput(); err != nil {
@@ -742,7 +1075,11 @@ func TestRunnerHasNoListeningSocket(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	cmd := exec.CommandContext(ctx, runnerBin, "--heartbeat-interval", "100ms", "--poll-interval", "100ms", "--work-dir", t.TempDir())
+	args := []string{"--heartbeat-interval", "100ms", "--poll-interval", "100ms", "--work-dir", t.TempDir()}
+	if isRoot() {
+		args = append(args, "--job-user", "nobody")
+	}
+	cmd := exec.CommandContext(ctx, runnerBin, args...)
 	cmd.Env = []string{
 		"PATH=" + binDir + ":" + os.Getenv("PATH"),
 		"PARAMETRON_SERVER=" + srv.URL,

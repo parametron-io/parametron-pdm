@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 	"sort"
 	"strconv"
@@ -105,6 +106,11 @@ func (e *ContainerExecutor) RunJob(ctx context.Context, job *PickedJob, workDir 
 		return *failure
 	}
 	defer ws.cleanup()
+	jobRoot, err := os.OpenRoot(ws.JobDir)
+	if err != nil {
+		return failureCompletion(1, "workspace_prepare_failed", "failed to open job directory root", "")
+	}
+	defer jobRoot.Close()
 	_, relWorkDir, err := resolveWorkingDirectory(ws.Workspace, definition.WorkingDirectory)
 	if err != nil {
 		if errors.Is(err, errWorkingDirectoryMissing) {
@@ -158,7 +164,7 @@ func (e *ContainerExecutor) RunJob(ctx context.Context, job *PickedJob, workDir 
 	if exitCode != 0 {
 		return failureCompletion(exitCode, "container_exit_nonzero", "container exited with code "+strconv.Itoa(exitCode), logTail)
 	}
-	artifacts, failure := collectJobArtifacts(ws.Workspace, definition.Artifacts)
+	artifacts, failure := collectJobArtifactsInRoot(jobRoot, "workspace", definition.Artifacts)
 	if failure != nil {
 		failure.Failure.LogTail = logTail
 		return *failure

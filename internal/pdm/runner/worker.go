@@ -485,12 +485,54 @@ func (w *Worker) runConnectedSession(ctx context.Context, serverURL string, runn
 		hbInterval = w.effectiveFailedHBInterval()
 	}
 
+	var connMu sync.Mutex
+	disconnected := false
+	checkFailedState := checkFailed
+	var pollBackoff time.Duration
+	var nextPollAt time.Time
+
+	markDisconnected := func(advancePollBackoff bool) {
+		connMu.Lock()
+		disconnected = true
+		if advancePollBackoff {
+			pollBackoff = nextBackoff(pollBackoff, w.effectiveMaxBackoff())
+			nextPollAt = time.Now().Add(pollBackoff)
+		}
+		connMu.Unlock()
+	}
+	markConnected := func() {
+		connMu.Lock()
+		wasDisconnected := disconnected
+		ready := !checkFailedState
+		disconnected = false
+		pollBackoff = 0
+		nextPollAt = time.Time{}
+		connMu.Unlock()
+		if wasDisconnected && ready {
+			msgLog.Say(formatReady(serverURL, runnerName))
+			if w.onReady != nil {
+				w.onReady(runnerID, runnerName)
+			}
+		}
+	}
+	setCheckFailed := func(failed bool) {
+		connMu.Lock()
+		checkFailedState = failed
+		connMu.Unlock()
+	}
+	shouldSkipPoll := func() bool {
+		connMu.Lock()
+		skip := checkFailedState || (!nextPollAt.IsZero() && time.Now().Before(nextPollAt))
+		connMu.Unlock()
+		return skip
+	}
+
 	hbCtx, stopHB := context.WithCancel(ctx)
 	var hbWG sync.WaitGroup
 	hbWG.Add(1)
 	go func() {
 		defer hbWG.Done()
-		w.heartbeatLoopDynamic(hbCtx, runnerID, hbInterval, hbMode, checkNowCh, refusedCh)
+		w.heartbeatLoopDynamic(hbCtx, runnerID, hbInterval, hbMode, checkNowCh, refusedCh, serverURL, markDisconnected, markConnected)
 	}()
 	defer func() {
 		stopHB()
@@ -565,7 +607,11 @@ func (w *Worker) runConnectedSession(ctx context.Context, serverURL string, runn
 				if msg, _ := classifyJoinOrServerError(serverURL, err); msg != "" {
 					msgLog.Say(msg)
 				}
+				if isCertError(err) || isConnectionError(err) {
+					markDisconnected(true)
+				}
 				checkFailed = true
+				setCheckFailed(true)
 				setHBInterval(w.effectiveFailedHBInterval())
 				resetRetryTimer(true)
 				return true
@@ -577,13 +623,19 @@ func (w *Worker) runConnectedSession(ctx context.Context, serverURL string, runn
 			if msg, _ := classifyJoinOrServerError(serverURL, err); msg != "" {
 				msgLog.Say(msg)
 			}
+			if isCertError(err) || isConnectionError(err) {
+				markDisconnected(true)
+			}
 			checkFailed = true
+			setCheckFailed(true)
 			setHBInterval(w.effectiveFailedHBInterval())
 			resetRetryTimer(true)
 			return true
 		}
+		markConnected()
 		if res.Check != nil && res.Check.Status == model.RunnerCheckPassed {
 			checkFailed = false
+			setCheckFailed(false)
 			setHBInterval(w.Config.HeartbeatInterval)
 			resetRetryTimer(false)
 			msgLog.Say(formatReady(serverURL, runnerName))
@@ -592,6 +644,7 @@ func (w *Worker) runConnectedSession(ctx context.Context, serverURL string, runn
 			}
 		} else {
 			checkFailed = true
+			setCheckFailed(true)
 			setHBInterval(w.effectiveFailedHBInterval())
 			resetRetryTimer(true)
 			if res.LogMessage != "" {
@@ -602,7 +655,7 @@ func (w *Worker) runConnectedSession(ctx context.Context, serverURL string, runn
 	}
 
 	if !checkFailed {
-		if refused := w.pollOnceJoin(ctx, serverURL, runnerID); refused {
+		if refused := w.pollOnceJoin(ctx, serverURL, runnerID, markDisconnected, markConnected); refused {
 			return sessionRefused
 		}
 	}
@@ -640,10 +693,10 @@ func (w *Worker) runConnectedSession(ctx context.Context, serverURL string, runn
 				continue
 			default:
 			}
-			if checkFailed {
+			if shouldSkipPoll() {
 				continue
 			}
-			if refused := w.pollOnceJoin(ctx, serverURL, runnerID); refused {
+			if refused := w.pollOnceJoin(ctx, serverURL, runnerID, markDisconnected, markConnected); refused {
 				return sessionRefused
 			}
 		}
@@ -673,10 +726,10 @@ func (w *Worker) loadOrCreatePendingToken(store *stateStore, serverURL, joinKeyH
 // long-running job never lets the runner become stale. Failed heartbeats are
 // logged and never terminate the job; the loop stops when ctx is canceled.
 func (w *Worker) heartbeatLoop(ctx context.Context, runnerID int64, checkNowCh, refusedCh chan<- struct{}) {
-	w.heartbeatLoopDynamic(ctx, runnerID, w.Config.HeartbeatInterval, nil, checkNowCh, refusedCh)
+	w.heartbeatLoopDynamic(ctx, runnerID, w.Config.HeartbeatInterval, nil, checkNowCh, refusedCh, w.Client.BaseURL, nil, nil)
 }
 
-func (w *Worker) heartbeatLoopDynamic(ctx context.Context, runnerID int64, interval time.Duration, intervalCh <-chan time.Duration, checkNowCh, refusedCh chan<- struct{}) {
+func (w *Worker) heartbeatLoopDynamic(ctx context.Context, runnerID int64, interval time.Duration, intervalCh <-chan time.Duration, checkNowCh, refusedCh chan<- struct{}, serverURL string, onDisconnected func(bool), onConnected func()) {
 	if interval <= 0 {
 		interval = DefaultHeartbeatInterval
 	}
@@ -703,8 +756,22 @@ func (w *Worker) heartbeatLoopDynamic(ctx context.Context, runnerID int64, inter
 					}
 					return
 				}
+				if w.Config.usesJoinMode {
+					if msg, _ := classifyJoinOrServerError(serverURL, err); msg != "" {
+						w.effectiveMessages().Say(msg)
+					} else {
+						slog.Warn("runner heartbeat failed", "error", err)
+					}
+					if onDisconnected != nil && (isCertError(err) || isConnectionError(err)) {
+						onDisconnected(false)
+					}
+					continue
+				}
 				slog.Warn("runner heartbeat failed", "error", err)
 				continue
+			}
+			if onConnected != nil {
+				onConnected()
 			}
 			if resp.CheckRequested && checkNowCh != nil {
 				select {
@@ -748,10 +815,10 @@ func (w *Worker) effectiveCapabilities() []string {
 }
 
 func (w *Worker) pollOnce(ctx context.Context, runnerID int64) {
-	_ = w.pollOnceJoin(ctx, w.Client.BaseURL, runnerID)
+	_ = w.pollOnceJoin(ctx, w.Client.BaseURL, runnerID, nil, nil)
 }
 
-func (w *Worker) pollOnceJoin(ctx context.Context, serverURL string, runnerID int64) (refused bool) {
+func (w *Worker) pollOnceJoin(ctx context.Context, serverURL string, runnerID int64, onDisconnected func(bool), onConnected func()) (refused bool) {
 	job, err := w.Client.Pick(ctx, runnerID)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -761,6 +828,9 @@ func (w *Worker) pollOnceJoin(ctx context.Context, serverURL string, runnerID in
 			return true
 		}
 		if w.Config.usesJoinMode {
+			if onDisconnected != nil && (isCertError(err) || isConnectionError(err)) {
+				onDisconnected(true)
+			}
 			if msg, _ := classifyJoinOrServerError(serverURL, err); msg != "" {
 				w.effectiveMessages().Say(msg)
 				return false
@@ -768,6 +838,9 @@ func (w *Worker) pollOnceJoin(ctx context.Context, serverURL string, runnerID in
 		}
 		slog.Warn("runner pick failed", "error", err)
 		return false
+	}
+	if onConnected != nil {
+		onConnected()
 	}
 	if job == nil {
 		return false

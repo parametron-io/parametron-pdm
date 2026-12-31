@@ -268,6 +268,8 @@ type UploadFileSource struct {
 	md5sum  [md5.Size]byte
 	info    os.FileInfo
 	modTime time.Time
+	root    *os.Root
+	relPath string
 }
 
 // PrepareUploadFile computes SHA-256, MD5, and size by streaming the file once.
@@ -276,6 +278,24 @@ func PrepareUploadFile(path string) (UploadFileSource, error) {
 	if err != nil {
 		return UploadFileSource{}, err
 	}
+	return prepareUploadOpenFile(file, path, nil, "")
+}
+
+// PrepareUploadFileInRoot opens relPath strictly inside root (refusing escaping
+// symlinks and non-regular files) and binds subsequent re-opens and checks to
+// the same root handle.
+func PrepareUploadFileInRoot(root *os.Root, relPath string) (UploadFileSource, error) {
+	if root == nil {
+		return UploadFileSource{}, errors.New("root handle is required")
+	}
+	file, err := root.Open(relPath)
+	if err != nil {
+		return UploadFileSource{}, err
+	}
+	return prepareUploadOpenFile(file, filepath.Join(root.Name(), relPath), root, relPath)
+}
+
+func prepareUploadOpenFile(file *os.File, displayPath string, root *os.Root, relPath string) (UploadFileSource, error) {
 	defer file.Close()
 	before, err := file.Stat()
 	if err != nil {
@@ -300,13 +320,20 @@ func PrepareUploadFile(path string) (UploadFileSource, error) {
 	var md5sum [md5.Size]byte
 	copy(md5sum[:], md5Hasher.Sum(nil))
 	return UploadFileSource{
-		Path: path, SHA256: hex.EncodeToString(sha.Sum(nil)), SizeBytes: written,
+		Path: displayPath, SHA256: hex.EncodeToString(sha.Sum(nil)), SizeBytes: written,
 		md5sum: md5sum, info: before, modTime: before.ModTime(),
+		root: root, relPath: relPath,
 	}, nil
 }
 
 func (s UploadFileSource) verifyUnchanged() error {
-	current, err := os.Stat(s.Path)
+	var current os.FileInfo
+	var err error
+	if s.root != nil {
+		current, err = s.root.Stat(s.relPath)
+	} else {
+		current, err = os.Stat(s.Path)
+	}
 	if err != nil {
 		return fmt.Errorf("%w: %v", errTransferFileChanged, err)
 	}
@@ -321,7 +348,13 @@ func (s UploadFileSource) openVerified() (*os.File, error) {
 	if err := s.verifyUnchanged(); err != nil {
 		return nil, err
 	}
-	file, err := os.Open(s.Path)
+	var file *os.File
+	var err error
+	if s.root != nil {
+		file, err = s.root.Open(s.relPath)
+	} else {
+		file, err = os.Open(s.Path)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errTransferFileChanged, err)
 	}
