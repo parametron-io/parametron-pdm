@@ -361,8 +361,16 @@ Secret rules:
    checks `storage_origin` (when set) and `parametron-freecad smoke`, and runs
    Engine and shell jobs with a restricted environment. When started as root,
    pass `--job-user <user>` so jobs execute as a non-root user that cannot read
-   the data directory or runner environment. Legacy `--token` mode remains
-   available with unchanged defaults.
+   the data directory or runner environment. In `--job-user` mode the runner
+   kills remaining processes of a finished job (including `setsid` descendants)
+   using a per-job environment marker plus the job user's UID before reading
+   results or starting the next job; unrelated processes of the same user are
+   untouched. Without `--job-user`, process handling stays process-group kill
+   only and no job marker is injected. Job-written files are opened
+   non-blockingly through `os.OpenRoot` and must be regular files, so a named
+   pipe cannot hang the runner. Legacy `--token` mode remains available with
+   unchanged defaults. See
+   [ADR 0060](../decisions/0060-runner-job-files-and-process-cleanup.md).
 
    `--once` runs one register/heartbeat/pick cycle and exits. Engine is invoked
    as `<engine-bin> --project <workspace>/prm.project.json --out <output-dir>`

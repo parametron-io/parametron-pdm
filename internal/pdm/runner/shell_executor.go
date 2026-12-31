@@ -59,8 +59,15 @@ func (e *ShellExecutor) RunJob(ctx context.Context, job *PickedJob, workDir stri
 		return failureCompletion(1, "invalid_job_definition", "shell job requires command or script", "")
 	}
 	command.Dir = workingDir
-	command.Env = buildShellEnvironment(ws, definition.Environment)
-	exitCode, outcome, logTail, startErr := executeBoundedCommandForUser(ctx, command, effectiveJobTimeout(timeout, definition), e.JobUser)
+	marker := ""
+	if e.JobUser != nil {
+		marker, err = newJobMarker()
+		if err != nil {
+			return failureCompletion(1, "workspace_prepare_failed", "failed to initialize job process tracking", "")
+		}
+	}
+	command.Env = appendJobMarker(buildShellEnvironment(ws, definition.Environment), marker)
+	exitCode, outcome, logTail, startErr := executeBoundedCommandWithMarker(ctx, command, effectiveJobTimeout(timeout, definition), e.JobUser, marker)
 	if startErr != nil {
 		return failureCompletion(-1, "shell_start_failed", "failed to start shell process", "")
 	}

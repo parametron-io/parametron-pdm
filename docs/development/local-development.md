@@ -605,6 +605,19 @@ group kill) and reports explicit failure codes such as `engine_exit_nonzero`,
 `artifact_checksum_mismatch`, `artifact_size_mismatch`,
 `workspace_materialization_failed`, and `artifact_upload_failed`.
 
+Job-written files are opened through `os.OpenRoot` with a non-blocking open
+and must be regular files; a named pipe (`mkfifo`) at the Engine report, record
+package, or a declared artifact fails the job immediately with the existing
+non-regular-file/artifact error code instead of hanging, and the next job runs.
+When started as root with `--job-user`, the runner injects a random per-job
+`PARAMETRON_JOB_MARKER` environment entry and, after every finished job
+(passed, failed, canceled, or timed out), kills remaining processes with the
+job user's UID and that exact marker before reading results or starting the
+next job; this includes processes that escaped with `setsid`, while unrelated
+processes of the same user are left alone. Without `--job-user`, process
+handling is unchanged (process-group kill only) and no job marker is injected.
+See [ADR 0060](../decisions/0060-runner-job-files-and-process-cleanup.md).
+
 Enqueue a job and inspect it:
 
 ```bash

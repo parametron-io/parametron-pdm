@@ -274,7 +274,7 @@ type UploadFileSource struct {
 
 // PrepareUploadFile computes SHA-256, MD5, and size by streaming the file once.
 func PrepareUploadFile(path string) (UploadFileSource, error) {
-	file, err := os.Open(path)
+	file, err := openJobFilePath(path)
 	if err != nil {
 		return UploadFileSource{}, err
 	}
@@ -288,7 +288,7 @@ func PrepareUploadFileInRoot(root *os.Root, relPath string) (UploadFileSource, e
 	if root == nil {
 		return UploadFileSource{}, errors.New("root handle is required")
 	}
-	file, err := root.Open(relPath)
+	file, err := openJobFile(root, relPath)
 	if err != nil {
 		return UploadFileSource{}, err
 	}
@@ -351,9 +351,9 @@ func (s UploadFileSource) openVerified() (*os.File, error) {
 	var file *os.File
 	var err error
 	if s.root != nil {
-		file, err = s.root.Open(s.relPath)
+		file, err = openJobFile(s.root, s.relPath)
 	} else {
-		file, err = os.Open(s.Path)
+		file, err = openJobFilePath(s.Path)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errTransferFileChanged, err)

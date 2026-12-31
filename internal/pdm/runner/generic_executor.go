@@ -218,6 +218,10 @@ func executeBoundedCommand(ctx context.Context, command *exec.Cmd, timeout time.
 }
 
 func executeBoundedCommandForUser(ctx context.Context, command *exec.Cmd, timeout time.Duration, user *jobUser) (int, string, string, error) {
+	return executeBoundedCommandWithMarker(ctx, command, timeout, user, "")
+}
+
+func executeBoundedCommandWithMarker(ctx context.Context, command *exec.Cmd, timeout time.Duration, user *jobUser, marker string) (int, string, string, error) {
 	if timeout <= 0 {
 		timeout = DefaultJobTimeout
 	}
@@ -228,12 +232,15 @@ func executeBoundedCommandForUser(ctx context.Context, command *exec.Cmd, timeou
 	if err := command.Start(); err != nil {
 		return -1, "start_failed", "", err
 	}
+	cleanup := func() { cleanupJobProcesses(user, marker) }
+	defer cleanup()
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- command.Wait() }()
 	jobCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	select {
 	case waitErr := <-waitCh:
+		cleanup()
 		exitCode := exitCodeFromWait(waitErr)
 		if waitErr == nil {
 			return 0, "exited", logCapture.tail(), nil
@@ -242,6 +249,7 @@ func executeBoundedCommandForUser(ctx context.Context, command *exec.Cmd, timeou
 	case <-jobCtx.Done():
 		killProcessGroup(command)
 		waitErr := <-waitCh
+		cleanup()
 		exitCode := exitCodeFromWait(waitErr)
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return exitCode, "canceled", logCapture.tail(), nil
