@@ -1,0 +1,105 @@
+# syntax=docker/dockerfile:1
+
+ARG RUNNER_VERSION=dev
+ARG PDM_COMMIT=dev
+ARG ENGINE_COMMIT=unknown
+ARG FREECAD_COMMIT=unknown
+ARG FREECAD_VERSION=unknown
+
+FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab AS fetch
+WORKDIR /fetch
+COPY docker/runner-pins.env /fetch/pins.env
+RUN set -eu; \
+    . /fetch/pins.env; \
+    wget -q -O engine-src.tar.gz "$ENGINE_TARBALL_URL"; \
+    echo "$ENGINE_TARBALL_SHA256  engine-src.tar.gz" | sha256sum -c -; \
+    wget -q -O freecad-src.tar.gz "$FREECAD_TARBALL_URL"; \
+    echo "$FREECAD_TARBALL_SHA256  freecad-src.tar.gz" | sha256sum -c -; \
+    wget -q -O FreeCAD.AppImage "$FREECAD_APPIMAGE_URL"; \
+    echo "$FREECAD_APPIMAGE_SHA256  FreeCAD.AppImage" | sha256sum -c -; \
+    mkdir -p engine freecad; \
+    tar -xzf engine-src.tar.gz -C engine --strip-components=1; \
+    tar -xzf freecad-src.tar.gz -C freecad --strip-components=1
+
+FROM golang:1.26.3-bookworm@sha256:386d475a660466863d9f8c766fec64d7fdad3edac2c6a05020c09534d71edb4b AS build
+ARG RUNNER_VERSION=dev
+WORKDIR /build
+COPY --from=fetch /fetch/FreeCAD.AppImage /build/FreeCAD.AppImage
+RUN chmod 0755 /build/FreeCAD.AppImage \
+    && /build/FreeCAD.AppImage --appimage-extract >/dev/null \
+    && mv squashfs-root /opt/freecad
+COPY --from=fetch /fetch/engine /build/engine
+RUN set -eu; \
+    cd /build/engine; \
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o /out/parametron ./cmd/parametron
+COPY go.mod go.sum /build/pdm/
+COPY cmd/parametron-runner /build/pdm/cmd/parametron-runner
+COPY internal /build/pdm/internal
+COPY LICENSE /build/pdm/LICENSE
+RUN set -eu; \
+    cd /build/pdm; \
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+      -ldflags "-s -w -X parametron/internal/pdm/runner.Version=${RUNNER_VERSION}" \
+      -o /out/parametron-runner ./cmd/parametron-runner
+COPY --from=fetch /fetch/freecad/parametron_freecad /out/parametron-freecad/parametron_freecad
+COPY --from=fetch /fetch/freecad/LICENSE /out/licenses/parametron-freecad-LICENSE.txt
+COPY --from=fetch /fetch/engine/LICENSE /out/licenses/parametron-engine-LICENSE.txt
+COPY LICENSE /out/licenses/parametron-pdm-LICENSE.txt
+COPY docker/runner-entrypoint.sh /out/bin/parametron-runner-entrypoint
+COPY docker/parametron-freecad-wrapper.sh /out/bin/parametron-freecad
+COPY docker/freecadcmd-shim.sh /out/bin/freecadcmd
+RUN set -eu; \
+    cp /opt/freecad/usr/Mod/AddonManager/LICENSE /out/licenses/freecad-LICENSE.txt; \
+    mkdir -p /out/licenses/freecad-appimage-licenses; \
+    cp -a /opt/freecad/usr/share/licenses/. /out/licenses/freecad-appimage-licenses/; \
+    chmod 0755 /out/bin/*
+
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
+ARG RUNNER_VERSION=dev
+ARG PDM_COMMIT=dev
+ARG ENGINE_COMMIT=unknown
+ARG FREECAD_COMMIT=unknown
+ARG FREECAD_VERSION=unknown
+
+LABEL org.opencontainers.image.title="Parametron Runner" \
+      org.opencontainers.image.version="${RUNNER_VERSION}" \
+      org.opencontainers.image.revision="${PDM_COMMIT}" \
+      org.parametron.runner.engine.commit="${ENGINE_COMMIT}" \
+      org.parametron.runner.freecad.commit="${FREECAD_COMMIT}" \
+      org.parametron.runner.freecad.version="${FREECAD_VERSION}"
+
+RUN set -eu; \
+    groupadd --system --gid 10002 parametron-job; \
+    useradd --system --uid 10002 --gid 10002 --home-dir /nonexistent --shell /sbin/nologin parametron-job; \
+    mkdir -p /data /work /opt/parametron-freecad /usr/share/licenses/parametron-runner /etc/fonts /etc/ssl/certs /usr/share/fonts; \
+    chmod 0700 /data; \
+    chmod 0755 /work
+
+ENV PARAMETRON_RUNNER_DATA=/data \
+    PARAMETRON_FREECAD_RUNTIME=/usr/local/bin/parametron-freecad \
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+    LANG=C.UTF-8
+
+COPY --from=build /opt/freecad /opt/freecad
+COPY --from=build /out/parametron /usr/local/bin/parametron
+COPY --from=build /out/parametron-runner /usr/local/bin/parametron-runner
+COPY --from=build /out/parametron-freecad /opt/parametron-freecad
+COPY --from=build /out/licenses /usr/share/licenses/parametron-runner
+COPY --from=build /out/bin/parametron-runner-entrypoint /usr/local/bin/parametron-runner-entrypoint
+COPY --from=build /out/bin/parametron-freecad /usr/local/bin/parametron-freecad
+COPY --from=build /out/bin/freecadcmd /usr/local/bin/freecadcmd
+COPY --from=build /opt/freecad/usr/etc/fonts /etc/fonts
+RUN set -eu; \
+    cp /opt/freecad/usr/ssl/cacert.pem /etc/ssl/certs/ca-certificates.crt; \
+    cp -a /opt/freecad/usr/fonts/. /usr/share/fonts/; \
+    chmod 0755 /usr/local/bin/parametron /usr/local/bin/parametron-runner \
+      /usr/local/bin/parametron-runner-entrypoint /usr/local/bin/parametron-freecad /usr/local/bin/freecadcmd; \
+    chmod -R a+rX /opt/freecad /opt/parametron-freecad
+
+VOLUME ["/data"]
+WORKDIR /work
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["/bin/sh", "-c", "kill -0 1"]
+
+ENTRYPOINT ["/usr/local/bin/parametron-runner-entrypoint"]

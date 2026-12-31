@@ -7,8 +7,10 @@ local objects, and local key files live under the `/data` volume. The server
 binary is the entrypoint, so `backup`, `restore`, and `key` subcommands work
 directly through the container.
 
-Only **`linux/amd64`** images are published right now. `parametron-runner`,
-Engine, and FreeCAD are not bundled in this image and run separately.
+Only **`linux/amd64`** images are published right now. The server image does
+not bundle `parametron-runner`, Engine, or FreeCAD; the runner has its own image
+with the runner, Engine, FreeCAD 1.1.4, and a dedicated job user (see
+[Runner image](#runner-image) below).
 
 ## Pulling and running the published image
 
@@ -220,22 +222,92 @@ for adapter behavior and migration steps.
 - Container images are built for `linux/amd64` only for now. No reverse proxy,
   VPN, or Tailscale configuration is bundled.
 
+## Runner image
+
+`ghcr.io/parametron-io/parametron-runner` is a single linux/amd64 image with
+the runner, the Engine CLI, `parametron-freecad`, and **exactly FreeCAD 1.1.4**.
+`docker/runner-pins.env` pins the Engine/FreeCAD commits and all downloaded
+checksums; `Dockerfile.runner` verifies them with SHA-256 during the build.
+FreeCAD comes from the official FreeCAD 1.1.4 x86_64 AppImage extracted at
+build time (about 3.1 GiB uncompressed). The image has no `EXPOSE`, publishes
+no port, has no Docker socket mount, and runs the runner as root only so it can
+drop every job to the dedicated `parametron-job` user (UID/GID 10002). `/data`
+is the root-owned runner state volume; `/work` holds ephemeral job workspaces
+outside `/data`. Its healthcheck checks the local runner process, not a port.
+
+### Start
+
+```bash
+docker run -d --name parametron-runner --restart unless-stopped \
+  -v parametron-runner:/data \
+  -e PARAMETRON_SERVER=https://pdm.acme.example \
+  -e PARAMETRON_JOIN_KEY=join-k7qf2-m9xr4-tz3hw-8bncp \
+  ghcr.io/parametron-io/parametron-runner:0.2.0
+```
+
+The container joins the server with the one-time key, runs the FreeCAD smoke
+check, and becomes `phase=ready` when the check passes. It needs outbound
+access only to the PDM server, plus the file storage (S3/MinIO) when the server
+uses S3 mode; signed object URLs go directly between the runner and storage,
+never through the PDM server. No incoming port is opened or required.
+`PARAMETRON_ALLOW_COMMANDS=true` enables repository `shell` commands and
+advertises `shell` in `capabilities`; without it the runner advertises only
+`engine`. Keep `--restart unless-stopped` so a runner that stops after
+`job_process_cleanup_failed` is restarted and its leftover processes are gone
+with the old container; the next job can then pass.
+
+### Update, restart, and remove
+
+Restart the same container with `docker restart parametron-runner`. To update,
+remove the container and start the new image with the same volume and **no join
+key** (no server address is needed either; the saved state carries both the
+runner identity and server):
+
+```bash
+docker rm -f parametron-runner
+docker run -d --name parametron-runner --restart unless-stopped \
+  -v parametron-runner:/data \
+  -e PARAMETRON_ALLOW_COMMANDS=true \
+  ghcr.io/parametron-io/parametron-runner:0.2.1
+```
+
+The runner id and name stay the same. Pass the same
+`PARAMETRON_ALLOW_COMMANDS` value as before — Studio's update command does so
+from the runner's `capabilities` — so repository commands keep working after
+the update. `docker stop` ends the runner within 30 seconds; an interrupted
+running job is returned to the server's waiting queue by stale-runner recovery
+(or picked by another runner). Logs are available with
+`docker logs -f parametron-runner`; remove everything with
+`docker rm -f parametron-runner && docker volume rm parametron-runner`.
+
+To build the runner image locally, run
+`docker build -f Dockerfile.runner --platform linux/amd64 ...` with version,
+PDM commit, and pinned Engine/FreeCAD commit build args from
+`docker/runner-pins.env`, or use the workflow as the reference.
+
 ## Published tags and CI
 
 On a `v*` tag push (or a manual `workflow_dispatch` with push enabled), the
-GitHub Actions workflow builds and publishes
-`ghcr.io/parametron-io/parametron-pdm` for `linux/amd64` using the built-in
-`GITHUB_TOKEN`:
+`Docker images` GitHub Actions workflow builds and tests **both**
+`ghcr.io/parametron-io/parametron-pdm` and
+`ghcr.io/parametron-io/parametron-runner` for `linux/amd64` using the built-in
+`GITHUB_TOKEN`, with the same version:
 
-- `<version>` and `<major>.<minor>` tags for semantic versions;
-- `latest` only for non-prerelease semantic versions (for example not
-  `0.1.0-rc.1`);
-- the leading `v` from a git tag is stripped before passing `PDM_VERSION` and
-  before tagging the image (for example tag `v0.1.0` → version `0.1.0`).
+- `<version>` and `<major>.<minor>` tags plus `latest` for non-prerelease
+  semantic versions (the leading `v` from a git tag is stripped before passing
+  the version build arg and before tagging);
+- neither image is published if either image fails to build or fails its
+  container tests.
 
-Pull requests that touch `Dockerfile`, `.dockerignore`, `compose.yaml`, or
-the Docker workflow run a build-only smoke check with `contents: read` and do
-not push an image. The check builds the `linux/amd64` image with
-`PDM_VERSION=0.1.0` and verifies non-root UID `10001`, `/healthz` version,
-`/readyz`, `/data` volume persistence across container recreation, `backup`
-create/verify, and clean `SIGTERM` shutdown.
+Pull requests build the server image when server-image inputs change and the
+runner image only when runner-image inputs change (`Dockerfile.runner`,
+`docker/**`, `go.mod`/`go.sum`, `cmd/parametron-runner`, `internal/pdm/runner`,
+`internal/pdm/model`, `LICENSE`, the runner test script, or the workflow). The
+runner image test builds the runner and server images plus a pinned test MinIO
+image and runs the real server, MinIO, and runner containers through join,
+FreeCAD-ready, real Engine+FreeCAD job, token isolation, no listening port,
+restart/update without a key, `docker stop` recovery, cleanup-failure restart,
+S3 direct transfer, and `storage_unreachable` checks. The server image smoke
+check still verifies non-root UID `10001`, `/healthz` version, `/readyz`,
+`/data` persistence across container recreation, `backup` create/verify, and
+clean `SIGTERM` shutdown.

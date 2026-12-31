@@ -26,8 +26,14 @@ func run(args []string) error {
 	if cfg.Help {
 		return nil
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	ctx := context.Background()
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		sig := <-signals
+		slog.Info("parametron-runner stopping", "signal", sig.String())
+		os.Exit(0)
+	}()
 	slog.Info("parametron-runner starting", "pdm", cfg.PDMURL, "name", cfg.Name, "engine", cfg.EngineVersion)
 	return runner.NewWorker(cfg).Run(ctx)
 }
