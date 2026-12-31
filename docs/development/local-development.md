@@ -572,7 +572,10 @@ Check-in behavior:
 - Stale `base_commit_sha` with disjoint changed paths is re-derived on the
   current head; overlapping changes return `409 stale_base`.
 - Text content is stored raw in Git blobs; binary content is stored as an
-  LFS-style pointer in Git while the bytes remain in object storage.
+  LFS-style pointer in Git while the bytes remain in object storage. Both are
+  streamed one file at a time instead of loaded into memory; the whole object
+  is still read to EOF and checked against its SHA-256 (including S3 uploads),
+  and a wrong object refuses the check-in without moving the branch (ADR 0062).
 - A background recovery pass expires locks, finalizes or fails stale prepared
   intents, and deletes unreferenced objects older than the grace period.
 
@@ -594,6 +597,9 @@ go run ./cmd/parametron-runner \
   --engine-bin parametron \
   --work-dir ./runner-work
 ```
+
+Two runners on one computer without Docker need a separate `--work-dir` each,
+because a runner empties `<work-dir>/jobs` when it starts.
 
 Key flags: `--once` runs one register/heartbeat/pick cycle and exits; `--scope`
 is `global` or `project:<id>`; `--job-timeout` bounds Engine execution;
@@ -1125,7 +1131,9 @@ curl -sS -X POST -H "$AUTH" -H 'Content-Type: application/json' -d '{}' \
 ```
 
 Text/DSL/YAML files merge with real three-way Git merge; binary content is
-copied from the source side when unconflicted. Divergent changes return `409
+copied from the source side when unconflicted. Binary inspection/copies stream
+without full-file memory; only a real three-way text merge reads the three text
+versions fully (ADR 0062). Divergent changes return `409
 merge_conflict` with deterministic path/kind/reason entries; resolve with
 `{"resolution":"source"}` or `{"resolution":"target"}` (never silent). Release
 fast-forwards when possible or creates a two-parent merge commit with target

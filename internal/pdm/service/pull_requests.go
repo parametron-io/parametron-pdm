@@ -6,7 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strconv"
 	"strings"
@@ -384,6 +386,17 @@ func (s *Service) contentForState(ctx context.Context, state fileTreeState) ([]b
 	return content, nil
 }
 
+func (s *Service) inspectState(ctx context.Context, state fileTreeState) (gitstore.ContentStreamInfo, error) {
+	if !state.exists {
+		return gitstore.ContentStreamInfo{}, nil
+	}
+	info, err := s.classifyObject(ctx, state.sha256)
+	if err != nil || info.SHA256 != state.sha256 {
+		return gitstore.ContentStreamInfo{}, model.NewErrorWithDetails("storage_failed", "read merge content failed", map[string]any{"sha256": state.sha256})
+	}
+	return info, nil
+}
+
 func isTextMergeContent(content []byte) bool {
 	return bytes.IndexByte(content, 0) < 0 && utf8.Valid(content)
 }
@@ -437,7 +450,7 @@ func (s *Service) planHybridMerge(
 			changes = append(changes, gitstore.CommitChange{Path: path, Action: string(model.ActionDelete)})
 			return nil
 		}
-		content, err := s.contentForState(ctx, chosen)
+		info, err := s.inspectState(ctx, chosen)
 		if err != nil {
 			return err
 		}
@@ -445,7 +458,16 @@ func (s *Service) planHybridMerge(
 		if target.exists {
 			action = string(model.ActionModify)
 		}
-		changes = append(changes, gitstore.CommitChange{Path: path, Action: action, Content: content, SHA256: chosen.sha256})
+		change := gitstore.CommitChange{Path: path, Action: action, SHA256: chosen.sha256}
+		if info.Binary {
+			change.Content = gitstore.StoredBlobPointer(chosen.sha256, info.SizeBytes)
+		} else {
+			digest := chosen.sha256
+			change.Open = func(ctx context.Context) (io.ReadCloser, error) {
+				return s.objects.Open(ctx, digest)
+			}
+		}
+		changes = append(changes, change)
 		recordObject(chosen)
 		return nil
 	}
@@ -465,39 +487,58 @@ func (s *Service) planHybridMerge(
 			conflictReason := ""
 			conflictKind := "file"
 			if base.exists && target.exists && source.exists {
-				baseContent, err := s.contentForState(ctx, base)
+				baseInfo, err := s.inspectState(ctx, base)
 				if err != nil {
 					return nil, nil, nil, err
 				}
-				targetContent, err := s.contentForState(ctx, target)
+				targetInfo, err := s.inspectState(ctx, target)
 				if err != nil {
 					return nil, nil, nil, err
 				}
-				sourceContent, err := s.contentForState(ctx, source)
+				sourceInfo, err := s.inspectState(ctx, source)
 				if err != nil {
 					return nil, nil, nil, err
 				}
-				if isTextMergeContent(baseContent) && isTextMergeContent(targetContent) && isTextMergeContent(sourceContent) {
-					merged, conflict, err := gitstore.MergeText(ctx, baseContent, targetContent, sourceContent)
+				allText := !baseInfo.Binary && !targetInfo.Binary && !sourceInfo.Binary
+				if allText {
+					// Full content is only read for a real three-way text merge.
+					baseContent, err := s.contentForState(ctx, base)
 					if err != nil {
-						return nil, nil, nil, model.NewError("storage_failed", "three-way text merge failed")
+						return nil, nil, nil, err
 					}
-					if !conflict {
-						sum := sha256.Sum256(merged)
-						digest := hex.EncodeToString(sum[:])
-						if digest != target.sha256 {
-							if writeMergedObjects {
-								if _, err := s.objects.Put(ctx, digest, bytes.NewReader(merged)); err != nil {
-									return nil, nil, nil, model.NewError("storage_failed", "store merged content failed")
-								}
-							}
-							changes = append(changes, gitstore.CommitChange{Path: path, Action: string(model.ActionModify), Content: merged, SHA256: digest})
-							objectSizes[digest] = int64(len(merged))
+					targetContent, err := s.contentForState(ctx, target)
+					if err != nil {
+						return nil, nil, nil, err
+					}
+					sourceContent, err := s.contentForState(ctx, source)
+					if err != nil {
+						return nil, nil, nil, err
+					}
+					if isTextMergeContent(baseContent) && isTextMergeContent(targetContent) && isTextMergeContent(sourceContent) {
+						merged, conflict, err := gitstore.MergeText(ctx, baseContent, targetContent, sourceContent)
+						if err != nil {
+							return nil, nil, nil, model.NewError("storage_failed", "three-way text merge failed")
 						}
-						continue
+						if !conflict {
+							sum := sha256.Sum256(merged)
+							digest := hex.EncodeToString(sum[:])
+							if digest != target.sha256 {
+								if writeMergedObjects {
+									if _, err := s.objects.Put(ctx, digest, bytes.NewReader(merged)); err != nil {
+										return nil, nil, nil, model.NewError("storage_failed", "store merged content failed")
+									}
+								}
+								changes = append(changes, gitstore.CommitChange{Path: path, Action: string(model.ActionModify), Content: merged, SHA256: digest})
+								objectSizes[digest] = int64(len(merged))
+							}
+							continue
+						}
+						conflictReason = "both_modified_text"
+						conflictKind = "text"
+					} else {
+						conflictReason = "binary_conflict"
+						conflictKind = "binary"
 					}
-					conflictReason = "both_modified_text"
-					conflictKind = "text"
 				} else {
 					conflictReason = "binary_conflict"
 					conflictKind = "binary"
@@ -711,6 +752,9 @@ func (s *Service) ReleasePullRequest(
 				Changes:        changes,
 			})
 			if err != nil {
+				if errors.Is(err, gitstore.ErrContentDigestMismatch) {
+					return model.WorkItem{}, model.NewError("storage_failed", "read merge content failed")
+				}
 				return model.WorkItem{}, model.NewError("storage_failed", "construct merge commit failed")
 			}
 			mergeCommit = commitSHA

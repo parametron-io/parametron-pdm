@@ -350,7 +350,9 @@ Secret rules:
    WantedBy=multi-user.target
    ```
 
-   Runner accepts its bearer token through `--token`; there is no
+   Two runners on one computer without Docker need a separate `--work-dir`
+   each, because a runner empties `<work-dir>/jobs` when it starts. Runner
+   accepts its bearer token through `--token`; there is no
    `--token-file`/runner env-file parser in `parametron-runner` itself, so the
    service manager must expand the protected environment variable as shown.
    For join-key onboarding (ADR 0059), start `parametron-runner` with
