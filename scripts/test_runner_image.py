@@ -668,40 +668,42 @@ def check_dns_restart(harness: Harness) -> None:
     DNS works again it reconnects with the same runner id and container."""
     dns_network = f"parametron-dns-restart-{harness.suffix}"
     server_name = f"pdm-dns-{harness.suffix}"
+    join_runner = f"runner-dns-join-{harness.suffix}"
     runner_name = f"runner-dns-{harness.suffix}"
+    unknown_name = f"pdm-dns-unknown-{harness.suffix}"
     docker("network", "create", dns_network)
     try:
         server_port = free_port()
         server_volume = harness.new_volume("pdm-dns")
         base = start_server(harness, name=server_name, volume=server_volume, port=server_port)
         harness.wait_http(base + "/readyz", label="DNS restart PDM server")
-        docker("network", "connect", "--alias", server_name, dns_network, server_name)
         runner_id, join_key = create_join_key(harness, base, f"image-runner-dns-{harness.suffix}")
         runner_volume = harness.new_volume("runner-dns")
-        start_runner(harness, name=runner_name, volume=runner_volume,
+        # First join once on the normal network and save the runner identity in /data.
+        start_runner(harness, name=join_runner, volume=runner_volume,
                      server_url=f"http://{server_name}:8080", join_key=join_key,
-                     allow_commands=False, network=dns_network)
+                     allow_commands=False)
         harness.wait_runner(
             base, runner_id,
             predicate=lambda r: r.get("phase") == "ready" and (r.get("check") or {}).get("status") == "passed",
             timeout=120,
-            label="DNS restart runner",
+            label="DNS join runner",
         )
+        run(["docker", "rm", "-f", join_runner], check=False)
+        # Start the same runner state in a container whose server name does not exist yet,
+        # like a container started before the VPN DNS is up. Docker restarts it after 2 minutes.
+        start_runner(harness, name=runner_name, volume=runner_volume,
+                     server_url=f"http://{unknown_name}:8080", join_key=None,
+                     allow_commands=False, network=dns_network)
         container_id = docker("inspect", "-f", "{{.Id}}", runner_name)
-        # Restart the joined runner with its server name no longer resolvable so
-        # the fresh process starts with stale DNS settings as after a computer restart.
-        docker("stop", runner_name)
-        docker("network", "disconnect", dns_network, server_name)
-        restarts_before = int(docker("inspect", "-f", "{{.RestartCount}}", runner_name))
-        docker("start", runner_name)
         deadline = time.time() + 200
-        restarts = restarts_before
+        restarts = 0
         while time.time() < deadline:
             restarts = int(docker("inspect", "-f", "{{.RestartCount}}", runner_name))
-            if restarts > restarts_before:
+            if restarts >= 1:
                 break
             time.sleep(1)
-        if restarts <= restarts_before:
+        if restarts < 1:
             diagnostics = subprocess.run(
                 ["docker", "logs", "--tail", "60", runner_name],
                 text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30, check=False,
@@ -717,12 +719,12 @@ def check_dns_restart(harness: Harness) -> None:
             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30, check=False,
         )
         logs = completed.stdout
-        require(f"Cannot find {server_name}: this computer does not know that name." in logs,
+        require(f"Cannot find {unknown_name}: this computer does not know that name." in logs,
                 f"runner log did not report unknown server name:\n{logs[-4000:]}")
         require("Runner will start again to read the DNS settings." in logs,
                 f"runner log did not report DNS restart:\n{logs[-4000:]}")
-        # Make the name known again; the restarted runner connects under the same id.
-        docker("network", "connect", "--alias", server_name, dns_network, server_name)
+        # Make the name known; the restarted runner connects under the same id and container.
+        docker("network", "connect", "--alias", unknown_name, dns_network, server_name)
         reconnected = harness.wait_runner(
             base, runner_id,
             predicate=lambda r: r.get("phase") == "ready" and (r.get("check") or {}).get("status") == "passed",
@@ -738,6 +740,7 @@ def check_dns_restart(harness: Harness) -> None:
             "and it reconnects with the same runner id once the name resolves"
         )
     finally:
+        run(["docker", "rm", "-f", join_runner], check=False)
         run(["docker", "rm", "-f", runner_name], check=False)
         run(["docker", "rm", "-f", server_name], check=False)
         run(["docker", "network", "rm", dns_network], check=False)
