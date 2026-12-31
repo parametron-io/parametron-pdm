@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -751,6 +752,9 @@ func (s *Service) ReleasePullRequest(
 				Changes:        changes,
 			})
 			if err != nil {
+				if errors.Is(err, gitstore.ErrContentDigestMismatch) {
+					return model.WorkItem{}, model.NewError("storage_failed", "read merge content failed")
+				}
 				return model.WorkItem{}, model.NewError("storage_failed", "construct merge commit failed")
 			}
 			mergeCommit = commitSHA

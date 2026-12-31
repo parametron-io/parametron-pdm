@@ -36,6 +36,21 @@ func (s chunkedObjectStore) Open(ctx context.Context, digest string) (io.ReadClo
 	return &chunkedReadCloser{ReadCloser: reader, chunk: s.chunk}, nil
 }
 
+type switchingContentStore struct {
+	objstore.Store
+	target      string
+	alternative []byte
+	switchAt    int32
+	opens       atomic.Int32
+}
+
+func (s *switchingContentStore) Open(ctx context.Context, digest string) (io.ReadCloser, error) {
+	if digest == s.target && s.opens.Add(1) >= s.switchAt {
+		return io.NopCloser(bytes.NewReader(s.alternative)), nil
+	}
+	return s.Store.Open(ctx, digest)
+}
+
 type chunkedReadCloser struct {
 	io.ReadCloser
 	chunk int
@@ -118,6 +133,92 @@ func TestCheckinStreamsTextBinaryAndEdgeContentWithOldWayBlobs(t *testing.T) {
 				t.Fatalf("empty file blob = %q, want empty", string(blob))
 			}
 		})
+	}
+}
+
+func TestCheckinRejectsObjectChangedBetweenClassificationAndGitRead(t *testing.T) {
+	fx, owner, _, repo, mainCommit := branchProjectFixture(t)
+	ctx := context.Background()
+	branch := "second-read-checkin"
+	if _, err := fx.service.CreateBranch(ctx, owner, repo.ID, service.CreateBranchInput{Name: branch, StartPoint: "main"}, apiMeta()); err != nil {
+		t.Fatalf("CreateBranch: %v", err)
+	}
+	checkout, err := fx.service.Checkout(ctx, owner, repo.ID, service.CheckoutInput{Branch: branch, Paths: []string{"a.txt"}}, apiMeta())
+	if err != nil {
+		t.Fatalf("Checkout: %v", err)
+	}
+	content := []byte("checked text\n")
+	digest := uploadObject(t, fx, content)
+	switching := &switchingContentStore{
+		Store: fx.objects, target: digest, switchAt: 2,
+		alternative: []byte("OTHER\x00 content"),
+	}
+	fx.service = service.New(fx.store, fx.gitRoot, switching, fx.presigner)
+	_, err = fx.service.Checkin(ctx, owner, repo.ID, service.CheckinInput{
+		Branch: branch, BaseCommitSHA: checkout.BaseCommitSHA, IdempotencyKey: "second-read-checkin",
+		Changes: []model.CheckinChange{{Path: "a.txt", Action: "add", SHA256: digest}},
+	}, apiMeta())
+	if err == nil {
+		t.Fatal("check-in with changed second read unexpectedly succeeded")
+	}
+	if model.Code(err) != "storage_failed" || !strings.Contains(err.Error(), "read object content failed") {
+		t.Fatalf("check-in error = %v (code %s), want storage_failed read object content failed", err, model.Code(err))
+	}
+	if switching.opens.Load() < 2 {
+		t.Fatalf("object opens = %d, want at least 2", switching.opens.Load())
+	}
+	branchInfo, err := fx.service.GetBranch(ctx, owner, repo.ID, branch)
+	if err != nil || branchInfo.HeadCommitSHA != mainCommit {
+		t.Fatalf("branch moved after changed second read: branch=%+v err=%v want %s", branchInfo, err, mainCommit)
+	}
+	var reservations int
+	if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM storage_quota_reservations WHERE owner_kind = 'checkin'`).Scan(&reservations); err != nil || reservations != 0 {
+		t.Fatalf("check-in quota reservations = %d err=%v, want 0", reservations, err)
+	}
+	_, _ = fx.service.ReleaseLockGroup(ctx, owner, repo.ID, checkout.LockGroupID, apiMeta())
+}
+
+func TestMergeRejectsObjectChangedBetweenClassificationAndGitRead(t *testing.T) {
+	fx, owner, _, _, carol, _, _, repo, _ := prFixture(t)
+	allowDirectDefaultBranchCheckinsForSlug(t, fx.db, "work")
+	ctx := context.Background()
+	_ = commitBranchFile(t, fx, owner, repo.ID, "main", "seed-other", "docs/other.txt", []byte("base other\n"), "add")
+	if _, err := fx.service.CreateBranch(ctx, owner, repo.ID, service.CreateBranchInput{Name: "second-read-merge", StartPoint: "main"}, apiMeta()); err != nil {
+		t.Fatalf("CreateBranch: %v", err)
+	}
+	sourceContent := []byte("source text\n")
+	sourceDigest := uploadObject(t, fx, sourceContent)
+	_ = commitBranchFile(t, fx, owner, repo.ID, "second-read-merge", "feature-a", "docs/a.txt", sourceContent, "modify")
+	_ = commitBranchFile(t, fx, owner, repo.ID, "main", "main-other", "docs/other.txt", []byte("main other\n"), "modify")
+	pr, err := fx.service.CreatePullRequest(ctx, owner, repo.ID, service.CreatePullRequestInput{
+		Title: "Second read merge", SourceBranch: "second-read-merge", TargetBranch: "main",
+	}, apiMeta())
+	if err != nil {
+		t.Fatalf("CreatePullRequest: %v", err)
+	}
+	if _, err := fx.service.AddPullRequestReview(ctx, carol, repo.ID, pr.Number, service.AddPullRequestReviewInput{Status: "approved"}, apiMeta()); err != nil {
+		t.Fatalf("AddPullRequestReview: %v", err)
+	}
+	mainHead := branchHead(t, fx, repo.ID, "main")
+	// Release first classifies the source file for mergeability and again for the
+	// merge plan; the third open is the Git streaming read in BuildCommit.
+	switching := &switchingContentStore{
+		Store: fx.objects, target: sourceDigest, switchAt: 3,
+		alternative: []byte("OTHER\x00 content"),
+	}
+	fx.service = service.New(fx.store, fx.gitRoot, switching, fx.presigner)
+	_, err = fx.service.ReleasePullRequest(ctx, owner, repo.ID, pr.Number, service.ReleasePullRequestInput{}, apiMeta())
+	if err == nil {
+		t.Fatal("merge with changed second read unexpectedly succeeded")
+	}
+	if model.Code(err) != "storage_failed" || !strings.Contains(err.Error(), "read merge content failed") {
+		t.Fatalf("merge error = %v (code %s), want storage_failed read merge content failed", err, model.Code(err))
+	}
+	if switching.opens.Load() < 3 {
+		t.Fatalf("object opens = %d, want at least 3", switching.opens.Load())
+	}
+	if head := branchHead(t, fx, repo.ID, "main"); head != mainHead {
+		t.Fatalf("merge moved target branch: got %s want %s", head, mainHead)
 	}
 }
 

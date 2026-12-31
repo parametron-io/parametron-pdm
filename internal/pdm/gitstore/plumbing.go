@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"os/exec"
@@ -327,6 +328,10 @@ func StoredBlobContent(content []byte, digest string) []byte {
 	return StoredBlobPointer(digest, int64(len(content)))
 }
 
+var (
+	ErrContentDigestMismatch = errors.New("streamed content digest mismatch")
+)
+
 // ContentStreamInfo is the streaming classification result for one object.
 type ContentStreamInfo struct {
 	Binary    bool
@@ -423,6 +428,25 @@ func ClassifyContentStream(ctx context.Context, reader io.Reader) (ContentStream
 		SizeBytes: total,
 		SHA256:    hex.EncodeToString(hasher.Sum(nil)),
 	}, nil
+}
+
+type contentDigestVerifier struct {
+	reader   io.Reader
+	hasher   hash.Hash
+	expected string
+	mismatch bool
+}
+
+func (v *contentDigestVerifier) Read(p []byte) (int, error) {
+	n, err := v.reader.Read(p)
+	if n > 0 {
+		_, _ = v.hasher.Write(p[:n])
+	}
+	if err == io.EOF && hex.EncodeToString(v.hasher.Sum(nil)) != v.expected {
+		v.mismatch = true
+		return n, ErrContentDigestMismatch
+	}
+	return n, err
 }
 
 // CommitChange describes one tree change for BuildCommit. Content carries
@@ -535,8 +559,12 @@ func BuildCommit(ctx context.Context, params BuildCommitParams) (commitSHA, tree
 				if openErr != nil {
 					return "", "", fmt.Errorf("open streamed content for %s: %w", change.Path, openErr)
 				}
-				blobResult, hashErr = runGitStream(ctx, params.RepoDir, env, reader, "hash-object", "-w", "--stdin")
+				verifier := &contentDigestVerifier{reader: reader, hasher: sha256.New(), expected: change.SHA256}
+				blobResult, hashErr = runGitStream(ctx, params.RepoDir, env, verifier, "hash-object", "-w", "--stdin")
 				_ = reader.Close()
+				if verifier.mismatch {
+					return "", "", fmt.Errorf("%w for %s", ErrContentDigestMismatch, change.Path)
+				}
 			} else {
 				stored := change.Content
 				if !params.StoreBinaryVerbatim {

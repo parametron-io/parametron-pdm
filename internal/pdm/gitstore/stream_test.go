@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"math/rand"
 	"testing"
@@ -150,6 +151,28 @@ func TestListTreeFilesStreamsSmallAndLargeBlobIdentities(t *testing.T) {
 		if !ok || file.SHA256 != expected.digest || file.SizeBytes != expected.size {
 			t.Fatalf("ListTreeFiles entry %+v, want %+v", file, expected)
 		}
+	}
+}
+
+func TestBuildCommitStreamedOpenRejectsDigestMismatch(t *testing.T) {
+	ctx := context.Background()
+	repoDir, err := InitBare(ctx, t.TempDir(), 1, "main")
+	if err != nil {
+		t.Fatalf("InitBare: %v", err)
+	}
+	good := []byte("checked text\n")
+	sum := sha256.Sum256(good)
+	_, _, err = BuildCommit(ctx, BuildCommitParams{
+		RepoDir: repoDir, IdempotencyKey: "stream-mismatch", Message: "mismatch", AuthorDate: time.Now().UTC(),
+		Changes: []CommitChange{{
+			Path: "docs/a.txt", Action: "add", SHA256: hex.EncodeToString(sum[:]),
+			Open: func(context.Context) (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader([]byte("OTHER\x00 content"))), nil
+			},
+		}},
+	})
+	if !errors.Is(err, ErrContentDigestMismatch) {
+		t.Fatalf("BuildCommit error = %v, want ErrContentDigestMismatch", err)
 	}
 }
 

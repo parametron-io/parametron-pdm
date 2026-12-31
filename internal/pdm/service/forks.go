@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -543,6 +544,9 @@ func (s *Service) ApplyRepoSync(ctx context.Context, actor model.User, forkRepoI
 	if err != nil {
 		_ = gitstore.DeleteTagCAS(ctx, forkDir, snapshotTag, targetHead)
 		releaseQuota()
+		if errors.Is(err, gitstore.ErrContentDigestMismatch) {
+			return SyncApplyResult{}, model.NewError("storage_failed", "read merge content failed")
+		}
 		return SyncApplyResult{}, model.NewError("storage_failed", "construct sync commit failed")
 	}
 	if err := gitstore.UpdateRefCAS(ctx, forkDir, syncBranch, commitSHA, ""); err != nil {

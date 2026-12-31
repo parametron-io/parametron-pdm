@@ -26,8 +26,13 @@ binary file.
   check-in/merge classifies the stream, verifies the digest against the
   content-addressed object name, and gives Git the same small LFS-style pointer
   (`StoredBlobPointer`). Text objects are streamed again through
-  `git hash-object -w --stdin` via `CommitChange.Open`; they are never loaded
-  into a `[]byte` or held across files. Empty files remain raw empty blobs.
+  `git hash-object -w --stdin` via `CommitChange.Open`; that Git-streaming read
+  also hashes the bytes and returns `ErrContentDigestMismatch` if they no
+  longer match `change.SHA256`, so a changed object between classification and
+  the Git write refuses check-in with `storage_failed` / "read object content
+  failed" and merge with `storage_failed` / "read merge content failed" without
+  moving a branch or leaving quota reserved. They are never loaded into a
+  `[]byte` or held across files. Empty files remain raw empty blobs.
   `gitstore.ListTreeFiles` also streams `git cat-file blob` output instead of
   buffering each tree blob.
 - **S3 SHA-256 check stays mandatory and full-stream.** `classifyObject` opens

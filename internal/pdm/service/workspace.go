@@ -702,7 +702,7 @@ func (s *Service) Checkin(
 	if err != nil {
 		_ = s.store.FailCheckinIntent(ctx, input.IdempotencyKey, now)
 		releaseQuota()
-		if errors.Is(err, objstore.ErrObjectNotFound) {
+		if errors.Is(err, objstore.ErrObjectNotFound) || errors.Is(err, gitstore.ErrContentDigestMismatch) {
 			return CheckinResult{}, model.NewError("storage_failed", "read object content failed")
 		}
 		return CheckinResult{}, model.NewError("storage_failed", "construct git commit failed")
