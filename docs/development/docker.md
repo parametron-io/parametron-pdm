@@ -229,7 +229,9 @@ the runner, the Engine CLI, `parametron-freecad`, and **exactly FreeCAD 1.1.4**.
 `docker/runner-pins.env` pins the Engine/FreeCAD commits and all downloaded
 checksums; `Dockerfile.runner` verifies them with SHA-256 during the build.
 FreeCAD comes from the official FreeCAD 1.1.4 x86_64 AppImage extracted at
-build time (about 3.1 GiB uncompressed). The image has no `EXPOSE`, publishes
+build time (about 3.1 GiB uncompressed; the built image is about 938 MiB /
+983,601,415 bytes and reaches `phase=ready` in about 0.64 s on CI). The image
+has no `EXPOSE`, publishes
 no port, has no Docker socket mount, and runs the runner as root only so it can
 drop every job to the dedicated `parametron-job` user (UID/GID 10002). `/data`
 is the root-owned runner state volume; `/work` holds ephemeral job workspaces

@@ -721,7 +721,7 @@ def main() -> int:
         listeners = container_process_listeners(harness, runner_name)
         require(not listeners, f"runner process has listening TCP sockets: {listeners}")
         all_listeners = docker("exec", runner_name, "/bin/sh", "-c",
-                               "cat /proc/net/tcp /proc/net/tcp6 | awk 'NR>1 && $4==\"0A\"' 2>/dev/null || true")
+                               "grep -E ' 0A ' /proc/net/tcp /proc/net/tcp6 2>/dev/null || true")
         if all_listeners:
             print(f"note: other container-netns listeners: {all_listeners}", flush=True)
         harness.pass_check("runner opens no listening port and publishes none")

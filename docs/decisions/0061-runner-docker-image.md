@@ -24,6 +24,10 @@ no port, and transfers files directly to S3 with signed URLs.
     GUI/Qt extras; the official AppImage is both smaller and the upstream
     1.1.4 build. The AppImage needs no FUSE in the image because extraction
     happens at build time, and it works headless without network access.
+  - Measured built image: `docker image inspect` reports **983,601,415 bytes
+    (~938 MiB)**; extracted `/opt/freecad` is about 3.1 GiB inside the
+    container. CI measured container start-to-ready (`phase=ready` with
+    passed FreeCAD check) at **0.64 s** on the GitHub runner.
 - **One pinned inputs file.** `docker/runner-pins.env` pins the exact
   `parametron-engine` and `parametron-freecad` commits, their GitHub source
   tarball URLs and SHA-256 digests, the FreeCAD 1.1.4 AppImage URL/SHA-256,
@@ -64,9 +68,9 @@ no port, and transfers files directly to S3 with signed URLs.
 
 ## Consequences
 
-- The runner image is large because it contains FreeCAD 1.1.4 (~3.1 GiB
-  uncompressed, measured compressed size and first-start time are recorded in
-  the pull request). It starts FreeCAD headless without network or display, and
-  keeps `/data` readable only by root while jobs run as their own user.
+- The runner image is large because it contains FreeCAD 1.1.4 (measured
+  983,601,415 bytes / ~938 MiB in Docker image metadata; ~3.1 GiB extracted
+  inside the container). It starts FreeCAD headless without network or display,
+  and keeps `/data` readable only by root while jobs run as their own user.
 - The runner image is built for linux/amd64 only. Compose-with-server, ARM,
   Windows containers, SolidWorks, and concurrent jobs remain out of scope.
