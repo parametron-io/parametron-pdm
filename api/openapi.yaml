@@ -4373,7 +4373,7 @@ paths:
     post:
       operationId: replaceRunnerJoinKey
       summary: Issue a new one-time join key for an existing runner (instance admin)
-      description: Invalidates the old join key and all active credentials, recovers any running job under the stale-job policy, and does not revoke the runner.
+      description: Invalidates the old join key and all active credentials, clears last_heartbeat_at and any previous check state, recovers any running job under the stale-job policy, and does not revoke the runner.
       responses:
         "201":
           description: New one-time join key issued
@@ -4487,8 +4487,20 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Runner name belongs to a revoked runner in shared-token mode (runner_revoked)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: Runner name belongs to a join-key runner in shared-token mode (runner_exists)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/runner/heartbeat:
     post:
       operationId: heartbeatRunner

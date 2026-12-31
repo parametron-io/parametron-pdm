@@ -211,7 +211,9 @@ func (s *Store) ReplaceRunnerJoinKey(ctx context.Context, params ReplaceRunnerJo
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE runners
 		 SET token_hash = '', status = 'offline', state = 'offline', state_changed_at = ?,
-		     join_key_hash = ?, join_token_hash = '', join_expires_at = ?, joined_at = NULL
+		     last_heartbeat_at = NULL,
+		     join_key_hash = ?, join_token_hash = '', join_expires_at = ?, joined_at = NULL,
+		     check_status = '', check_code = '', check_detail = '', check_requested = 0
 		 WHERE id = ?`,
 		nowText, params.JoinKeyHash, expiresText, params.RunnerID,
 	); err != nil {

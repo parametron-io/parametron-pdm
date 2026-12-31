@@ -214,8 +214,12 @@ func (s *Service) EnrollRunner(ctx context.Context, actor model.User, input Runn
 	if err != nil {
 		return model.RunnerEnrollment{}, err
 	}
+	enriched, err := s.store.EnrichRunner(ctx, runner, now)
+	if err != nil {
+		return model.RunnerEnrollment{}, model.NewError("storage_failed", "enrich runner failed")
+	}
 	return model.RunnerEnrollment{
-		Runner: runner, Credential: issue.Credential, Token: issue.Token, TokenType: issue.TokenType,
+		Runner: enriched, Credential: issue.Credential, Token: issue.Token, TokenType: issue.TokenType,
 	}, nil
 }
 

@@ -98,3 +98,42 @@ func TestMigration0024UpgradesExistingRunnerDatabase(t *testing.T) {
 		t.Fatalf("reuse revoked runner name failed: %v", err)
 	}
 }
+
+func TestApplyMigrationRollsBackOnForeignKeyViolation(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(filepath.Join(t.TempDir(), "fk_rollback.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	if _, err := db.ExecContext(ctx, migrationTable); err != nil {
+		t.Fatalf("create schema_migrations: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		CREATE TABLE parent (id INTEGER PRIMARY KEY);
+		CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL REFERENCES parent(id));
+		INSERT INTO parent (id) VALUES (1);
+		INSERT INTO child (id, parent_id) VALUES (10, 1);
+	`); err != nil {
+		t.Fatalf("seed fk tables: %v", err)
+	}
+
+	err = db.applyMigration(ctx, "9999_broken.sql", "-- pragma: foreign_keys=off\nDELETE FROM parent WHERE id = 1;")
+	if err == nil || !strings.Contains(err.Error(), "foreign key violation") {
+		t.Fatalf("applyMigration error = %v, want foreign key violation", err)
+	}
+
+	var applied int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = '9999_broken.sql'`).Scan(&applied); err != nil || applied != 0 {
+		t.Fatalf("broken migration recorded in schema_migrations: count=%d err=%v", applied, err)
+	}
+	var parentCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM parent WHERE id = 1`).Scan(&parentCount); err != nil || parentCount != 1 {
+		t.Fatalf("parent deletion was not rolled back: count=%d err=%v", parentCount, err)
+	}
+	var fkEnabled int
+	if err := db.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fkEnabled); err != nil || fkEnabled != 1 {
+		t.Fatalf("PRAGMA foreign_keys after rollback = %d err=%v, want 1", fkEnabled, err)
+	}
+}

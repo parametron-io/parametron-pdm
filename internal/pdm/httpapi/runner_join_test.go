@@ -325,15 +325,40 @@ func TestRunnerJoinKeyLifecycleErrorsConcurrencyAndIdempotency(t *testing.T) {
 		t.Fatalf("unexpected working runner in list: %+v", list.Runners)
 	}
 
-	// Issue a new join key while job is running: old key & credential die immediately, job is recovered, runner is NOT revoked.
+	// Set a pending check request (check_requested=1) so replace must clear it too.
+	if rec = env.request(t, http.MethodPost, "/api/v1/runners/"+strconv.FormatInt(joined.RunnerID, 10)+"/check", env.token, nil); rec.Code != http.StatusAccepted {
+		t.Fatalf("request check before replace status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Issue a new join key while job is running: old key & credential die immediately,
+	// heartbeat and check state are cleared, job is recovered, runner is NOT revoked.
 	rec = env.request(t, http.MethodPost, "/api/v1/runners/"+strconv.FormatInt(joined.RunnerID, 10)+"/join-key", env.token, nil)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("replace join key status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	var replaced service.RunnerJoinKeyIssue
 	_ = json.Unmarshal(rec.Body.Bytes(), &replaced)
-	if replaced.JoinKey == issued.JoinKey || replaced.Runner.Phase != model.RunnerPhaseWaiting || replaced.Runner.RevokedAt != nil {
+	if replaced.JoinKey == issued.JoinKey || replaced.Runner.Phase != model.RunnerPhaseWaiting || replaced.Runner.Status != model.RunnerStatusOffline ||
+		replaced.Runner.RevokedAt != nil || replaced.Runner.LastHeartbeatAt != "" || replaced.Runner.Check != nil {
 		t.Fatalf("unexpected replaced join key response: %+v", replaced)
+	}
+	var checkStatus, checkCode, checkDetail string
+	var checkRequested int
+	var lastHB *string
+	if err := env.db.QueryRowContext(ctx,
+		`SELECT last_heartbeat_at, check_status, check_code, check_detail, check_requested FROM runners WHERE id = ?`,
+		joined.RunnerID,
+	).Scan(&lastHB, &checkStatus, &checkCode, &checkDetail, &checkRequested); err != nil {
+		t.Fatalf("inspect runner after replace: %v", err)
+	}
+	if lastHB != nil || checkStatus != "" || checkCode != "" || checkDetail != "" || checkRequested != 0 {
+		t.Fatalf("runner state not cleared after replace: hb=%v check=%q/%q/%q req=%d", lastHB, checkStatus, checkCode, checkDetail, checkRequested)
+	}
+	// GET /runners runs ReconcileRunnerStates and must keep the replaced runner offline/waiting.
+	rec = env.request(t, http.MethodGet, "/api/v1/runners", env.token, nil)
+	_ = json.Unmarshal(rec.Body.Bytes(), &list)
+	if len(list.Runners) != 1 || list.Runners[0].Status != model.RunnerStatusOffline || list.Runners[0].Phase != model.RunnerPhaseWaiting || list.Runners[0].Check != nil {
+		t.Fatalf("replaced runner after list reconcile = %+v, want offline/waiting with nil check", list.Runners)
 	}
 	if rec = env.request(t, http.MethodPost, "/api/v1/runner/heartbeat", winnerToken, map[string]any{"runner_id": joined.RunnerID}); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("old token after replace status=%d, want 401", rec.Code)
@@ -361,12 +386,15 @@ func TestRunnerJoinKeyLifecycleErrorsConcurrencyAndIdempotency(t *testing.T) {
 		t.Fatalf("expired runner phase = %q, want join_expired", expiredRunner.Phase)
 	}
 
-	// Old runner (legacy enrollment with no protocol/check) still gets jobs.
+	// Old runner (legacy enrollment with no protocol/check) returns populated phase and still gets jobs.
 	legacyEnroll := env.request(t, http.MethodPost, "/api/v1/runners", env.token, map[string]any{
 		"name": "legacy-r", "os": "linux", "engine_version": "dev", "adapters": []string{"freecad"}, "license_slots": 1, "scope": "global",
 	})
 	var enrolled model.RunnerEnrollment
 	_ = json.Unmarshal(legacyEnroll.Body.Bytes(), &enrolled)
+	if enrolled.Runner.Phase != model.RunnerPhaseOffline {
+		t.Fatalf("POST /runners phase = %q, want offline", enrolled.Runner.Phase)
+	}
 	env.request(t, http.MethodPost, "/api/v1/runner/register", enrolled.Token, map[string]any{
 		"name": "legacy-r", "os": "linux", "engine_version": "dev", "adapters": []string{"freecad"}, "license_slots": 1, "scope": "global",
 	})
@@ -391,9 +419,26 @@ func TestRunnerJoinKeyLifecycleErrorsConcurrencyAndIdempotency(t *testing.T) {
 	if rec = env.request(t, http.MethodGet, "/api/v1/runners/"+strconv.FormatInt(enrolled.Runner.ID, 10), env.token, nil); rec.Code != http.StatusOK {
 		t.Fatalf("GET revoked runner status=%d", rec.Code)
 	}
-	// Reuse name of revoked runner.
-	if rec = env.request(t, http.MethodPost, "/api/v1/runners/join-keys", env.token, map[string]any{"name": "legacy-r", "project_id": nil}); rec.Code != http.StatusCreated {
+	// Reuse name of revoked runner, then revoke while waiting -> phase must be offline (not waiting).
+	rec = env.request(t, http.MethodPost, "/api/v1/runners/join-keys", env.token, map[string]any{"name": "legacy-r", "project_id": nil})
+	if rec.Code != http.StatusCreated {
 		t.Fatalf("reuse revoked name status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var waitingIssue service.RunnerJoinKeyIssue
+	_ = json.Unmarshal(rec.Body.Bytes(), &waitingIssue)
+	rec = env.request(t, http.MethodPost, "/api/v1/runners/"+strconv.FormatInt(waitingIssue.Runner.ID, 10)+"/revoke", env.token, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("revoke waiting runner status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var revokedWaiting model.Runner
+	_ = json.Unmarshal(rec.Body.Bytes(), &revokedWaiting)
+	if revokedWaiting.Phase != model.RunnerPhaseOffline {
+		t.Fatalf("revoked waiting runner response phase = %q, want offline", revokedWaiting.Phase)
+	}
+	rec = env.request(t, http.MethodGet, "/api/v1/runners/"+strconv.FormatInt(waitingIssue.Runner.ID, 10), env.token, nil)
+	_ = json.Unmarshal(rec.Body.Bytes(), &revokedWaiting)
+	if revokedWaiting.Phase != model.RunnerPhaseOffline {
+		t.Fatalf("GET revoked waiting runner phase = %q, want offline", revokedWaiting.Phase)
 	}
 
 	// Verify audit entries exist and never contain raw join keys or tokens.
@@ -440,6 +485,21 @@ func TestRunnerAllPhasesAndPriorityOrder(t *testing.T) {
 		runner model.Runner
 		want   string
 	}{
+		{
+			name:   "revoked beats waiting",
+			runner: model.Runner{JoinExpiresAt: &future, Status: model.RunnerStatusRevoked, Protocol: &protoBad, Check: pending, CurrentJob: job},
+			want:   model.RunnerPhaseOffline,
+		},
+		{
+			name:   "revoked beats join_expired",
+			runner: model.Runner{JoinExpiresAt: &past, Status: model.RunnerStatusRevoked, Protocol: &protoBad, Check: failed, CurrentJob: job},
+			want:   model.RunnerPhaseOffline,
+		},
+		{
+			name:   "revoked_at forces offline even if status is online",
+			runner: model.Runner{JoinExpiresAt: &future, Status: model.RunnerStatusOnline, RevokedAt: &past},
+			want:   model.RunnerPhaseOffline,
+		},
 		{
 			name:   "waiting beats everything",
 			runner: model.Runner{JoinExpiresAt: &future, Status: model.RunnerStatusOffline, Protocol: &protoBad, Check: pending, CurrentJob: job},
@@ -565,5 +625,97 @@ func TestRunnerStorageOriginLocalPathStyleAndVirtualHostS3(t *testing.T) {
 	customSvc := makeSvc(t, objstore.NewS3Presigner(customStore, time.Minute))
 	if origin := customSvc.StorageOrigin(); origin == nil || *origin != fake.URL() {
 		t.Fatalf("custom-port StorageOrigin = %v, want %s", origin, fake.URL())
+	}
+}
+
+func TestLegacySharedTokenCannotReviveRevokedOrTakeOverJoinKeyRunner(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	// Point 1: register with shared token, revoke, then re-register with shared token -> 403 runner_revoked.
+	rec := env.request(t, http.MethodPost, "/api/v1/runner/register", env.runnerToken, map[string]any{
+		"name": "legacy-shared", "os": "linux", "engine_version": "dev",
+		"adapters": []string{"freecad"}, "license_slots": 1, "scope": "global",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("initial legacy register status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var legacy model.Runner
+	_ = json.Unmarshal(rec.Body.Bytes(), &legacy)
+
+	rec = env.request(t, http.MethodPost, "/api/v1/runners/"+strconv.FormatInt(legacy.ID, 10)+"/revoke", env.token, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("revoke legacy runner status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	rec = env.request(t, http.MethodPost, "/api/v1/runner/register", env.runnerToken, map[string]any{
+		"name": "legacy-shared", "os": "linux", "engine_version": "dev",
+		"adapters": []string{"freecad"}, "license_slots": 1, "scope": "global",
+	})
+	if rec.Code != http.StatusForbidden || decodeErrorCode(t, rec) != "runner_revoked" {
+		t.Fatalf("re-register revoked runner with shared token = %d body=%s, want 403 runner_revoked", rec.Code, rec.Body.String())
+	}
+
+	// Admin can still reuse the revoked name with a join key.
+	rec = env.request(t, http.MethodPost, "/api/v1/runners/join-keys", env.token, map[string]any{
+		"name": "legacy-shared", "project_id": nil,
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("admin reuse revoked name via join-key status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var issued service.RunnerJoinKeyIssue
+	_ = json.Unmarshal(rec.Body.Bytes(), &issued)
+	if issued.Runner.Phase != model.RunnerPhaseWaiting {
+		t.Fatalf("new join-key runner phase = %q, want waiting", issued.Runner.Phase)
+	}
+
+	// Point 2: shared token cannot take over a waiting join-key runner -> 409 runner_exists.
+	rec = env.request(t, http.MethodPost, "/api/v1/runner/register", env.runnerToken, map[string]any{
+		"name": "legacy-shared", "os": "linux", "engine_version": "dev",
+		"adapters": []string{"freecad"}, "license_slots": 1, "scope": "global",
+	})
+	if rec.Code != http.StatusConflict || decodeErrorCode(t, rec) != "runner_exists" {
+		t.Fatalf("shared token over waiting join-key runner = %d body=%s, want 409 runner_exists", rec.Code, rec.Body.String())
+	}
+	// The waiting runner stays waiting/offline and its join key still works.
+	reloaded, err := env.service.GetRunner(ctx, env.user, issued.Runner.ID)
+	if err != nil || reloaded.Status != model.RunnerStatusOffline || reloaded.Phase != model.RunnerPhaseWaiting {
+		t.Fatalf("waiting runner was modified: %+v err=%v", reloaded, err)
+	}
+	joinToken := randomRunnerToken(t)
+	rec = env.request(t, http.MethodPost, "/api/v1/runner/join", "", map[string]any{
+		"join_key": issued.JoinKey, "token": joinToken,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("join after refused shared-token register status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// Shared token still cannot take over after the runner has joined.
+	rec = env.request(t, http.MethodPost, "/api/v1/runner/register", env.runnerToken, map[string]any{
+		"name": "legacy-shared", "os": "linux", "engine_version": "dev",
+		"adapters": []string{"freecad"}, "license_slots": 1, "scope": "global",
+	})
+	if rec.Code != http.StatusConflict || decodeErrorCode(t, rec) != "runner_exists" {
+		t.Fatalf("shared token over joined runner = %d body=%s, want 409 runner_exists", rec.Code, rec.Body.String())
+	}
+	// The joined runner can register with its own token.
+	rec = env.request(t, http.MethodPost, "/api/v1/runner/register", joinToken, map[string]any{
+		"os": "linux", "engine_version": "dev", "adapters": []string{"freecad"}, "license_slots": 1,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("joined runner self-register status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// Shared token also cannot take over a fresh (never-revoked) join-key runner.
+	rec = env.request(t, http.MethodPost, "/api/v1/runners/join-keys", env.token, map[string]any{
+		"name": "fresh-join-runner", "project_id": nil,
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create fresh join-key runner status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = env.request(t, http.MethodPost, "/api/v1/runner/register", env.runnerToken, map[string]any{
+		"name": "fresh-join-runner", "os": "linux", "engine_version": "dev",
+		"adapters": []string{"freecad"}, "license_slots": 1, "scope": "global",
+	})
+	if rec.Code != http.StatusConflict || decodeErrorCode(t, rec) != "runner_exists" {
+		t.Fatalf("shared token over fresh join-key runner = %d body=%s, want 409 runner_exists", rec.Code, rec.Body.String())
 	}
 }

@@ -23,8 +23,9 @@ join keys, runner-generated tokens, self-check/protocol gating, and a unified
     hash is stored. Active runner name conflicts return `409 runner_exists`.
   - `POST /api/v1/runners/{id}/join-key` (no body) replaces an existing runner's
     join key, immediately revokes all active credentials and clears its old join
-    key, marks it offline so any running job is recovered under the existing
-    stale-job policy, and does not revoke the runner.
+    key, `last_heartbeat_at`, and check state (`status`, `code`, `detail`,
+    `requested`), marks it offline so any running job is recovered under the
+    existing stale-job policy, and does not revoke the runner.
 - **Unauthenticated join:**
   - `POST /api/v1/runner/join` accepts `{join_key, token}`. The runner generates
     its own `pdp_runner_` token with at least 32 random bytes; PDM validates the
@@ -36,6 +37,10 @@ join keys, runner-generated tokens, self-check/protocol gating, and a unified
 - **Register, heartbeat, and pick gating:**
   - Per-runner credentials may omit `name` and `scope` in
     `POST /api/v1/runner/register`; sent values that differ are still rejected.
+  - Shared-token (`PDM_RUNNER_TOKEN`) registration returns `403 runner_revoked`
+    when no active runner has the name and a revoked runner does, and
+    `409 runner_exists` when the active runner was created with or joined via a
+    join key (`join_expires_at` is set).
   - Optional registration fields: `protocol` (server version `1`), `version`,
     `cad_version`, and `check` (`{status, code, detail}`, `detail` <= 500
     chars). Heartbeats also accept `check`.
@@ -55,10 +60,11 @@ join keys, runner-generated tokens, self-check/protocol gating, and a unified
     (`WHERE state != 'revoked'`) so revoked runner names can be reused while old
     job history stays intact.
   - Runner responses include `phase` (priority: `waiting`, `join_expired`,
-    `offline`, `update_needed`, `checking`, `problem`, `working`, `ready`),
-    `joined_at`, `join_expires_at`, `version`, `cad_version`, `check`,
-    `project`, and `current_job`. `GET /api/v1/runners` also returns
-    `runner_image` (`ghcr.io/parametron-io/parametron-runner:<version|dev>`) and
+    `offline`, `update_needed`, `checking`, `problem`, `working`, `ready`;
+    revoked runners always report `offline`), `joined_at`, `join_expires_at`,
+    `version`, `cad_version`, `check`, `project`, and `current_job`.
+    `GET /api/v1/runners` also returns `runner_image`
+    (`ghcr.io/parametron-io/parametron-runner:<version|dev>`) and
     `storage_origin`.
 - **Security and audit:**
   - Raw join keys and tokens never appear in logs, audit events, errors, or list

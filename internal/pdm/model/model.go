@@ -586,15 +586,18 @@ const (
 
 // ComputeRunnerPhase derives the single Studio phase string in contract priority
 // order: waiting, join_expired, offline, update_needed, checking, problem,
-// working, ready.
+// working, ready. Revoked runners always report offline.
 func ComputeRunnerPhase(r Runner, now time.Time) string {
+	if r.Status == RunnerStatusRevoked || r.RevokedAt != nil {
+		return RunnerPhaseOffline
+	}
 	if r.JoinExpiresAt != nil && r.JoinedAt == nil {
 		if expires, err := time.Parse(time.RFC3339Nano, *r.JoinExpiresAt); err == nil && now.UTC().After(expires) {
 			return RunnerPhaseJoinExpired
 		}
 		return RunnerPhaseWaiting
 	}
-	if r.Status == RunnerStatusStale || r.Status == RunnerStatusOffline || r.Status == RunnerStatusRevoked {
+	if r.Status == RunnerStatusStale || r.Status == RunnerStatusOffline {
 		return RunnerPhaseOffline
 	}
 	if r.Protocol != nil && *r.Protocol != RunnerProtocolVersion {

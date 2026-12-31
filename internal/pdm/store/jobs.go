@@ -103,13 +103,17 @@ func (s *Store) RegisterRunner(ctx context.Context, params RegisterRunnerParams)
 	var runnerID int64
 	var existingState string
 	var existingRevoked sql.NullString
+	var existingJoinExpires sql.NullString
 	auditAction := "runner.registered"
-	err = tx.QueryRowContext(ctx, `SELECT id, state, revoked_at FROM runners WHERE name = ? AND state != 'revoked'`, params.Name).Scan(&runnerID, &existingState, &existingRevoked)
+	err = tx.QueryRowContext(ctx, `SELECT id, state, revoked_at, join_expires_at FROM runners WHERE name = ? AND state != 'revoked'`, params.Name).Scan(&runnerID, &existingState, &existingRevoked, &existingJoinExpires)
 	switch {
 	case err == nil:
 		auditAction = "runner.updated"
 		if existingState == model.RunnerStatusRevoked || existingRevoked.Valid {
 			return model.Runner{}, model.ErrRunnerRevoked
+		}
+		if !params.KeepExistingToken && existingJoinExpires.Valid && strings.TrimSpace(existingJoinExpires.String) != "" {
+			return model.Runner{}, model.ErrRunnerExists
 		}
 		if params.KeepExistingToken {
 			if _, err := tx.ExecContext(ctx,
@@ -137,6 +141,16 @@ func (s *Store) RegisterRunner(ctx context.Context, params RegisterRunnerParams)
 			}
 		}
 	case errors.Is(err, sql.ErrNoRows):
+		if !params.KeepExistingToken {
+			var revokedExists int
+			revErr := tx.QueryRowContext(ctx, `SELECT 1 FROM runners WHERE name = ? AND state = 'revoked' LIMIT 1`, params.Name).Scan(&revokedExists)
+			if revErr == nil {
+				return model.Runner{}, model.ErrRunnerRevoked
+			}
+			if !errors.Is(revErr, sql.ErrNoRows) {
+				return model.Runner{}, fmt.Errorf("check revoked runner by name: %w", revErr)
+			}
+		}
 		result, err := tx.ExecContext(ctx,
 			`INSERT INTO runners (project_id, name, token_hash, os, engine_version, adapters_json, capabilities_json, license_slots_json,
 			                     status, state, last_heartbeat_at, state_changed_at, created_at)
