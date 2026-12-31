@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"os/user"
@@ -38,12 +39,18 @@ func resolveJobUser(name string) (*jobUser, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid uid for job-user %q: %w", trimmed, err)
 	}
+	if uid > math.MaxInt32 {
+		return nil, fmt.Errorf("uid for job-user %q exceeds maximum supported value", trimmed)
+	}
 	if uid == 0 {
 		return nil, errors.New("job-user must not be root")
 	}
 	gid, err := strconv.ParseUint(u.Gid, 10, 32)
 	if err != nil {
 		return nil, fmt.Errorf("invalid gid for job-user %q: %w", trimmed, err)
+	}
+	if gid > math.MaxInt32 {
+		return nil, fmt.Errorf("gid for job-user %q exceeds maximum supported value", trimmed)
 	}
 	return &jobUser{
 		Username: u.Username,
@@ -55,6 +62,9 @@ func resolveJobUser(name string) (*jobUser, error) {
 func chownTree(root string, u *jobUser) error {
 	if u == nil {
 		return nil
+	}
+	if u.UID > math.MaxInt32 || u.GID > math.MaxInt32 {
+		return fmt.Errorf("job-user %q uid/gid out of range", u.Username)
 	}
 	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {

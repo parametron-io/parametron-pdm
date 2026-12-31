@@ -301,9 +301,16 @@ func TestJoinNewKeyOverOldDataLostAnswerAndFullDisk(t *testing.T) {
 		w.WriteHeader(http.StatusConflict)
 		_, _ = w.Write([]byte(`{"error":{"code":"join_key_used","message":"already used"}}`))
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	ml, lines := testMessageLog(time.Now)
+	baseEmit := ml.emit
+	ml.emit = func(msg string) {
+		baseEmit(msg)
+		if msg == msgKeyInvalidOrUsed {
+			cancel()
+		}
+	}
 	wRefuse := NewWorker(Config{
 		PDMURL: refuseSrv.URL, JoinKey: "join-33333-33333-33333-33333", DataDir: dataDir, WorkDir: workDir,
 		Name: "r1", OS: "linux", EngineVersion: "dev", Adapters: []string{"freecad"}, Capabilities: []string{"engine"},
