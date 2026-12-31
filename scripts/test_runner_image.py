@@ -688,9 +688,12 @@ def check_dns_restart(harness: Harness) -> None:
             label="DNS restart runner",
         )
         container_id = docker("inspect", "-f", "{{.Id}}", runner_name)
-        restarts_before = int(docker("inspect", "-f", "{{.RestartCount}}", runner_name))
-        # Remove the server name from the runner's network so DNS says "name not found".
+        # Restart the joined runner with its server name no longer resolvable so
+        # the fresh process starts with stale DNS settings as after a computer restart.
+        docker("stop", runner_name)
         docker("network", "disconnect", dns_network, server_name)
+        restarts_before = int(docker("inspect", "-f", "{{.RestartCount}}", runner_name))
+        docker("start", runner_name)
         deadline = time.time() + 200
         restarts = restarts_before
         while time.time() < deadline:
@@ -698,8 +701,15 @@ def check_dns_restart(harness: Harness) -> None:
             if restarts > restarts_before:
                 break
             time.sleep(1)
-        require(restarts > restarts_before,
-                "runner did not exit and restart after its server name was not found for 2 minutes")
+        if restarts <= restarts_before:
+            diagnostics = subprocess.run(
+                ["docker", "logs", "--tail", "60", runner_name],
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30, check=False,
+            ).stdout
+            raise CheckError(
+                "runner did not exit and restart after its server name was not found for 2 minutes\n"
+                + diagnostics
+            )
         require(docker("inspect", "-f", "{{.Id}}", runner_name) == container_id,
                 "Docker replaced the runner container instead of restarting it")
         completed = subprocess.run(
