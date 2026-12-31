@@ -29,13 +29,17 @@ func (e *APIError) Error() string {
 
 // RegistrationRequest is the runner registration payload.
 type RegistrationRequest struct {
-	Name          string   `json:"name"`
-	OS            string   `json:"os"`
-	EngineVersion string   `json:"engine_version"`
-	Adapters      []string `json:"adapters"`
-	Capabilities  []string `json:"capabilities,omitempty"`
-	LicenseSlots  int      `json:"license_slots"`
-	Scope         string   `json:"scope"`
+	Name          string             `json:"name,omitempty"`
+	OS            string             `json:"os"`
+	EngineVersion string             `json:"engine_version"`
+	Adapters      []string           `json:"adapters"`
+	Capabilities  []string           `json:"capabilities,omitempty"`
+	LicenseSlots  int                `json:"license_slots"`
+	Scope         string             `json:"scope,omitempty"`
+	Protocol      *int               `json:"protocol,omitempty"`
+	Version       string             `json:"version,omitempty"`
+	CADVersion    string             `json:"cad_version,omitempty"`
+	Check         *model.RunnerCheck `json:"check,omitempty"`
 }
 
 // Registration is the PDM runner registration response.
@@ -52,6 +56,19 @@ type Registration struct {
 	StateChangedAt  string   `json:"state_changed_at,omitempty"`
 	CreatedAt       string   `json:"created_at"`
 	RunnerToken     string   `json:"runner_token,omitempty"`
+	StorageOrigin   *string  `json:"storage_origin,omitempty"`
+}
+
+// JoinResponse is the PDM response for POST /api/v1/runner/join.
+type JoinResponse struct {
+	RunnerID int64  `json:"runner_id"`
+	Name     string `json:"name"`
+	Scope    string `json:"scope"`
+}
+
+// HeartbeatResponse is the PDM response for POST /api/v1/runner/heartbeat.
+type HeartbeatResponse struct {
+	CheckRequested bool `json:"check_requested"`
 }
 
 // WorkspaceFile is one file to download into the job workspace.
@@ -196,6 +213,16 @@ func (c *Client) httpClient() *http.Client {
 	return &http.Client{}
 }
 
+// Join exchanges a one-time join key and runner-generated token with PDM.
+func (c *Client) Join(ctx context.Context, joinKey, token string) (JoinResponse, error) {
+	var response JoinResponse
+	payload := map[string]any{"join_key": joinKey, "token": token}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/runner/join", "", payload, &response); err != nil {
+		return JoinResponse{}, err
+	}
+	return response, nil
+}
+
 // Register registers or updates this runner on PDM.
 func (c *Client) Register(ctx context.Context, request RegistrationRequest) (Registration, error) {
 	var registration Registration
@@ -207,8 +234,21 @@ func (c *Client) Register(ctx context.Context, request RegistrationRequest) (Reg
 
 // Heartbeat reports runner liveness.
 func (c *Client) Heartbeat(ctx context.Context, runnerID int64) error {
+	_, err := c.HeartbeatWithCheck(ctx, runnerID, nil)
+	return err
+}
+
+// HeartbeatWithCheck reports runner liveness and an optional self-check result.
+func (c *Client) HeartbeatWithCheck(ctx context.Context, runnerID int64, check *model.RunnerCheck) (HeartbeatResponse, error) {
 	payload := map[string]any{"runner_id": runnerID}
-	return c.doJSON(ctx, http.MethodPost, "/api/v1/runner/heartbeat", c.Token, payload, nil)
+	if check != nil {
+		payload["check"] = check
+	}
+	var response HeartbeatResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/runner/heartbeat", c.Token, payload, &response); err != nil {
+		return HeartbeatResponse{}, err
+	}
+	return response, nil
 }
 
 // Pick requests one assignable job for this runner.

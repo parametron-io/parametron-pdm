@@ -74,6 +74,10 @@ type genericWorkspace struct {
 }
 
 func prepareGenericWorkspace(ctx context.Context, client *Client, job *PickedJob, workDir string) (*genericWorkspace, *Completion) {
+	return prepareGenericWorkspaceForUser(ctx, client, job, workDir, nil)
+}
+
+func prepareGenericWorkspaceForUser(ctx context.Context, client *Client, job *PickedJob, workDir string, user *jobUser) (*genericWorkspace, *Completion) {
 	if job == nil {
 		failure := failureCompletion(1, "invalid_job", "job is required", "")
 		return nil, &failure
@@ -82,7 +86,8 @@ func prepareGenericWorkspace(ctx context.Context, client *Client, job *PickedJob
 		failure := failureCompletion(1, "workspace_prepare_failed", "runner work directory is not configured", "")
 		return nil, &failure
 	}
-	jobDir := filepath.Join(workDir, "jobs", strconv.FormatInt(job.ID, 10))
+	jobsDir := filepath.Join(workDir, "jobs")
+	jobDir := filepath.Join(jobsDir, strconv.FormatInt(job.ID, 10))
 	workspace := filepath.Join(jobDir, "workspace")
 	tempDir := filepath.Join(jobDir, genericTempDirName)
 	homeDir := filepath.Join(jobDir, genericHomeDirName)
@@ -90,8 +95,22 @@ func prepareGenericWorkspace(ctx context.Context, client *Client, job *PickedJob
 		failure := failureCompletion(1, "workspace_prepare_failed", "failed to clean job directory", "")
 		return nil, &failure
 	}
+	dirPerm := os.FileMode(0o755)
+	if user != nil {
+		dirPerm = 0o750
+	}
+	if err := os.MkdirAll(jobsDir, 0o755); err != nil {
+		failure := failureCompletion(1, "workspace_prepare_failed", "failed to create jobs directory", "")
+		return nil, &failure
+	}
+	if user != nil {
+		if err := os.Chmod(jobsDir, 0o711); err != nil {
+			failure := failureCompletion(1, "workspace_prepare_failed", "failed to set jobs directory permissions", "")
+			return nil, &failure
+		}
+	}
 	for _, dir := range []string{workspace, tempDir, homeDir} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, dirPerm); err != nil {
 			_ = os.RemoveAll(jobDir)
 			failure := failureCompletion(1, "workspace_prepare_failed", "failed to create job directories", "")
 			return nil, &failure
@@ -108,6 +127,14 @@ func prepareGenericWorkspace(ctx context.Context, client *Client, job *PickedJob
 		}
 		failure := failureCompletion(1, code, err.Error(), "")
 		return nil, &failure
+	}
+	if user != nil {
+		_ = os.Chmod(jobDir, 0o750)
+		if err := chownTree(jobDir, user); err != nil {
+			_ = os.RemoveAll(jobDir)
+			failure := failureCompletion(1, "workspace_prepare_failed", "failed to set job directory owner", "")
+			return nil, &failure
+		}
 	}
 	return &genericWorkspace{
 		JobDir: jobDir, Workspace: workspace, TempDir: tempDir, HomeDir: homeDir,
@@ -185,13 +212,17 @@ func buildShellEnvironment(ws *genericWorkspace, declared map[string]string) []s
 }
 
 func executeBoundedCommand(ctx context.Context, command *exec.Cmd, timeout time.Duration) (int, string, string, error) {
+	return executeBoundedCommandForUser(ctx, command, timeout, nil)
+}
+
+func executeBoundedCommandForUser(ctx context.Context, command *exec.Cmd, timeout time.Duration, user *jobUser) (int, string, string, error) {
 	if timeout <= 0 {
 		timeout = DefaultJobTimeout
 	}
 	logCapture := newBoundedLogBuffer(maxCapturedLogBytes)
 	command.Stdout = logCapture
 	command.Stderr = logCapture
-	prepareProcessGroup(command)
+	prepareProcessGroupForUser(command, user)
 	if err := command.Start(); err != nil {
 		return -1, "start_failed", "", err
 	}

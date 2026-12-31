@@ -117,6 +117,11 @@ func newPDMEnv(t *testing.T) *pdmEnv {
 
 func writeFakeEngine(t *testing.T) string {
 	t.Helper()
+	return writeFakeEngineMode(t, "success", "")
+}
+
+func writeFakeEngineMode(t *testing.T, mode, pidFile string) string {
+	t.Helper()
 	stepContent := []byte("step-bytes\n")
 	sum := sha256.Sum256(stepContent)
 	digest := hex.EncodeToString(sum[:])
@@ -131,11 +136,12 @@ while [ "$#" -gt 0 ]; do
     *) shift ;;
   esac
 done
-mode="${FAKE_ENGINE_MODE:-success}"
+mode=%q
+pid_file=%q
 case "$mode" in
   fail) echo "engine failed" >&2; exit 7 ;;
   timeout|slow)
-    if [ -n "${FAKE_ENGINE_PID_FILE:-}" ]; then echo $$ > "$FAKE_ENGINE_PID_FILE"; fi
+    if [ -n "$pid_file" ]; then echo $$ > "$pid_file"; fi
     echo "engine running"; sleep 5 ;;
   missing_report) echo "no report"; exit 0 ;;
 esac
@@ -150,7 +156,7 @@ EOF
 cp "$out/run-fixed/prm.report.json" "$out/run-fixed/parametron-record-package/raw/prm.report.json"
 printf '{"family":"execution","version":"1.0","recordKey":"engine-run:test","identity":{"ID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Algorithm":"sha256-canonical-json-v1","Family":"execution","Version":"1.0"},"provenance":{},"execution":{"outcome":"succeeded"},"jobs":[],"relatedRecords":{}}\n' > "$out/run-fixed/parametron-record-package/records/prm.execution-record.json"
 printf '{"schemaVersion":"1.0","packageKey":"test","layoutVersion":"1.0","ownership":{"producer":"engine","localOutputEmitter":"engine","ingestionTarget":"pdm-server","durableStorageOwner":"pdm-server"},"records":[{"family":"execution","contractPath":"records/prm.execution-record.json","recordKey":"engine-run:test","identityId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],"rawEvidence":[{"contractPath":"raw/prm.report.json"}]}\n' > "$out/run-fixed/parametron-record-package/prm.record-package.json"
-`, digest, len(stepContent))
+`, mode, pidFile, digest, len(stepContent))
 	path := filepath.Join(t.TempDir(), "fake-engine")
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatalf("write fake engine: %v", err)
@@ -227,9 +233,8 @@ func TestWorkerExecutesEngineJobEndToEnd(t *testing.T) {
 
 func TestWorkerReportsEngineFailure(t *testing.T) {
 	env := newPDMEnv(t)
-	t.Setenv("FAKE_ENGINE_MODE", "fail")
 	job := createJob(t, env)
-	cfg := workerConfig(env, writeFakeEngine(t), filepath.Join(t.TempDir(), "work"))
+	cfg := workerConfig(env, writeFakeEngineMode(t, "fail", ""), filepath.Join(t.TempDir(), "work"))
 	if err := runner.NewWorker(cfg).Run(context.Background()); err != nil {
 		t.Fatalf("worker run: %v", err)
 	}
@@ -247,9 +252,8 @@ func TestWorkerReportsEngineFailure(t *testing.T) {
 
 func TestWorkerReportsTimeout(t *testing.T) {
 	env := newPDMEnv(t)
-	t.Setenv("FAKE_ENGINE_MODE", "slow")
 	job := createJob(t, env)
-	cfg := workerConfig(env, writeFakeEngine(t), filepath.Join(t.TempDir(), "work"))
+	cfg := workerConfig(env, writeFakeEngineMode(t, "slow", ""), filepath.Join(t.TempDir(), "work"))
 	cfg.JobTimeout = 200 * time.Millisecond
 	started := time.Now()
 	if err := runner.NewWorker(cfg).Run(context.Background()); err != nil {
@@ -269,9 +273,8 @@ func TestWorkerReportsTimeout(t *testing.T) {
 
 func TestWorkerReportsInvalidEngineOutput(t *testing.T) {
 	env := newPDMEnv(t)
-	t.Setenv("FAKE_ENGINE_MODE", "missing_report")
 	job := createJob(t, env)
-	cfg := workerConfig(env, writeFakeEngine(t), filepath.Join(t.TempDir(), "work"))
+	cfg := workerConfig(env, writeFakeEngineMode(t, "missing_report", ""), filepath.Join(t.TempDir(), "work"))
 	if err := runner.NewWorker(cfg).Run(context.Background()); err != nil {
 		t.Fatalf("worker run: %v", err)
 	}

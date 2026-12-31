@@ -28,6 +28,7 @@ var errWorkspacePath = errors.New("invalid workspace path")
 type EngineExecutor struct {
 	EngineBin string
 	Client    *Client
+	JobUser   *jobUser
 }
 
 type engineReport struct {
@@ -68,18 +69,32 @@ func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir str
 	if timeout <= 0 {
 		timeout = DefaultJobTimeout
 	}
-	jobDir := filepath.Join(workDir, "jobs", strconv.FormatInt(job.ID, 10))
+	jobsDir := filepath.Join(workDir, "jobs")
+	jobDir := filepath.Join(jobsDir, strconv.FormatInt(job.ID, 10))
 	workspace := filepath.Join(jobDir, "workspace")
 	outputDir := filepath.Join(jobDir, "output")
+	tempDir := filepath.Join(jobDir, genericTempDirName)
+	homeDir := filepath.Join(jobDir, genericHomeDirName)
 	if err := os.RemoveAll(jobDir); err != nil {
 		return failureCompletion(1, "workspace_prepare_failed", "failed to clean job directory", "")
 	}
 	defer func() { _ = os.RemoveAll(jobDir) }()
-	if err := os.MkdirAll(workspace, 0o755); err != nil {
-		return failureCompletion(1, "workspace_prepare_failed", "failed to create workspace directory", "")
+	dirPerm := os.FileMode(0o755)
+	if e.JobUser != nil {
+		dirPerm = 0o750
 	}
-	if err := os.MkdirAll(outputDir, 0o755); err != nil {
-		return failureCompletion(1, "workspace_prepare_failed", "failed to create output directory", "")
+	if err := os.MkdirAll(jobsDir, 0o755); err != nil {
+		return failureCompletion(1, "workspace_prepare_failed", "failed to create jobs directory", "")
+	}
+	if e.JobUser != nil {
+		if err := os.Chmod(jobsDir, 0o711); err != nil {
+			return failureCompletion(1, "workspace_prepare_failed", "failed to set jobs directory permissions", "")
+		}
+	}
+	for _, dir := range []string{workspace, outputDir, tempDir, homeDir} {
+		if err := os.MkdirAll(dir, dirPerm); err != nil {
+			return failureCompletion(1, "workspace_prepare_failed", "failed to create job directory", "")
+		}
 	}
 
 	client := e.Client
@@ -93,12 +108,18 @@ func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir str
 		}
 		return failureCompletion(1, code, err.Error(), "")
 	}
+	if e.JobUser != nil {
+		_ = os.Chmod(jobDir, 0o750)
+		if err := chownTree(jobDir, e.JobUser); err != nil {
+			return failureCompletion(1, "workspace_prepare_failed", "failed to set job directory owner", "")
+		}
+	}
 
 	entryPath := filepath.Join(workspace, "prm.project.json")
 	command := exec.Command(e.EngineBin, "--project", entryPath, "--out", outputDir)
 	command.Dir = workspace
-	command.Env = os.Environ()
-	prepareProcessGroup(command)
+	command.Env = buildEngineEnvironment(homeDir, tempDir)
+	prepareProcessGroupForUser(command, e.JobUser)
 	var logBuffer bytes.Buffer
 	command.Stdout = &logBuffer
 	command.Stderr = &logBuffer

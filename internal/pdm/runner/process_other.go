@@ -2,9 +2,32 @@
 
 package runner
 
-import "os/exec"
+import (
+	"errors"
+	"os/exec"
+)
+
+type jobUser struct {
+	Username string
+	UID      uint32
+	GID      uint32
+}
+
+func isRoot() bool {
+	return false
+}
+
+func resolveJobUser(name string) (*jobUser, error) {
+	return nil, errors.New("job-user is only supported on Unix systems")
+}
+
+func chownTree(root string, u *jobUser) error {
+	return nil
+}
 
 func prepareProcessGroup(cmd *exec.Cmd) {}
+
+func prepareProcessGroupForUser(cmd *exec.Cmd, u *jobUser) {}
 
 func killProcessGroup(cmd *exec.Cmd) {
 	if cmd == nil || cmd.Process == nil {

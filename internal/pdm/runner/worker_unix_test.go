@@ -18,11 +18,9 @@ import (
 
 func TestWorkerCancellationReportsCanceledAndKillsProcessGroup(t *testing.T) {
 	env := newPDMEnv(t)
-	t.Setenv("FAKE_ENGINE_MODE", "slow")
 	pidFile := filepath.Join(t.TempDir(), "engine.pid")
-	t.Setenv("FAKE_ENGINE_PID_FILE", pidFile)
 	job := createJob(t, env)
-	cfg := workerConfig(env, writeFakeEngine(t), filepath.Join(t.TempDir(), "work"))
+	cfg := workerConfig(env, writeFakeEngineMode(t, "slow", pidFile), filepath.Join(t.TempDir(), "work"))
 	cfg.JobTimeout = 10 * time.Second
 
 	ctx, cancel := context.WithCancel(context.Background())
