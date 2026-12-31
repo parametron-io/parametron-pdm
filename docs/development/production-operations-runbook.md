@@ -353,6 +353,17 @@ Secret rules:
    Runner accepts its bearer token through `--token`; there is no
    `--token-file`/runner env-file parser in `parametron-runner` itself, so the
    service manager must expand the protected environment variable as shown.
+   For join-key onboarding (ADR 0059), start `parametron-runner` with
+   `PARAMETRON_SERVER` and `PARAMETRON_JOIN_KEY` (plus optional
+   `PARAMETRON_ALLOW_COMMANDS=true` to enable `shell` jobs and
+   `PARAMETRON_RUNNER_DATA` to override `./runner-data`). The runner stores its
+   generated token and state with mode `0600` inside the `0700` data directory,
+   checks `storage_origin` (when set) and `parametron-freecad smoke`, and runs
+   Engine and shell jobs with a restricted environment. When started as root,
+   pass `--job-user <user>` so jobs execute as a non-root user that cannot read
+   the data directory or runner environment. Legacy `--token` mode remains
+   available with unchanged defaults.
+
    `--once` runs one register/heartbeat/pick cycle and exits. Engine is invoked
    as `<engine-bin> --project <workspace>/prm.project.json --out <output-dir>`
    inside the job workspace; Runner owns timeouts, process-group cancellation,

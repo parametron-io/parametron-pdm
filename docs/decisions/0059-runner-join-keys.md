@@ -70,6 +70,41 @@ join keys, runner-generated tokens, self-check/protocol gating, and a unified
   - Raw join keys and tokens never appear in logs, audit events, errors, or list
     responses. Audits record `runner.join_key_created`, `runner.joined`, and
     `runner.check_requested`.
+- **Runner onboarding, self-check, and isolation (#133):**
+  - Environment variables: `PARAMETRON_SERVER`, `PARAMETRON_JOIN_KEY`,
+    `PARAMETRON_ALLOW_COMMANDS` (`true` adds `shell`; default `engine` only),
+    and `PARAMETRON_RUNNER_DATA` (default `./runner-data`). CLI flags win over
+    environment variables, and legacy `--token` mode keeps its existing defaults
+    and behavior.
+  - On a new join key (different SHA-256 hash from the saved state), the runner
+    generates a `pdp_runner_` token, writes `pending-join.json` atomically with
+    mode `0600`, calls `POST /api/v1/runner/join`, and only on success replaces
+    `state.json` (mode `0600`) with `{server, token, runner_id, join_key_hash}`.
+    Lost join responses reuse `pending-join.json` idempotently. A changed
+    `PARAMETRON_SERVER` without a new key is saved only after registration
+    succeeds.
+  - Runner runs self-checks after joining, at every start, and whenever a
+    heartbeat response returns `check_requested: true`: optional `HEAD` reachability
+    against `storage_origin` without following redirects (any HTTP response
+    counts as reached), followed by `parametron-freecad smoke` (`status: ok`
+    within 60s; `freecadVersion` sent as `cad_version`). On failed checks, the
+    runner takes no jobs, heartbeats every 5s, and retries the check every 1m.
+  - One-line status/error messages are logged without keys or tokens, repeated
+    only when changed or every 10 minutes. Connection/certificate errors (at
+    startup or while running) back off exponentially up to 1m, suppress repeat
+    heartbeat warnings, and log `Connected to ... Ready for work.` again when
+    the server returns; refused keys/tokens keep the runner running and retry
+    every 1m.
+  - Both `EngineExecutor` and `ShellExecutor` run with a minimal allowed
+    environment (`PATH`, `HOME`, `TMPDIR`, `LANG`; Engine also forwards
+    `PARAMETRON_FREECAD_RUNTIME` and `PARAMETRON_FREECAD_BIN` when set; shell
+    also accepts declared non-reserved variables). When started as root with
+    `--job-user`, the runner executes jobs as that non-root user with job
+    directories owned by it so jobs cannot read the `0700`/`0600` data directory
+    or `/proc/<runner-pid>/environ`. Everything a job has written (report,
+    record package, artifacts, and upload re-opens) is read through
+    `os.OpenRoot` on the job folder and must be a regular file, rejecting
+    symlinks escaping the job folder.
 - **Boundaries:** Signed URLs, direct runner-to-S3 transfers (ADRs 0002/0026),
   existing enrollment/credential endpoints, and legacy shared-token compatibility
-  remain unchanged.
+  remain unchanged. The runner opens no listening port.

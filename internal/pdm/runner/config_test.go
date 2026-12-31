@@ -55,7 +55,6 @@ func TestParseOverrides(t *testing.T) {
 
 func TestParseRejectsInvalidConfig(t *testing.T) {
 	cases := [][]string{
-		{},
 		{"--token", "  "},
 		{"--token", "t", "--pdm-url", "not-a-url"},
 		{"--token", "t", "--name", "bad name!"},
@@ -75,6 +74,52 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 		if _, err := Parse(args, &bytes.Buffer{}); err == nil {
 			t.Fatalf("expected error for args %v", args)
 		}
+	}
+}
+
+func TestParseEnvVarsAndCLIPrecedence(t *testing.T) {
+	// Join mode defaults: only engine capability, ./runner-data data dir.
+	t.Setenv("PARAMETRON_SERVER", "https://pdm.example.com")
+	t.Setenv("PARAMETRON_JOIN_KEY", "join-abcde-fghjk-mnpqr-stuvw")
+	t.Setenv("PARAMETRON_ALLOW_COMMANDS", "")
+	t.Setenv("PARAMETRON_RUNNER_DATA", "")
+	cfg, err := Parse(nil, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("Parse join env: %v", err)
+	}
+	if cfg.PDMURL != "https://pdm.example.com" || cfg.JoinKey != "join-abcde-fghjk-mnpqr-stuvw" ||
+		cfg.DataDir != DefaultDataDir || len(cfg.Capabilities) != 1 || cfg.Capabilities[0] != "engine" || !cfg.usesJoinMode {
+		t.Fatalf("unexpected join env cfg: %+v", cfg)
+	}
+
+	// PARAMETRON_ALLOW_COMMANDS=true adds shell; PARAMETRON_RUNNER_DATA overrides dir.
+	t.Setenv("PARAMETRON_ALLOW_COMMANDS", "true")
+	t.Setenv("PARAMETRON_RUNNER_DATA", "/var/lib/my-runner")
+	cfg, err = Parse(nil, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("Parse allow commands: %v", err)
+	}
+	if cfg.DataDir != "/var/lib/my-runner" || len(cfg.Capabilities) != 2 || cfg.Capabilities[0] != "engine" || cfg.Capabilities[1] != "shell" {
+		t.Fatalf("unexpected allow-commands cfg: %+v", cfg)
+	}
+
+	// CLI flags win over env vars.
+	cfg, err = Parse([]string{"--pdm-url", "https://cli.example.com", "--capabilities", "engine", "--job-user", "nobody"}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("Parse CLI overrides env: %v", err)
+	}
+	if cfg.PDMURL != "https://cli.example.com" || len(cfg.Capabilities) != 1 || cfg.Capabilities[0] != "engine" || cfg.JobUser != "nobody" {
+		t.Fatalf("CLI did not win over env: %+v", cfg)
+	}
+
+	// Legacy --token keeps default engine,shell when PARAMETRON_ALLOW_COMMANDS is unset.
+	t.Setenv("PARAMETRON_ALLOW_COMMANDS", "")
+	cfg, err = Parse([]string{"--token", "tok"}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("Parse legacy with env: %v", err)
+	}
+	if cfg.usesJoinMode || len(cfg.Capabilities) != 2 || cfg.Capabilities[0] != "engine" || cfg.Capabilities[1] != "shell" || cfg.PDMURL != "https://pdm.example.com" {
+		t.Fatalf("unexpected legacy cfg with env: %+v", cfg)
 	}
 }
 

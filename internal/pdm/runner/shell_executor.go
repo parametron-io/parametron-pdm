@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 type ShellExecutor struct {
 	Client      *Client
 	Interpreter string
+	JobUser     *jobUser
 }
 
 func (e *ShellExecutor) RunJob(ctx context.Context, job *PickedJob, workDir string, timeout time.Duration) Completion {
@@ -25,11 +27,16 @@ func (e *ShellExecutor) RunJob(ctx context.Context, job *PickedJob, workDir stri
 		return failureCompletion(1, "invalid_job", "job is required", "")
 	}
 	definition := job.JobDefinition
-	ws, failure := prepareGenericWorkspace(ctx, client, job, workDir)
+	ws, failure := prepareGenericWorkspaceForUser(ctx, client, job, workDir, e.JobUser)
 	if failure != nil {
 		return *failure
 	}
 	defer ws.cleanup()
+	jobRoot, err := os.OpenRoot(ws.JobDir)
+	if err != nil {
+		return failureCompletion(1, "workspace_prepare_failed", "failed to open job directory root", "")
+	}
+	defer jobRoot.Close()
 	workingDir, _, err := resolveWorkingDirectory(ws.Workspace, definition.WorkingDirectory)
 	if err != nil {
 		if errors.Is(err, errWorkingDirectoryMissing) {
@@ -53,14 +60,14 @@ func (e *ShellExecutor) RunJob(ctx context.Context, job *PickedJob, workDir stri
 	}
 	command.Dir = workingDir
 	command.Env = buildShellEnvironment(ws, definition.Environment)
-	exitCode, outcome, logTail, startErr := executeBoundedCommand(ctx, command, effectiveJobTimeout(timeout, definition))
+	exitCode, outcome, logTail, startErr := executeBoundedCommandForUser(ctx, command, effectiveJobTimeout(timeout, definition), e.JobUser)
 	if startErr != nil {
 		return failureCompletion(-1, "shell_start_failed", "failed to start shell process", "")
 	}
 	if failure := classifyGenericProcessOutcome("shell", exitCode, outcome, logTail); failure != nil {
 		return *failure
 	}
-	artifacts, failure := collectJobArtifacts(ws.Workspace, definition.Artifacts)
+	artifacts, failure := collectJobArtifactsInRoot(jobRoot, "workspace", definition.Artifacts)
 	if failure != nil {
 		failure.Failure.LogTail = logTail
 		return *failure

@@ -28,6 +28,7 @@ const (
 	DefaultShellInterpreter  = "/bin/sh"
 	DefaultContainerRuntime  = "docker"
 	DefaultWorkDir           = "./runner-work"
+	DefaultDataDir           = "./runner-data"
 	DefaultPollInterval      = 2 * time.Second
 	DefaultHeartbeatInterval = 30 * time.Second
 	DefaultJobTimeout        = 10 * time.Minute
@@ -37,6 +38,9 @@ const (
 type Config struct {
 	PDMURL            string
 	Token             string
+	JoinKey           string
+	DataDir           string
+	JobUser           string
 	Name              string
 	OS                string
 	EngineVersion     string
@@ -56,9 +60,14 @@ type Config struct {
 	TransferIdleTimeout time.Duration
 	Once                bool
 	Help                bool
+
+	// usesJoinMode is true when the runner was started without --token (using
+	// PARAMETRON_JOIN_KEY and/or saved state in DataDir).
+	usesJoinMode bool
 }
 
-// Parse parses runner command-line arguments.
+// Parse parses runner command-line arguments and environment variables.
+// Command-line flags win over environment variables.
 func Parse(args []string, output io.Writer) (Config, error) {
 	defaultName, err := os.Hostname()
 	if err != nil || strings.TrimSpace(defaultName) == "" {
@@ -68,6 +77,7 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	capabilitiesDefault := DefaultCapabilities
 	cfg := Config{
 		PDMURL:              DefaultPDMURL,
+		DataDir:             DefaultDataDir,
 		Name:                defaultName,
 		OS:                  runtime.GOOS,
 		EngineVersion:       DefaultEngineVersion,
@@ -86,7 +96,8 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	flags := flag.NewFlagSet("parametron-runner", flag.ContinueOnError)
 	flags.SetOutput(output)
 	flags.StringVar(&cfg.PDMURL, "pdm-url", cfg.PDMURL, "PDM server base URL")
-	flags.StringVar(&cfg.Token, "token", "", "Runner bearer token (required)")
+	flags.StringVar(&cfg.Token, "token", "", "Runner bearer token")
+	flags.StringVar(&cfg.JobUser, "job-user", "", "Unix user to run jobs as when runner starts as root")
 	flags.StringVar(&cfg.Name, "name", cfg.Name, "Runner worker name")
 	flags.StringVar(&cfg.OS, "os", cfg.OS, "Runner operating system label")
 	flags.StringVar(&cfg.EngineVersion, "engine-version", cfg.EngineVersion, "Installed Engine version")
@@ -115,9 +126,50 @@ func Parse(args []string, output io.Writer) (Config, error) {
 		return Config{}, errors.New("unexpected arguments: " + strings.Join(flags.Args(), " "))
 	}
 
+	explicit := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) {
+		explicit[f.Name] = true
+	})
+
+	envServer := strings.TrimSpace(os.Getenv("PARAMETRON_SERVER"))
+	envJoinKey := strings.TrimSpace(os.Getenv("PARAMETRON_JOIN_KEY"))
+	envAllowCommands := strings.TrimSpace(os.Getenv("PARAMETRON_ALLOW_COMMANDS"))
+	envDataDir := strings.TrimSpace(os.Getenv("PARAMETRON_RUNNER_DATA"))
+
+	if envDataDir != "" {
+		cfg.DataDir = envDataDir
+	}
+
+	if explicit["token"] {
+		cfg.usesJoinMode = false
+		if !explicit["pdm-url"] && envServer != "" {
+			cfg.PDMURL = envServer
+		}
+		if !explicit["capabilities"] && envAllowCommands != "" {
+			if strings.EqualFold(envAllowCommands, "true") {
+				capabilitiesDefault = "engine,shell"
+			} else {
+				capabilitiesDefault = "engine"
+			}
+		}
+	} else {
+		cfg.usesJoinMode = true
+		cfg.JoinKey = envJoinKey
+		if !explicit["pdm-url"] {
+			cfg.PDMURL = envServer
+		}
+		if !explicit["capabilities"] {
+			if strings.EqualFold(envAllowCommands, "true") {
+				capabilitiesDefault = "engine,shell"
+			} else {
+				capabilitiesDefault = "engine"
+			}
+		}
+	}
+
 	cfg.Adapters = parseAdapters(adaptersDefault)
 	cfg.Capabilities = parseAdapters(capabilitiesDefault)
-	if err := validateConfig(cfg); err != nil {
+	if err := validateConfig(cfg, explicit["token"]); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -134,13 +186,15 @@ func parseAdapters(raw string) []string {
 	return adapters
 }
 
-func validateConfig(cfg Config) error {
-	if strings.TrimSpace(cfg.Token) == "" {
+func validateConfig(cfg Config, tokenExplicit bool) error {
+	if tokenExplicit && strings.TrimSpace(cfg.Token) == "" {
 		return errors.New("token must not be empty")
 	}
-	parsedURL, err := url.Parse(strings.TrimSpace(cfg.PDMURL))
-	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
-		return errors.New("pdm-url must be an http or https URL")
+	if !cfg.usesJoinMode || strings.TrimSpace(cfg.PDMURL) != "" {
+		parsedURL, err := url.Parse(strings.TrimSpace(cfg.PDMURL))
+		if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
+			return errors.New("pdm-url must be an http or https URL")
+		}
 	}
 	if err := model.ValidateRunnerName(cfg.Name); err != nil {
 		return errors.New("name must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -181,6 +235,9 @@ func validateConfig(cfg Config) error {
 	}
 	if strings.TrimSpace(cfg.WorkDir) == "" {
 		return errors.New("work-dir must not be empty")
+	}
+	if cfg.usesJoinMode && strings.TrimSpace(cfg.DataDir) == "" {
+		return errors.New("data directory must not be empty")
 	}
 	if cfg.PollInterval <= 0 || cfg.HeartbeatInterval <= 0 || cfg.JobTimeout <= 0 {
 		return errors.New("poll-interval, heartbeat-interval, and job-timeout must be positive")

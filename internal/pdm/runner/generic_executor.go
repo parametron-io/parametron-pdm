@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -74,6 +76,10 @@ type genericWorkspace struct {
 }
 
 func prepareGenericWorkspace(ctx context.Context, client *Client, job *PickedJob, workDir string) (*genericWorkspace, *Completion) {
+	return prepareGenericWorkspaceForUser(ctx, client, job, workDir, nil)
+}
+
+func prepareGenericWorkspaceForUser(ctx context.Context, client *Client, job *PickedJob, workDir string, user *jobUser) (*genericWorkspace, *Completion) {
 	if job == nil {
 		failure := failureCompletion(1, "invalid_job", "job is required", "")
 		return nil, &failure
@@ -82,7 +88,8 @@ func prepareGenericWorkspace(ctx context.Context, client *Client, job *PickedJob
 		failure := failureCompletion(1, "workspace_prepare_failed", "runner work directory is not configured", "")
 		return nil, &failure
 	}
-	jobDir := filepath.Join(workDir, "jobs", strconv.FormatInt(job.ID, 10))
+	jobsDir := filepath.Join(workDir, "jobs")
+	jobDir := filepath.Join(jobsDir, strconv.FormatInt(job.ID, 10))
 	workspace := filepath.Join(jobDir, "workspace")
 	tempDir := filepath.Join(jobDir, genericTempDirName)
 	homeDir := filepath.Join(jobDir, genericHomeDirName)
@@ -90,8 +97,22 @@ func prepareGenericWorkspace(ctx context.Context, client *Client, job *PickedJob
 		failure := failureCompletion(1, "workspace_prepare_failed", "failed to clean job directory", "")
 		return nil, &failure
 	}
+	dirPerm := os.FileMode(0o755)
+	if user != nil {
+		dirPerm = 0o750
+	}
+	if err := os.MkdirAll(jobsDir, 0o755); err != nil {
+		failure := failureCompletion(1, "workspace_prepare_failed", "failed to create jobs directory", "")
+		return nil, &failure
+	}
+	if user != nil {
+		if err := os.Chmod(jobsDir, 0o711); err != nil {
+			failure := failureCompletion(1, "workspace_prepare_failed", "failed to set jobs directory permissions", "")
+			return nil, &failure
+		}
+	}
 	for _, dir := range []string{workspace, tempDir, homeDir} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, dirPerm); err != nil {
 			_ = os.RemoveAll(jobDir)
 			failure := failureCompletion(1, "workspace_prepare_failed", "failed to create job directories", "")
 			return nil, &failure
@@ -108,6 +129,14 @@ func prepareGenericWorkspace(ctx context.Context, client *Client, job *PickedJob
 		}
 		failure := failureCompletion(1, code, err.Error(), "")
 		return nil, &failure
+	}
+	if user != nil {
+		_ = os.Chmod(jobDir, 0o750)
+		if err := chownTree(jobDir, user); err != nil {
+			_ = os.RemoveAll(jobDir)
+			failure := failureCompletion(1, "workspace_prepare_failed", "failed to set job directory owner", "")
+			return nil, &failure
+		}
 	}
 	return &genericWorkspace{
 		JobDir: jobDir, Workspace: workspace, TempDir: tempDir, HomeDir: homeDir,
@@ -185,13 +214,17 @@ func buildShellEnvironment(ws *genericWorkspace, declared map[string]string) []s
 }
 
 func executeBoundedCommand(ctx context.Context, command *exec.Cmd, timeout time.Duration) (int, string, string, error) {
+	return executeBoundedCommandForUser(ctx, command, timeout, nil)
+}
+
+func executeBoundedCommandForUser(ctx context.Context, command *exec.Cmd, timeout time.Duration, user *jobUser) (int, string, string, error) {
 	if timeout <= 0 {
 		timeout = DefaultJobTimeout
 	}
 	logCapture := newBoundedLogBuffer(maxCapturedLogBytes)
 	command.Stdout = logCapture
 	command.Stderr = logCapture
-	prepareProcessGroup(command)
+	prepareProcessGroupForUser(command, user)
 	if err := command.Start(); err != nil {
 		return -1, "start_failed", "", err
 	}
@@ -252,57 +285,76 @@ func classifyGenericProcessOutcome(executorName string, exitCode int, outcome, l
 	return nil
 }
 
-func collectJobArtifacts(workspace string, patterns []string) ([]collectedArtifact, *Completion) {
+func hasGlobMeta(pattern string) bool {
+	return strings.ContainsAny(pattern, "*?[")
+}
+
+func collectJobArtifactsInRoot(jobRoot *os.Root, wsRel string, patterns []string) ([]collectedArtifact, *Completion) {
 	if len(patterns) == 0 {
 		return []collectedArtifact{}, nil
 	}
 	byName := map[string]collectedArtifact{}
+	wsPrefix := strings.TrimSuffix(path.Clean(wsRel), "/") + "/"
 	for _, pattern := range patterns {
 		trimmed := strings.TrimSpace(pattern)
 		if trimmed == "" || strings.HasPrefix(trimmed, "/") || strings.Contains(trimmed, "\\") || strings.ContainsRune(trimmed, 0) {
 			failure := failureCompletion(0, "artifact_invalid", "artifact pattern is invalid: "+pattern, "")
 			return nil, &failure
 		}
-		cleaned := filepath.Clean(filepath.FromSlash(trimmed))
-		if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+		cleaned := path.Clean(trimmed)
+		if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
 			failure := failureCompletion(0, "artifact_invalid", "artifact pattern escapes the workspace: "+pattern, "")
 			return nil, &failure
 		}
-		fullPattern := filepath.Join(workspace, cleaned)
-		matches, err := filepath.Glob(fullPattern)
-		if err != nil {
-			failure := failureCompletion(0, "artifact_invalid", "artifact pattern is invalid: "+pattern, "")
-			return nil, &failure
+		fullPattern := path.Join(wsRel, cleaned)
+		var matches []string
+		if hasGlobMeta(cleaned) {
+			var err error
+			matches, err = fs.Glob(jobRoot.FS(), fullPattern)
+			if err != nil {
+				failure := failureCompletion(0, "artifact_invalid", "artifact pattern is invalid: "+pattern, "")
+				return nil, &failure
+			}
+			if len(matches) == 0 {
+				failure := failureCompletion(0, "artifact_missing", "declared artifact pattern matched no files: "+pattern, "")
+				return nil, &failure
+			}
+		} else {
+			matches = []string{fullPattern}
 		}
-		if len(matches) == 0 {
-			failure := failureCompletion(0, "artifact_missing", "declared artifact pattern matched no files: "+pattern, "")
-			return nil, &failure
-		}
-		for _, match := range matches {
-			relative, err := filepath.Rel(workspace, match)
-			if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		for _, matchSlash := range matches {
+			if !strings.HasPrefix(matchSlash, wsPrefix) {
 				failure := failureCompletion(0, "artifact_invalid", "artifact path escapes the workspace: "+pattern, "")
 				return nil, &failure
 			}
-			info, err := os.Stat(match)
+			name := strings.TrimPrefix(matchSlash, wsPrefix)
+			osRel := filepath.FromSlash(matchSlash)
+			info, err := jobRoot.Stat(osRel)
 			if err != nil {
-				failure := failureCompletion(0, "artifact_missing", "declared artifact is missing: "+filepath.ToSlash(relative), "")
+				if errors.Is(err, os.ErrNotExist) {
+					failure := failureCompletion(0, "artifact_missing", "declared artifact is missing: "+name, "")
+					return nil, &failure
+				}
+				failure := failureCompletion(0, "artifact_invalid", "declared artifact is invalid or escapes job directory: "+name, "")
 				return nil, &failure
 			}
 			if info.IsDir() {
-				failure := failureCompletion(0, "artifact_invalid", "declared artifact path is a directory: "+filepath.ToSlash(relative), "")
+				failure := failureCompletion(0, "artifact_invalid", "declared artifact path is a directory: "+name, "")
+				return nil, &failure
+			}
+			if !info.Mode().IsRegular() {
+				failure := failureCompletion(0, "artifact_invalid", "declared artifact is not a regular file: "+name, "")
 				return nil, &failure
 			}
 			if info.Size() > maxJobArtifactBytes {
-				failure := failureCompletion(0, "artifact_too_large", "declared artifact exceeds size limit: "+filepath.ToSlash(relative), "")
+				failure := failureCompletion(0, "artifact_too_large", "declared artifact exceeds size limit: "+name, "")
 				return nil, &failure
 			}
-			source, err := PrepareUploadFile(match)
+			source, err := PrepareUploadFileInRoot(jobRoot, osRel)
 			if err != nil {
-				failure := failureCompletion(0, "artifact_missing", "declared artifact could not be read: "+filepath.ToSlash(relative), "")
+				failure := failureCompletion(0, "artifact_invalid", "declared artifact could not be read safely: "+name, "")
 				return nil, &failure
 			}
-			name := filepath.ToSlash(relative)
 			byName[name] = collectedArtifact{Name: name, ContentType: contentTypeForPath(name), Source: source}
 		}
 	}

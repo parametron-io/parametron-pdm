@@ -128,8 +128,12 @@ func configureRuntime(t *testing.T) {
 
 func useControlledRuntimeMode(t *testing.T, mode string) {
 	t.Helper()
-	t.Setenv("PARAMETRON_FREECAD_RUNTIME", filepath.Join(fixtureDir(t), "controlled-runtime.py"))
-	t.Setenv("PARAMETRON_CAD_PROOF_MODE", mode)
+	script := fmt.Sprintf("#!/bin/sh\nPARAMETRON_CAD_PROOF_MODE=%q exec %q \"$@\"\n", mode, filepath.Join(fixtureDir(t), "controlled-runtime.py"))
+	wrapper := filepath.Join(t.TempDir(), "controlled-runtime-wrapper")
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatalf("write controlled runtime wrapper: %v", err)
+	}
+	t.Setenv("PARAMETRON_FREECAD_RUNTIME", wrapper)
 }
 
 type harness struct {
