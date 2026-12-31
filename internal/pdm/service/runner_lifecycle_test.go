@@ -167,8 +167,12 @@ func TestRunnerCredentialMigrationRotationRevocationAndStrictEnrollment(t *testi
 		t.Fatalf("strict credential registration = %+v err=%v", registered, err)
 	}
 	runners, total, err := fx.service.ListRunners(ctx, fx.user, 10, 0)
-	if err != nil || total != 2 || len(runners) != 2 || runners[0].ID != runner.ID || runners[1].ID != enrollment.Runner.ID {
+	if err != nil || total != 1 || len(runners) != 1 || runners[0].ID != enrollment.Runner.ID {
 		t.Fatalf("ListRunners = %+v total=%d err=%v", runners, total, err)
+	}
+	revokedView, err := fx.service.GetRunner(ctx, fx.user, runner.ID)
+	if err != nil || revokedView.ID != runner.ID || revokedView.Status != model.RunnerStatusRevoked {
+		t.Fatalf("GetRunner(revoked) = %+v err=%v", revokedView, err)
 	}
 	// Picking a strict-enrolled job flow remains valid through credential auth.
 	job := createTestJob(t, fx, repo.ID, service.CreateJobInput{CommitSHA: commit})

@@ -8,6 +8,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"time"
+	"unicode/utf8"
 )
 
 // Error is a deterministic domain error with a stable machine-readable code.
@@ -115,6 +117,9 @@ var (
 	ErrInvalidRunnerToken          = NewError("invalid_runner_token", "invalid or revoked runner credential")
 	ErrRunnerExists                = NewError("runner_exists", "runner name already exists")
 	ErrRunnerRevoked               = NewError("runner_revoked", "runner has been revoked")
+	ErrInvalidJoinKey              = NewError("invalid_join_key", "join key is invalid")
+	ErrJoinKeyUsed                 = NewError("join_key_used", "join key has already been used")
+	ErrJoinKeyExpired              = NewError("join_key_expired", "join key has expired")
 	ErrRunnerNotOnline             = NewError("runner_not_online", "runner must be online; send a heartbeat first")
 	ErrRunnerCredentialNotFound    = NewError("runner_credential_not_found", "runner credential not found")
 )
@@ -488,22 +493,85 @@ type MergeIntent struct {
 	CompletedAt              *string `json:"completed_at,omitempty"`
 }
 
+// RunnerProtocolVersion is the runner protocol version implemented by this server.
+const RunnerProtocolVersion = 1
+
+// RunnerCheck reports the runner's self-check status.
+type RunnerCheck struct {
+	Status string `json:"status"`
+	Code   string `json:"code"`
+	Detail string `json:"detail"`
+}
+
+const (
+	RunnerCheckPending = "pending"
+	RunnerCheckPassed  = "passed"
+	RunnerCheckFailed  = "failed"
+
+	RunnerCheckCodeFreeCADFailed      = "freecad_failed"
+	RunnerCheckCodeStorageUnreachable = "storage_unreachable"
+	MaxRunnerCheckDetailChars         = 500
+)
+
+// RunnerProjectRef identifies the project assigned to a runner.
+type RunnerProjectRef struct {
+	ID   int64  `json:"id"`
+	Slug string `json:"slug"`
+	Name string `json:"name"`
+}
+
+// RunnerScopeRef identifies a project or repository summary for a running job.
+type RunnerScopeRef struct {
+	Slug string `json:"slug"`
+	Name string `json:"name"`
+}
+
+// RunnerCurrentJob summarizes the job currently executing on a runner.
+type RunnerCurrentJob struct {
+	ID      int64          `json:"id"`
+	Project RunnerScopeRef `json:"project"`
+	Repo    RunnerScopeRef `json:"repo"`
+}
+
+const (
+	RunnerPhaseWaiting      = "waiting"
+	RunnerPhaseJoinExpired  = "join_expired"
+	RunnerPhaseOffline      = "offline"
+	RunnerPhaseUpdateNeeded = "update_needed"
+	RunnerPhaseChecking     = "checking"
+	RunnerPhaseProblem      = "problem"
+	RunnerPhaseWorking      = "working"
+	RunnerPhaseReady        = "ready"
+)
+
 // Runner is one registered Parametron-Native Runner worker.
 type Runner struct {
-	ID              int64    `json:"id"`
-	ProjectID       *int64   `json:"project_id,omitempty"`
-	Name            string   `json:"name"`
-	OS              string   `json:"os"`
-	EngineVersion   string   `json:"engine_version"`
-	Adapters        []string `json:"adapters"`
-	Capabilities    []string `json:"capabilities,omitempty"`
-	LicenseSlots    int      `json:"license_slots"`
-	Status          string   `json:"status"`
-	LastHeartbeatAt string   `json:"last_heartbeat_at,omitempty"`
-	StateChangedAt  string   `json:"state_changed_at,omitempty"`
-	RevokedAt       *string  `json:"revoked_at,omitempty"`
-	CreatedAt       string   `json:"created_at"`
-	TokenHash       string   `json:"-"`
+	ID              int64             `json:"id"`
+	ProjectID       *int64            `json:"project_id,omitempty"`
+	Name            string            `json:"name"`
+	OS              string            `json:"os"`
+	EngineVersion   string            `json:"engine_version"`
+	Adapters        []string          `json:"adapters"`
+	Capabilities    []string          `json:"capabilities,omitempty"`
+	LicenseSlots    int               `json:"license_slots"`
+	Status          string            `json:"status"`
+	Phase           string            `json:"phase"`
+	JoinedAt        *string           `json:"joined_at"`
+	JoinExpiresAt   *string           `json:"join_expires_at"`
+	Version         string            `json:"version"`
+	CADVersion      string            `json:"cad_version"`
+	Check           *RunnerCheck      `json:"check"`
+	Project         *RunnerProjectRef `json:"project"`
+	CurrentJob      *RunnerCurrentJob `json:"current_job"`
+	LastHeartbeatAt string            `json:"last_heartbeat_at,omitempty"`
+	StateChangedAt  string            `json:"state_changed_at,omitempty"`
+	RevokedAt       *string           `json:"revoked_at,omitempty"`
+	CreatedAt       string            `json:"created_at"`
+	TokenHash       string            `json:"-"`
+	JoinKeyHash     string            `json:"-"`
+	JoinTokenHash   string            `json:"-"`
+	Protocol        *int              `json:"-"`
+	CheckRequested  bool              `json:"-"`
 	// RunnerToken is populated only on legacy registration responses when a
 	// new per-runner credential is issued; it is never stored in plaintext.
 	RunnerToken string `json:"runner_token,omitempty"`
@@ -515,6 +583,57 @@ const (
 	RunnerStatusOffline = "offline"
 	RunnerStatusRevoked = "revoked"
 )
+
+// ComputeRunnerPhase derives the single Studio phase string in contract priority
+// order: waiting, join_expired, offline, update_needed, checking, problem,
+// working, ready.
+func ComputeRunnerPhase(r Runner, now time.Time) string {
+	if r.JoinExpiresAt != nil && r.JoinedAt == nil {
+		if expires, err := time.Parse(time.RFC3339Nano, *r.JoinExpiresAt); err == nil && now.UTC().After(expires) {
+			return RunnerPhaseJoinExpired
+		}
+		return RunnerPhaseWaiting
+	}
+	if r.Status == RunnerStatusStale || r.Status == RunnerStatusOffline || r.Status == RunnerStatusRevoked {
+		return RunnerPhaseOffline
+	}
+	if r.Protocol != nil && *r.Protocol != RunnerProtocolVersion {
+		return RunnerPhaseUpdateNeeded
+	}
+	if r.Check != nil {
+		if r.Check.Status == RunnerCheckPending {
+			return RunnerPhaseChecking
+		}
+		if r.Check.Status == RunnerCheckFailed {
+			return RunnerPhaseProblem
+		}
+	}
+	if r.CurrentJob != nil {
+		return RunnerPhaseWorking
+	}
+	return RunnerPhaseReady
+}
+
+// ValidateRunnerCheck validates an optional runner self-check report.
+func ValidateRunnerCheck(check *RunnerCheck) error {
+	if check == nil {
+		return nil
+	}
+	switch check.Status {
+	case RunnerCheckPending, RunnerCheckPassed, RunnerCheckFailed:
+	default:
+		return NewError("invalid_request", "check.status must be pending, passed, or failed")
+	}
+	switch check.Code {
+	case "", RunnerCheckCodeFreeCADFailed, RunnerCheckCodeStorageUnreachable:
+	default:
+		return NewError("invalid_request", "check.code must be empty, freecad_failed, or storage_unreachable")
+	}
+	if utf8.RuneCountInString(check.Detail) > MaxRunnerCheckDetailChars {
+		return NewError("invalid_request", "check.detail must be at most 500 characters")
+	}
+	return nil
+}
 
 // RunnerCredential is metadata for one per-runner hashed credential.
 type RunnerCredential struct {

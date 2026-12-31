@@ -25,6 +25,10 @@ type RegisterRunnerParams struct {
 	Adapters          []string
 	Capabilities      []string
 	LicenseSlots      int
+	Protocol          *int
+	Version           string
+	CADVersion        string
+	Check             *model.RunnerCheck
 	KeepExistingToken bool
 	ActorID           int64
 	Origin            audit.Origin
@@ -48,6 +52,9 @@ func (s *Store) RegisterRunner(ctx context.Context, params RegisterRunnerParams)
 	}
 	if params.LicenseSlots < 1 {
 		return model.Runner{}, model.NewError("invalid_request", "license_slots must be at least 1")
+	}
+	if err := model.ValidateRunnerCheck(params.Check); err != nil {
+		return model.Runner{}, err
 	}
 	adapters := normalizeAdapterList(params.Adapters)
 	adaptersJSON, err := json.Marshal(adapters)
@@ -97,7 +104,7 @@ func (s *Store) RegisterRunner(ctx context.Context, params RegisterRunnerParams)
 	var existingState string
 	var existingRevoked sql.NullString
 	auditAction := "runner.registered"
-	err = tx.QueryRowContext(ctx, `SELECT id, state, revoked_at FROM runners WHERE name = ?`, params.Name).Scan(&runnerID, &existingState, &existingRevoked)
+	err = tx.QueryRowContext(ctx, `SELECT id, state, revoked_at FROM runners WHERE name = ? AND state != 'revoked'`, params.Name).Scan(&runnerID, &existingState, &existingRevoked)
 	switch {
 	case err == nil:
 		auditAction = "runner.updated"
@@ -147,6 +154,9 @@ func (s *Store) RegisterRunner(ctx context.Context, params RegisterRunnerParams)
 	default:
 		return model.Runner{}, fmt.Errorf("load runner by name: %w", err)
 	}
+	if err := updateRunnerOptionalMetadataTx(ctx, tx, runnerID, params.Protocol, params.Version, params.CADVersion, params.Check); err != nil {
+		return model.Runner{}, err
+	}
 	if existingState != "" && existingState != model.RunnerStatusOnline {
 		if err := audit.Record(ctx, tx, audit.Event{
 			Action: "runner.online", ActorCredential: fmt.Sprintf("runner:%d", runnerID),
@@ -186,6 +196,15 @@ func (s *Store) RegisterRunner(ctx context.Context, params RegisterRunnerParams)
 
 // HeartbeatRunner validates the legacy runner token hash and updates the heartbeat.
 func (s *Store) HeartbeatRunner(ctx context.Context, runnerID int64, tokenHash string, now time.Time) (model.Runner, error) {
+	return s.HeartbeatRunnerWithCheck(ctx, runnerID, tokenHash, nil, now)
+}
+
+// HeartbeatRunnerWithCheck validates the legacy runner token hash, updates the
+// heartbeat, and optionally persists a self-check result.
+func (s *Store) HeartbeatRunnerWithCheck(ctx context.Context, runnerID int64, tokenHash string, check *model.RunnerCheck, now time.Time) (model.Runner, error) {
+	if err := model.ValidateRunnerCheck(check); err != nil {
+		return model.Runner{}, err
+	}
 	if now.IsZero() {
 		now = timeNow()
 	}
@@ -208,6 +227,11 @@ func (s *Store) HeartbeatRunner(ctx context.Context, runnerID int64, tokenHash s
 	if err := recordRunnerHeartbeatTx(ctx, tx, runner, now, audit.OriginRunner, "", "runner:"+fmt.Sprint(runnerID)); err != nil {
 		return model.Runner{}, err
 	}
+	if check != nil {
+		if err := updateRunnerCheckTx(ctx, tx, runnerID, check); err != nil {
+			return model.Runner{}, err
+		}
+	}
 	updated, err := getRunnerTx(ctx, tx, runnerID)
 	if err != nil {
 		return model.Runner{}, err
@@ -228,7 +252,9 @@ type rowQueryer interface {
 }
 
 const runnerColumns = `id, project_id, name, token_hash, os, engine_version, adapters_json, capabilities_json, license_slots_json,
-	status, state, revoked_at, state_changed_at, last_heartbeat_at, created_at`
+	status, state, revoked_at, state_changed_at, last_heartbeat_at, created_at,
+	join_key_hash, join_token_hash, join_expires_at, joined_at,
+	protocol, version, cad_version, check_status, check_code, check_detail, check_requested`
 
 func getRunner(ctx context.Context, db rowQueryer, runnerID int64) (model.Runner, error) {
 	row := db.QueryRowContext(ctx, `SELECT `+runnerColumns+` FROM runners WHERE id = ?`, runnerID)
@@ -241,14 +267,19 @@ func getRunnerTx(ctx context.Context, tx *sql.Tx, runnerID int64) (model.Runner,
 
 func scanRunner(row scanner) (model.Runner, error) {
 	var runner model.Runner
-	var projectID sql.NullInt64
+	var projectID, protocol sql.NullInt64
 	var adaptersJSON, capabilitiesJSON, licenseSlotsJSON string
 	var lastHeartbeat, revokedAt, stateChangedAt sql.NullString
+	var joinExpiresAt, joinedAt sql.NullString
+	var checkStatus, checkCode, checkDetail string
+	var checkRequested int
 	var legacyStatus, state string
 	err := row.Scan(
 		&runner.ID, &projectID, &runner.Name, &runner.TokenHash, &runner.OS, &runner.EngineVersion,
 		&adaptersJSON, &capabilitiesJSON, &licenseSlotsJSON, &legacyStatus, &state,
 		&revokedAt, &stateChangedAt, &lastHeartbeat, &runner.CreatedAt,
+		&runner.JoinKeyHash, &runner.JoinTokenHash, &joinExpiresAt, &joinedAt,
+		&protocol, &runner.Version, &runner.CADVersion, &checkStatus, &checkCode, &checkDetail, &checkRequested,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -290,6 +321,26 @@ func scanRunner(row scanner) (model.Runner, error) {
 	if lastHeartbeat.Valid {
 		runner.LastHeartbeatAt = lastHeartbeat.String
 	}
+	if joinExpiresAt.Valid {
+		value := joinExpiresAt.String
+		runner.JoinExpiresAt = &value
+	}
+	if joinedAt.Valid {
+		value := joinedAt.String
+		runner.JoinedAt = &value
+	}
+	if protocol.Valid {
+		value := int(protocol.Int64)
+		runner.Protocol = &value
+	}
+	if checkStatus != "" {
+		runner.Check = &model.RunnerCheck{
+			Status: checkStatus,
+			Code:   checkCode,
+			Detail: checkDetail,
+		}
+	}
+	runner.CheckRequested = checkRequested != 0
 	return runner, nil
 }
 

@@ -117,6 +117,10 @@ revocable credentials and then disable legacy mode; crashed/stale runners no
 longer hold jobs indefinitely; operators can cancel/retry jobs deterministically
 with complete audit evidence and immediate job-token invalidation.
 
+See [ADR 0059](0059-runner-join-keys.md) for the one-time join-key onboarding
+flow, self-check/protocol gating, and Studio runner phase view added on top of
+this lifecycle.
+
 ## Boundaries
 
 This decision does not add runner fleet provisioning, push-based job

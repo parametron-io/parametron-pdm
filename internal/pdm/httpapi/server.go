@@ -263,7 +263,10 @@ func newHandler(cfg Config) (*Handler, http.Handler) {
 	mux.Handle("POST /api/v1/jobs/{id}/requeue", h.authenticate(http.HandlerFunc(h.retryJob)))
 	mux.Handle("GET /api/v1/runners", h.authenticate(http.HandlerFunc(h.listRunners)))
 	mux.Handle("POST /api/v1/runners", h.authenticate(http.HandlerFunc(h.enrollRunner)))
+	mux.Handle("POST /api/v1/runners/join-keys", h.authenticate(http.HandlerFunc(h.createRunnerJoinKey)))
 	mux.Handle("GET /api/v1/runners/{id}", h.authenticate(http.HandlerFunc(h.getRunner)))
+	mux.Handle("POST /api/v1/runners/{id}/join-key", h.authenticate(http.HandlerFunc(h.replaceRunnerJoinKey)))
+	mux.Handle("POST /api/v1/runners/{id}/check", h.authenticate(http.HandlerFunc(h.requestRunnerCheck)))
 	mux.Handle("POST /api/v1/runners/{id}/credentials/rotate", h.authenticate(http.HandlerFunc(h.rotateRunnerCredential)))
 	mux.Handle("GET /api/v1/runners/{id}/credentials", h.authenticate(http.HandlerFunc(h.listRunnerCredentials)))
 	mux.Handle("DELETE /api/v1/runners/{id}/credentials", h.authenticate(http.HandlerFunc(h.revokeRunnerCredentials)))
@@ -287,6 +290,7 @@ func newHandler(cfg Config) (*Handler, http.Handler) {
 	mux.Handle("GET /api/v1/repos/{repo}/record-packages", h.authenticate(http.HandlerFunc(h.listRepositoryRecordPackages)))
 	mux.Handle("GET /api/v1/repos/{repo}/record-packages/{id}", h.authenticate(http.HandlerFunc(h.getRepositoryRecordPackage)))
 	mux.Handle("GET /api/v1/jobs/{id}/record-package", h.authenticate(http.HandlerFunc(h.getJobRecordPackage)))
+	mux.HandleFunc("POST /api/v1/runner/join", h.joinRunner)
 	mux.Handle("POST /api/v1/runner/register", h.authenticateRunner(http.HandlerFunc(h.registerRunner)))
 	mux.Handle("POST /api/v1/runner/heartbeat", h.authenticateRunner(http.HandlerFunc(h.heartbeatRunner)))
 	mux.Handle("POST /api/v1/runner/tasks/pick", h.authenticateRunner(http.HandlerFunc(h.pickTask)))
@@ -947,6 +951,11 @@ func (h *Handler) getJob(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, job)
 }
 
+type registerRunnerResponse struct {
+	model.Runner
+	StorageOrigin *string `json:"storage_origin"`
+}
+
 func (h *Handler) registerRunner(w http.ResponseWriter, r *http.Request) {
 	token, _ := bearerToken(r.Header.Get("Authorization"))
 	var req service.RunnerRegistrationInput
@@ -959,11 +968,20 @@ func (h *Handler) registerRunner(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, runner)
+	writeJSON(w, http.StatusOK, registerRunnerResponse{
+		Runner:        runner,
+		StorageOrigin: h.service.StorageOrigin(),
+	})
 }
 
 type runnerHeartbeatRequest struct {
-	RunnerID int64 `json:"runner_id"`
+	RunnerID int64              `json:"runner_id"`
+	Check    *model.RunnerCheck `json:"check,omitempty"`
+}
+
+type runnerHeartbeatResponse struct {
+	model.Runner
+	CheckRequested bool `json:"check_requested"`
 }
 
 func (h *Handler) heartbeatRunner(w http.ResponseWriter, r *http.Request) {
@@ -977,12 +995,15 @@ func (h *Handler) heartbeatRunner(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "runner_id is required")
 		return
 	}
-	runner, err := h.service.HeartbeatRunner(r.Context(), req.RunnerID, token)
+	runner, err := h.service.HeartbeatRunnerWithCheck(r.Context(), req.RunnerID, token, req.Check)
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, runner)
+	writeJSON(w, http.StatusOK, runnerHeartbeatResponse{
+		Runner:         runner,
+		CheckRequested: runner.CheckRequested,
+	})
 }
 
 func (h *Handler) pickTask(w http.ResponseWriter, r *http.Request) {
@@ -1128,8 +1149,10 @@ func statusForCode(code string) int {
 		return http.StatusRequestEntityTooLarge
 	case "rate_limited", "setup_code_locked":
 		return http.StatusTooManyRequests
-	case "invalid_job_token", "invalid_runner_token", "invalid_credentials":
+	case "invalid_job_token", "invalid_runner_token", "invalid_credentials", "invalid_join_key":
 		return http.StatusUnauthorized
+	case "join_key_expired":
+		return http.StatusGone
 	case "not_found", "object_not_found", "config_repo_not_found", "team_not_found", "user_not_found", "branch_not_found",
 		"dependency_graph_not_found", "work_item_not_found", "relation_not_found",
 		"record_not_found", "record_package_not_found", "fork_source_not_found", "sync_plan_not_found",
@@ -1145,7 +1168,7 @@ func statusForCode(code string) int {
 		"workflow_guard_failed", "workflow_transition_not_allowed", "workflow_action_failed",
 		"record_package_conflict", "quota_exceeded", "sync_conflict", "sync_plan_stale",
 		"sync_up_to_date", "sync_plan_not_pending", "sync_base_invalid", "webhook_endpoint_exists",
-		"user_exists", "runner_exists", "runner_not_online",
+		"user_exists", "runner_exists", "runner_not_online", "join_key_used",
 		"attachment_exists", "attachment_object_missing",
 		"force_required", "config_repo_protected", "project_archived", "repository_archived", "repository_read_only", "merge_in_progress",
 		"setup_already_done",

@@ -10,10 +10,20 @@ import (
 )
 
 type runnersResponse struct {
-	Runners []model.Runner `json:"runners"`
-	Total   int            `json:"total"`
-	Limit   int            `json:"limit"`
-	Offset  int            `json:"offset"`
+	Runners       []model.Runner `json:"runners"`
+	Total         int            `json:"total"`
+	Limit         int            `json:"limit"`
+	Offset        int            `json:"offset"`
+	RunnerImage   string         `json:"runner_image"`
+	StorageOrigin *string        `json:"storage_origin"`
+}
+
+func runnerImage() string {
+	version := strings.TrimSpace(Version)
+	if version == "" {
+		version = "dev"
+	}
+	return "ghcr.io/parametron-io/parametron-runner:" + version
 }
 
 type runnerCredentialsResponse struct {
@@ -56,6 +66,63 @@ func (h *Handler) enrollRunner(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, enrollment)
 }
 
+func (h *Handler) createRunnerJoinKey(w http.ResponseWriter, r *http.Request) {
+	var req service.CreateRunnerJoinKeyInput
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	issue, err := h.service.CreateRunnerJoinKey(r.Context(), requestActor(r), req, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.Header().Set("Location", "/api/v1/runners/"+strconv.FormatInt(issue.Runner.ID, 10))
+	writeJSON(w, http.StatusCreated, issue)
+}
+
+func (h *Handler) replaceRunnerJoinKey(w http.ResponseWriter, r *http.Request) {
+	runnerID, ok := parseRunnerID(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	issue, err := h.service.ReplaceRunnerJoinKey(r.Context(), requestActor(r), runnerID, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, issue)
+}
+
+func (h *Handler) joinRunner(w http.ResponseWriter, r *http.Request) {
+	var req service.JoinRunnerInput
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	result, err := h.service.JoinRunner(r.Context(), req, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (h *Handler) requestRunnerCheck(w http.ResponseWriter, r *http.Request) {
+	runnerID, ok := parseRunnerID(r)
+	if !ok {
+		writeServiceError(w, model.ErrNotFound)
+		return
+	}
+	runner, err := h.service.RequestRunnerCheck(r.Context(), requestActor(r), runnerID, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, runner)
+}
+
 func (h *Handler) listRunners(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	for key := range query {
@@ -90,7 +157,14 @@ func (h *Handler) listRunners(w http.ResponseWriter, r *http.Request) {
 	if limit == 0 {
 		limit = 50
 	}
-	writeJSON(w, http.StatusOK, runnersResponse{Runners: runners, Total: total, Limit: limit, Offset: offset})
+	writeJSON(w, http.StatusOK, runnersResponse{
+		Runners:       runners,
+		Total:         total,
+		Limit:         limit,
+		Offset:        offset,
+		RunnerImage:   runnerImage(),
+		StorageOrigin: h.service.StorageOrigin(),
+	})
 }
 
 func (h *Handler) getRunner(w http.ResponseWriter, r *http.Request) {

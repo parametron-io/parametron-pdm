@@ -45,13 +45,17 @@ func newOpaqueToken() (string, error) {
 
 // RunnerRegistrationInput is the registration payload of a runner worker.
 type RunnerRegistrationInput struct {
-	Name          string   `json:"name"`
-	OS            string   `json:"os"`
-	EngineVersion string   `json:"engine_version"`
-	Adapters      []string `json:"adapters"`
-	Capabilities  []string `json:"capabilities,omitempty"`
-	LicenseSlots  int      `json:"license_slots"`
-	Scope         string   `json:"scope"`
+	Name          string             `json:"name"`
+	OS            string             `json:"os"`
+	EngineVersion string             `json:"engine_version"`
+	Adapters      []string           `json:"adapters"`
+	Capabilities  []string           `json:"capabilities,omitempty"`
+	LicenseSlots  int                `json:"license_slots"`
+	Scope         string             `json:"scope"`
+	Protocol      *int               `json:"protocol,omitempty"`
+	Version       string             `json:"version,omitempty"`
+	CADVersion    string             `json:"cad_version,omitempty"`
+	Check         *model.RunnerCheck `json:"check,omitempty"`
 }
 
 func parseRunnerScope(scope string) (*int64, error) {
@@ -84,8 +88,12 @@ func (s *Service) RegisterRunner(ctx context.Context, runnerToken string, input 
 	if strings.TrimSpace(runnerToken) == "" {
 		return model.Runner{}, model.NewError("invalid_request", "runner token is required")
 	}
+	if err := model.ValidateRunnerCheck(input.Check); err != nil {
+		return model.Runner{}, err
+	}
 	now := time.Now().UTC()
 	tokenHash := hashSecret(runnerToken)
+	scopeProvided := strings.TrimSpace(input.Scope) != ""
 	projectID, err := parseRunnerScope(input.Scope)
 	if err != nil {
 		return model.Runner{}, err
@@ -99,10 +107,10 @@ func (s *Service) RegisterRunner(ctx context.Context, runnerToken string, input 
 	}
 	credentialRunner, _, credentialErr := s.store.ResolveRunnerCredential(ctx, tokenHash, now)
 	if credentialErr == nil {
-		if strings.TrimSpace(input.Name) != credentialRunner.Name {
+		if strings.TrimSpace(input.Name) != "" && strings.TrimSpace(input.Name) != credentialRunner.Name {
 			return model.Runner{}, model.NewError("runner_identity_mismatch", "runner name does not match credential")
 		}
-		if !sameRunnerProject(projectID, credentialRunner.ProjectID) {
+		if scopeProvided && !sameRunnerProject(projectID, credentialRunner.ProjectID) {
 			return model.Runner{}, model.NewError("runner_scope_mismatch", "runner scope does not match credential")
 		}
 		runner, err := s.store.RegisterRunner(ctx, store.RegisterRunnerParams{
@@ -110,6 +118,7 @@ func (s *Service) RegisterRunner(ctx context.Context, runnerToken string, input 
 			ProjectID: credentialRunner.ProjectID,
 			OS:        input.OS, EngineVersion: input.EngineVersion,
 			Adapters: input.Adapters, Capabilities: capabilities, LicenseSlots: input.LicenseSlots,
+			Protocol: input.Protocol, Version: input.Version, CADVersion: input.CADVersion, Check: input.Check,
 			KeepExistingToken: true, Origin: audit.OriginRunner, Now: now,
 		})
 		if err != nil {
@@ -118,7 +127,11 @@ func (s *Service) RegisterRunner(ctx context.Context, runnerToken string, input 
 			}
 			return model.Runner{}, model.NewError("storage_failed", "update runner registration failed")
 		}
-		return runner, nil
+		enriched, enrichErr := s.store.EnrichRunner(ctx, runner, now)
+		if enrichErr != nil {
+			return model.Runner{}, model.NewError("storage_failed", "enrich runner failed")
+		}
+		return enriched, nil
 	}
 	if model.Code(credentialErr) != "not_found" {
 		if model.Code(credentialErr) != "" {
@@ -133,6 +146,7 @@ func (s *Service) RegisterRunner(ctx context.Context, runnerToken string, input 
 		Name: input.Name, TokenHash: tokenHash, ProjectID: projectID,
 		OS: input.OS, EngineVersion: input.EngineVersion,
 		Adapters: input.Adapters, Capabilities: capabilities, LicenseSlots: input.LicenseSlots,
+		Protocol: input.Protocol, Version: input.Version, CADVersion: input.CADVersion, Check: input.Check,
 		KeepExistingToken: false, Origin: audit.OriginRunner, Now: now,
 	})
 	if err != nil {
@@ -145,32 +159,51 @@ func (s *Service) RegisterRunner(ctx context.Context, runnerToken string, input 
 	if err != nil {
 		return model.Runner{}, err
 	}
-	runner.RunnerToken = issue.Token
-	return runner, nil
+	enriched, enrichErr := s.store.EnrichRunner(ctx, runner, now)
+	if enrichErr != nil {
+		return model.Runner{}, model.NewError("storage_failed", "enrich runner failed")
+	}
+	enriched.RunnerToken = issue.Token
+	return enriched, nil
 }
 
 // HeartbeatRunner authenticates the runner via per-runner credential or legacy
 // token hash and updates the heartbeat/state with transition audit.
 func (s *Service) HeartbeatRunner(ctx context.Context, runnerID int64, runnerToken string) (model.Runner, error) {
+	return s.HeartbeatRunnerWithCheck(ctx, runnerID, runnerToken, nil)
+}
+
+// HeartbeatRunnerWithCheck authenticates the runner, updates its heartbeat,
+// and optionally persists a self-check status update.
+func (s *Service) HeartbeatRunnerWithCheck(ctx context.Context, runnerID int64, runnerToken string, check *model.RunnerCheck) (model.Runner, error) {
 	if strings.TrimSpace(runnerToken) == "" {
 		return model.Runner{}, model.NewError("invalid_request", "runner token is required")
+	}
+	if err := model.ValidateRunnerCheck(check); err != nil {
+		return model.Runner{}, err
 	}
 	now := time.Now().UTC()
 	auth, err := s.resolveRunnerAuth(ctx, runnerID, runnerToken, now)
 	if err != nil {
 		return model.Runner{}, err
 	}
+	var runner model.Runner
 	if auth.Legacy {
-		return s.store.HeartbeatRunner(ctx, runnerID, hashSecret(runnerToken), now)
+		runner, err = s.store.HeartbeatRunnerWithCheck(ctx, runnerID, hashSecret(runnerToken), check, now)
+	} else {
+		runner, err = s.store.UpdateRunnerHeartbeatWithCheck(ctx, runnerID, check, now, audit.OriginRunner, "", fmt.Sprintf("runner:%d/credential:%d", runnerID, auth.CredentialID))
 	}
-	runner, err := s.store.UpdateRunnerHeartbeat(ctx, runnerID, now, audit.OriginRunner, "", fmt.Sprintf("runner:%d/credential:%d", runnerID, auth.CredentialID))
 	if err != nil {
 		if model.Code(err) != "" {
 			return model.Runner{}, err
 		}
 		return model.Runner{}, model.NewError("storage_failed", "update runner heartbeat failed")
 	}
-	return runner, nil
+	enriched, enrichErr := s.store.EnrichRunner(ctx, runner, now)
+	if enrichErr != nil {
+		return model.Runner{}, model.NewError("storage_failed", "enrich runner failed")
+	}
+	return enriched, nil
 }
 
 // WorkspaceFile describes one file to materialize into a job workspace.
@@ -220,6 +253,12 @@ func (s *Service) PickJob(ctx context.Context, runnerID int64, runnerToken strin
 	}
 	if runner.Status != model.RunnerStatusOnline {
 		return PickResult{}, model.ErrRunnerNotOnline
+	}
+	if runner.Protocol != nil && *runner.Protocol != model.RunnerProtocolVersion {
+		return PickResult{Job: nil}, nil
+	}
+	if runner.Check != nil && (runner.Check.Status == model.RunnerCheckPending || runner.Check.Status == model.RunnerCheckFailed) {
+		return PickResult{Job: nil}, nil
 	}
 
 	select {

@@ -475,6 +475,15 @@ curl -fsS -H "Authorization: Bearer $TOKEN" "$PDM/api/v1/runners/1/credentials"
 # Rotate (revokes old active credentials; raw new token returned once).
 curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"label":"rotated"}' "$PDM/api/v1/runners/1/credentials/rotate"
+# Create a runner waiting for a one-time join key (instance admin).
+# project_id: null means all projects. Key works for 1 hour and 1 runner.
+curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"office-runner","project_id":null}' "$PDM/api/v1/runners/join-keys"
+# Replace the join key for an existing runner (invalidates old key/credentials and recovers running jobs).
+curl -fsS -X POST -H "Authorization: Bearer $TOKEN" "$PDM/api/v1/runners/1/join-key"
+# Request a new runner self-check (heartbeat returns check_requested: true until reported).
+curl -fsS -X POST -H "Authorization: Bearer $TOKEN" "$PDM/api/v1/runners/1/check"
+
 # Revoke all credentials for a runner, or revoke the runner itself.
 curl -fsS -X DELETE -H "Authorization: Bearer $TOKEN" "$PDM/api/v1/runners/1/credentials"
 curl -fsS -X POST -H "Authorization: Bearer $TOKEN" "$PDM/api/v1/runners/1/revoke"

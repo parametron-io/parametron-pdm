@@ -4179,6 +4179,42 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/runners/join-keys:
+    post:
+      operationId: createRunnerJoinKey
+      summary: Create a runner waiting to join with a one-time join key (instance admin)
+      description: Returns a 20-character join key valid for 1 hour and 1 runner. Only the SHA-256 hash is stored.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRunnerJoinKeyRequest"
+      responses:
+        "201":
+          description: Runner created with one-time join key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunnerJoinKeyIssue"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Instance admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Runner name already exists (runner_exists)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/runners/{id}:
     parameters:
       - name: id
@@ -4326,13 +4362,110 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
           $ref: "#/components/responses/NotFound"
+  /api/v1/runners/{id}/join-key:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    post:
+      operationId: replaceRunnerJoinKey
+      summary: Issue a new one-time join key for an existing runner (instance admin)
+      description: Invalidates the old join key and all active credentials, recovers any running job under the stale-job policy, and does not revoke the runner.
+      responses:
+        "201":
+          description: New one-time join key issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunnerJoinKeyIssue"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Instance admin required (forbidden) or runner revoked (runner_revoked)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/runners/{id}/check:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    post:
+      operationId: requestRunnerCheck
+      summary: Request a new runner self-check (instance admin)
+      description: Sets check to pending and returns check_requested=true on subsequent heartbeats until the runner reports passed or failed.
+      responses:
+        "202":
+          description: Self-check requested
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Runner"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Instance admin required (forbidden) or runner revoked (runner_revoked)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/runner/join:
+    post:
+      operationId: joinRunner
+      security: []
+      summary: Exchange a one-time join key for a runner-generated credential token
+      description: Unauthenticated. Repeating the same key and token returns the same 200 response until the key expires.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RunnerJoinRequest"
+      responses:
+        "200":
+          description: Runner joined
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunnerJoinResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: Invalid join key (invalid_join_key)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Join key already used by another token (join_key_used)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "410":
+          description: Join key expired (join_key_expired)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/runner/register:
     post:
       operationId: registerRunner
       security:
         - runnerAuth: []
       summary: Register or update a Parametron-Native Runner worker
-      description: Legacy shared-token registration issues/rotates a per-runner credential returned once as runner_token (only hash stored); per-runner credential registration requires matching name/scope and preserves credentials. Strict mode rejects the shared token.
+      description: Legacy shared-token registration issues/rotates a per-runner credential returned once as runner_token (only hash stored); per-runner credential registration may omit name and scope (matching values are enforced if provided) and preserves credentials. Strict mode rejects the shared token.
       requestBody:
         required: true
         content:
@@ -4345,7 +4478,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Runner"
+                $ref: "#/components/schemas/RunnerRegisterResponse"
         "400":
           description: Invalid registration (`invalid_runner_name`, `invalid_scope`, `invalid_request`)
           content:
@@ -4374,7 +4507,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Runner"
+                $ref: "#/components/schemas/RunnerHeartbeatResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -7877,6 +8010,33 @@ components:
         status:
           type: string
           enum: [online, stale, offline, revoked]
+        phase:
+          type: string
+          enum: [waiting, join_expired, offline, update_needed, checking, problem, working, ready]
+        joined_at:
+          type: string
+          format: date-time
+          nullable: true
+        join_expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        version:
+          type: string
+        cad_version:
+          type: string
+        check:
+          allOf:
+            - $ref: "#/components/schemas/RunnerCheck"
+          nullable: true
+        project:
+          allOf:
+            - $ref: "#/components/schemas/RunnerProjectRef"
+          nullable: true
+        current_job:
+          allOf:
+            - $ref: "#/components/schemas/RunnerCurrentJob"
+          nullable: true
         last_heartbeat_at:
           type: string
           format: date-time
@@ -7892,6 +8052,109 @@ components:
         created_at:
           type: string
           format: date-time
+    RunnerCheck:
+      type: object
+      required: [status, code, detail]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [pending, passed, failed]
+        code:
+          type: string
+          enum: ["", freecad_failed, storage_unreachable]
+        detail:
+          type: string
+          maxLength: 500
+    RunnerProjectRef:
+      type: object
+      required: [id, slug, name]
+      properties:
+        id:
+          type: integer
+        slug:
+          type: string
+        name:
+          type: string
+    RunnerScopeRef:
+      type: object
+      required: [slug, name]
+      properties:
+        slug:
+          type: string
+        name:
+          type: string
+    RunnerCurrentJob:
+      type: object
+      required: [id, project, repo]
+      properties:
+        id:
+          type: integer
+        project:
+          $ref: "#/components/schemas/RunnerScopeRef"
+        repo:
+          $ref: "#/components/schemas/RunnerScopeRef"
+    CreateRunnerJoinKeyRequest:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        project_id:
+          type: integer
+          nullable: true
+    RunnerJoinKeyIssue:
+      type: object
+      required: [runner, join_key, expires_at]
+      properties:
+        runner:
+          $ref: "#/components/schemas/Runner"
+        join_key:
+          type: string
+          description: One-time 20-character join key (valid for 1 hour); only SHA-256 hash is stored
+        expires_at:
+          type: string
+          format: date-time
+    RunnerJoinRequest:
+      type: object
+      required: [join_key, token]
+      additionalProperties: false
+      properties:
+        join_key:
+          type: string
+        token:
+          type: string
+          description: Runner-generated pdp_runner_ token with at least 32 random bytes
+    RunnerJoinResponse:
+      type: object
+      required: [runner_id, name, scope]
+      properties:
+        runner_id:
+          type: integer
+        name:
+          type: string
+        scope:
+          type: string
+    RunnerRegisterResponse:
+      allOf:
+        - $ref: "#/components/schemas/Runner"
+        - type: object
+          required: [storage_origin]
+          properties:
+            storage_origin:
+              type: string
+              nullable: true
+              description: Scheme, host, and port of signed object URLs, or null for local storage
+    RunnerHeartbeatResponse:
+      allOf:
+        - $ref: "#/components/schemas/Runner"
+        - type: object
+          required: [check_requested]
+          properties:
+            check_requested:
+              type: boolean
     RunnerCredential:
       type: object
       required: [id, runner_id, created_at]
@@ -7978,7 +8241,7 @@ components:
           type: string
     RunnersResponse:
       type: object
-      required: [runners, total, limit, offset]
+      required: [runners, total, limit, offset, runner_image, storage_origin]
       properties:
         runners:
           type: array
@@ -7990,6 +8253,11 @@ components:
           type: integer
         offset:
           type: integer
+        runner_image:
+          type: string
+        storage_origin:
+          type: string
+          nullable: true
     RunnerCredentialsResponse:
       type: object
       required: [credentials]
@@ -8014,7 +8282,7 @@ components:
           type: string
     RunnerRegistrationRequest:
       type: object
-      required: [name, os, engine_version, adapters, license_slots]
+      required: [os, engine_version, adapters, license_slots]
       additionalProperties: false
       properties:
         name:
@@ -8040,6 +8308,15 @@ components:
         scope:
           type: string
           description: "`global` or `project:<id>`"
+        protocol:
+          type: integer
+          description: Runner protocol version (starts at 1)
+        version:
+          type: string
+        cad_version:
+          type: string
+        check:
+          $ref: "#/components/schemas/RunnerCheck"
     RunnerHeartbeatRequest:
       type: object
       required: [runner_id]
@@ -8048,6 +8325,8 @@ components:
         runner_id:
           type: integer
           minimum: 1
+        check:
+          $ref: "#/components/schemas/RunnerCheck"
     RunnerPickRequest:
       type: object
       required: [runner_id]

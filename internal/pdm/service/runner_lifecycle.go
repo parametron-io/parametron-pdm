@@ -275,10 +275,15 @@ func (s *Service) RevokeRunner(ctx context.Context, actor model.User, runnerID i
 	}); err != nil {
 		return model.Runner{}, model.NewError("storage_failed", "recover revoked runner jobs failed")
 	}
-	return runner, nil
+	enriched, err := s.store.EnrichRunner(ctx, runner, now)
+	if err != nil {
+		return model.Runner{}, model.NewError("storage_failed", "enrich runner failed")
+	}
+	return enriched, nil
 }
 
-// ListRunners lists bounded runners after deterministic state reconciliation.
+// ListRunners lists bounded active (non-revoked) runners after deterministic
+// state reconciliation.
 func (s *Service) ListRunners(ctx context.Context, actor model.User, limit, offset int) ([]model.Runner, int, error) {
 	if !actor.IsInstanceAdmin {
 		return nil, 0, model.ErrForbidden
@@ -289,9 +294,10 @@ func (s *Service) ListRunners(ctx context.Context, actor model.User, limit, offs
 	if limit == 0 {
 		limit = 50
 	}
+	now := time.Now().UTC()
 	staleAfter, offlineAfter, _ := s.effectiveRunnerPolicies()
 	if _, err := s.store.ReconcileRunnerStates(ctx, store.ReconcileRunnerParams{
-		Now: time.Now().UTC(), StaleAfter: staleAfter, OfflineAfter: offlineAfter,
+		Now: now, StaleAfter: staleAfter, OfflineAfter: offlineAfter,
 	}); err != nil {
 		return nil, 0, model.NewError("storage_failed", "reconcile runner states failed")
 	}
@@ -299,17 +305,22 @@ func (s *Service) ListRunners(ctx context.Context, actor model.User, limit, offs
 	if err != nil {
 		return nil, 0, model.NewError("storage_failed", "list runners failed")
 	}
+	if err := s.store.EnrichRunners(ctx, runners, now); err != nil {
+		return nil, 0, model.NewError("storage_failed", "enrich runners failed")
+	}
 	return runners, total, nil
 }
 
-// GetRunner returns one runner after deterministic state reconciliation.
+// GetRunner returns one runner (including revoked runners) after deterministic
+// state reconciliation.
 func (s *Service) GetRunner(ctx context.Context, actor model.User, runnerID int64) (model.Runner, error) {
 	if !actor.IsInstanceAdmin {
 		return model.Runner{}, model.ErrForbidden
 	}
+	now := time.Now().UTC()
 	staleAfter, offlineAfter, _ := s.effectiveRunnerPolicies()
 	if _, err := s.store.ReconcileRunnerStates(ctx, store.ReconcileRunnerParams{
-		Now: time.Now().UTC(), StaleAfter: staleAfter, OfflineAfter: offlineAfter,
+		Now: now, StaleAfter: staleAfter, OfflineAfter: offlineAfter,
 	}); err != nil {
 		return model.Runner{}, model.NewError("storage_failed", "reconcile runner states failed")
 	}
@@ -320,7 +331,11 @@ func (s *Service) GetRunner(ctx context.Context, actor model.User, runnerID int6
 		}
 		return model.Runner{}, model.NewError("storage_failed", "load runner failed")
 	}
-	return runner, nil
+	enriched, err := s.store.EnrichRunner(ctx, runner, now)
+	if err != nil {
+		return model.Runner{}, model.NewError("storage_failed", "enrich runner failed")
+	}
+	return enriched, nil
 }
 
 // ListRunnerCredentials lists credential metadata for a runner.

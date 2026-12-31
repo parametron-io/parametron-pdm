@@ -44,6 +44,16 @@ func recordRunnerHeartbeatTx(ctx context.Context, tx *sql.Tx, runner model.Runne
 // UpdateRunnerHeartbeat records an authenticated per-runner heartbeat and
 // transitions stale/offline runners back online with audit evidence.
 func (s *Store) UpdateRunnerHeartbeat(ctx context.Context, runnerID int64, now time.Time, origin audit.Origin, ipAddress, actorCredential string) (model.Runner, error) {
+	return s.UpdateRunnerHeartbeatWithCheck(ctx, runnerID, nil, now, origin, ipAddress, actorCredential)
+}
+
+// UpdateRunnerHeartbeatWithCheck records an authenticated per-runner heartbeat,
+// optionally updates its self-check report (clearing check_requested on
+// passed/failed), and transitions stale/offline runners back online.
+func (s *Store) UpdateRunnerHeartbeatWithCheck(ctx context.Context, runnerID int64, check *model.RunnerCheck, now time.Time, origin audit.Origin, ipAddress, actorCredential string) (model.Runner, error) {
+	if err := model.ValidateRunnerCheck(check); err != nil {
+		return model.Runner{}, err
+	}
 	if now.IsZero() {
 		now = timeNow()
 	}
@@ -61,6 +71,11 @@ func (s *Store) UpdateRunnerHeartbeat(ctx context.Context, runnerID int64, now t
 	}
 	if err := recordRunnerHeartbeatTx(ctx, tx, runner, now, origin, ipAddress, actorCredential); err != nil {
 		return model.Runner{}, err
+	}
+	if check != nil {
+		if err := updateRunnerCheckTx(ctx, tx, runnerID, check); err != nil {
+			return model.Runner{}, err
+		}
 	}
 	updated, err := getRunnerTx(ctx, tx, runnerID)
 	if err != nil {
@@ -320,7 +335,7 @@ func (s *Store) RevokeRunner(ctx context.Context, runnerID, actorID int64, origi
 	}
 	revokedCredentials, _ := result.RowsAffected()
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE runners SET status = 'offline', state = 'revoked', revoked_at = ?, state_changed_at = ?, token_hash = '' WHERE id = ?`,
+		`UPDATE runners SET status = 'offline', state = 'revoked', revoked_at = ?, state_changed_at = ?, token_hash = '', join_key_hash = '', join_token_hash = '' WHERE id = ?`,
 		timestamp, timestamp, runnerID); err != nil {
 		return model.Runner{}, fmt.Errorf("mark runner revoked: %w", err)
 	}
@@ -361,11 +376,11 @@ func (s *Store) ListRunners(ctx context.Context, limit, offset int) ([]model.Run
 		offset = 0
 	}
 	var total int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM runners`).Scan(&total); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM runners WHERE state != 'revoked'`).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count runners: %w", err)
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+runnerColumns+` FROM runners ORDER BY id ASC LIMIT ? OFFSET ?`, limit, offset)
+		`SELECT `+runnerColumns+` FROM runners WHERE state != 'revoked' ORDER BY id ASC LIMIT ? OFFSET ?`, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list runners: %w", err)
 	}
