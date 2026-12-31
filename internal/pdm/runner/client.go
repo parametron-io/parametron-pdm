@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"parametron/internal/pdm/model"
 )
@@ -122,6 +123,10 @@ type Client struct {
 	BaseURL string
 	Token   string
 	HTTP    *http.Client
+	// TransferIdleTimeout bounds how long a single transfer may make no
+	// progress before it is aborted. Zero uses DefaultTransferIdleTimeout.
+	TransferIdleTimeout time.Duration
+	transferRetryDelays []time.Duration
 }
 
 func (c *Client) endpoint(path string) string {
@@ -225,46 +230,6 @@ func (c *Client) CreateArtifactUploadTarget(ctx context.Context, jobID int64, jo
 		return UploadTarget{}, err
 	}
 	return target, nil
-}
-
-// UploadObject uploads content to a presigned PUT URL.
-func (c *Client) UploadObject(ctx context.Context, uploadURL string, data []byte) error {
-	request, err := http.NewRequestWithContext(ctx, http.MethodPut, c.resolveURL(uploadURL), bytes.NewReader(data))
-	if err != nil {
-		return fmt.Errorf("build upload request: %w", err)
-	}
-	request.Header.Set("Content-Type", "application/octet-stream")
-	response, err := c.httpClient().Do(request)
-	if err != nil {
-		return fmt.Errorf("upload object: %w", err)
-	}
-	defer response.Body.Close()
-	payload, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("upload object failed (%d): %s", response.StatusCode, strings.TrimSpace(string(payload)))
-	}
-	return nil
-}
-
-// DownloadFile fetches a presigned workspace file URL.
-func (c *Client) DownloadFile(ctx context.Context, downloadURL string) ([]byte, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.resolveURL(downloadURL), nil)
-	if err != nil {
-		return nil, fmt.Errorf("build download request: %w", err)
-	}
-	response, err := c.httpClient().Do(request)
-	if err != nil {
-		return nil, fmt.Errorf("download file: %w", err)
-	}
-	defer response.Body.Close()
-	data, err := io.ReadAll(response.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read downloaded file: %w", err)
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, fmt.Errorf("download file failed (%d): %s", response.StatusCode, strings.TrimSpace(string(data)))
-	}
-	return data, nil
 }
 
 // Complete reports the terminal job outcome using the job-scoped token.

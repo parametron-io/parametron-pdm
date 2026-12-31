@@ -3,11 +3,10 @@ package runner
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -48,7 +47,7 @@ type engineReportArtifact struct {
 type collectedArtifact struct {
 	Name        string
 	ContentType string
-	Data        []byte
+	Source      UploadFileSource
 }
 
 func failureCompletion(exitCode int, code, message, logTail string) Completion {
@@ -65,6 +64,9 @@ func failureCompletion(exitCode int, code, message, logTail string) Completion {
 func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir string, timeout time.Duration) Completion {
 	if job == nil {
 		return failureCompletion(1, "invalid_job", "job is required", "")
+	}
+	if timeout <= 0 {
+		timeout = DefaultJobTimeout
 	}
 	jobDir := filepath.Join(workDir, "jobs", strconv.FormatInt(job.ID, 10))
 	workspace := filepath.Join(jobDir, "workspace")
@@ -136,12 +138,21 @@ func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir str
 	if err != nil {
 		return failureCompletion(0, "invalid_engine_output", err.Error(), tailLog(logBuffer.Bytes()))
 	}
-	reportData, err := os.ReadFile(reportPath)
+	reportFile, err := os.Open(reportPath)
 	if err != nil {
 		return failureCompletion(0, "invalid_engine_output", "engine report could not be read", tailLog(logBuffer.Bytes()))
 	}
 	var report engineReport
-	if err := json.Unmarshal(reportData, &report); err != nil {
+	decoder := json.NewDecoder(reportFile)
+	decodeErr := decoder.Decode(&report)
+	if decodeErr == nil {
+		var extra json.RawMessage
+		if trailingErr := decoder.Decode(&extra); !errors.Is(trailingErr, io.EOF) {
+			decodeErr = errors.New("trailing report data")
+		}
+	}
+	closeErr := reportFile.Close()
+	if decodeErr != nil || closeErr != nil {
 		return failureCompletion(0, "invalid_engine_output", "engine report is not valid JSON", tailLog(logBuffer.Bytes()))
 	}
 	if report.Status != "success" {
@@ -153,7 +164,7 @@ func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir str
 		return failureCompletion(0, "invalid_engine_output", "record package manifest is missing or invalid", tailLog(logBuffer.Bytes()))
 	}
 
-	artifacts, failure := collectArtifacts(runRoot, reportData, report.Artifacts)
+	artifacts, failure := collectArtifacts(runRoot, reportPath, report.Artifacts)
 	if failure != nil {
 		failure.Failure.LogTail = tailLog(logBuffer.Bytes())
 		return *failure
@@ -161,22 +172,20 @@ func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir str
 
 	descriptors := make([]ArtifactDescriptor, 0, len(artifacts))
 	for _, artifact := range artifacts {
-		sum := sha256.Sum256(artifact.Data)
-		digest := hex.EncodeToString(sum[:])
-		target, err := client.CreateArtifactUploadTarget(ctx, job.ID, job.JobToken, digest, int64(len(artifact.Data)))
+		target, err := client.CreateArtifactUploadTarget(ctx, job.ID, job.JobToken, artifact.Source.SHA256, artifact.Source.SizeBytes)
 		if err != nil {
 			return failureCompletion(0, "artifact_upload_failed", "artifact upload target failed for "+artifact.Name, tailLog(logBuffer.Bytes()))
 		}
 		if !target.AlreadyPresent {
-			if err := client.UploadObject(ctx, target.UploadURL, artifact.Data); err != nil {
+			if err := client.UploadFile(ctx, target.UploadURL, artifact.Source); err != nil {
 				return failureCompletion(0, "artifact_upload_failed", "artifact upload failed for "+artifact.Name, tailLog(logBuffer.Bytes()))
 			}
 		}
 		descriptors = append(descriptors, ArtifactDescriptor{
 			Name:        artifact.Name,
 			ContentType: artifact.ContentType,
-			SizeBytes:   int64(len(artifact.Data)),
-			SHA256:      digest,
+			SizeBytes:   artifact.Source.SizeBytes,
+			SHA256:      artifact.Source.SHA256,
 		})
 	}
 	packageUpload, packageFailure := uploadRecordPackage(ctx, client, job, runRoot, recordData)
@@ -214,11 +223,17 @@ func uploadRecordPackage(ctx context.Context, client *Client, job *PickedJob, ru
 	}
 	packageRoot := filepath.Join(runRoot, "parametron-record-package")
 	type packageUploadItem struct {
-		path string
-		data []byte
+		path   string
+		source UploadFileSource
 	}
 	items := make([]packageUploadItem, 0, 1+len(manifest.Records)+len(manifest.Artifacts)+len(manifest.RawEvidence))
-	items = append(items, packageUploadItem{path: "prm.record-package.json", data: manifestData})
+	manifestPath := filepath.Join(packageRoot, "prm.record-package.json")
+	manifestSource, err := PrepareUploadFile(manifestPath)
+	if err != nil {
+		failure := failureCompletion(0, "invalid_engine_output", "record package file is missing: prm.record-package.json", "")
+		return nil, &failure
+	}
+	items = append(items, packageUploadItem{path: "prm.record-package.json", source: manifestSource})
 	paths := make([]string, 0, len(manifest.Records)+len(manifest.Artifacts)+len(manifest.RawEvidence))
 	for _, entry := range manifest.Records {
 		paths = append(paths, entry.ContractPath)
@@ -235,29 +250,27 @@ func uploadRecordPackage(ctx context.Context, client *Client, job *PickedJob, ru
 			failure := failureCompletion(0, "invalid_engine_output", "record package contract path is invalid: "+contractPath, "")
 			return nil, &failure
 		}
-		data, err := os.ReadFile(resolved)
+		source, err := PrepareUploadFile(resolved)
 		if err != nil {
 			failure := failureCompletion(0, "invalid_engine_output", "record package file is missing: "+contractPath, "")
 			return nil, &failure
 		}
-		items = append(items, packageUploadItem{path: contractPath, data: data})
+		items = append(items, packageUploadItem{path: contractPath, source: source})
 	}
 	upload := &model.RecordPackageUpload{Files: make([]model.RecordPackageFileRef, 0, len(items)-1)}
 	for index, item := range items {
-		sum := sha256.Sum256(item.data)
-		digest := hex.EncodeToString(sum[:])
-		target, err := client.CreateArtifactUploadTarget(ctx, job.ID, job.JobToken, digest, int64(len(item.data)))
+		target, err := client.CreateArtifactUploadTarget(ctx, job.ID, job.JobToken, item.source.SHA256, item.source.SizeBytes)
 		if err != nil {
 			failure := failureCompletion(0, "record_package_upload_failed", "record package upload target failed for "+item.path, "")
 			return nil, &failure
 		}
 		if !target.AlreadyPresent {
-			if err := client.UploadObject(ctx, target.UploadURL, item.data); err != nil {
+			if err := client.UploadFile(ctx, target.UploadURL, item.source); err != nil {
 				failure := failureCompletion(0, "record_package_upload_failed", "record package upload failed for "+item.path, "")
 				return nil, &failure
 			}
 		}
-		ref := model.RecordPackageFileRef{ContractPath: item.path, SHA256: digest, SizeBytes: int64(len(item.data))}
+		ref := model.RecordPackageFileRef{ContractPath: item.path, SHA256: item.source.SHA256, SizeBytes: item.source.SizeBytes}
 		if index == 0 {
 			upload.Manifest = ref
 		} else {
@@ -293,22 +306,8 @@ func materializeWorkspace(ctx context.Context, client *Client, workspace string,
 		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 			return fmt.Errorf("%w: %s", errWorkspacePath, file.Path)
 		}
-		data, err := client.DownloadFile(ctx, file.DownloadURL)
-		if err != nil {
-			return fmt.Errorf("download %s failed", file.Path)
-		}
-		if int64(len(data)) != file.SizeBytes {
-			return fmt.Errorf("size mismatch for %s", file.Path)
-		}
-		sum := sha256.Sum256(data)
-		if hex.EncodeToString(sum[:]) != file.SHA256 {
-			return fmt.Errorf("digest mismatch for %s", file.Path)
-		}
-		if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
-			return fmt.Errorf("create directory for %s failed", file.Path)
-		}
-		if err := os.WriteFile(destination, data, 0o644); err != nil {
-			return fmt.Errorf("write %s failed", file.Path)
+		if err := client.DownloadFileToFile(ctx, file.DownloadURL, destination, file.SHA256, file.SizeBytes); err != nil {
+			return fmt.Errorf("download %s failed: %w", file.Path, err)
 		}
 	}
 	return nil
@@ -353,12 +352,17 @@ func findReport(roots ...string) (string, string, error) {
 	}
 }
 
-func collectArtifacts(runRoot string, reportData []byte, entries []engineReportArtifact) ([]collectedArtifact, *Completion) {
+func collectArtifacts(runRoot, reportPath string, entries []engineReportArtifact) ([]collectedArtifact, *Completion) {
 	byName := make(map[string]collectedArtifact)
+	reportSource, err := PrepareUploadFile(reportPath)
+	if err != nil {
+		failure := failureCompletion(0, "invalid_engine_output", "engine report could not be read", "")
+		return nil, &failure
+	}
 	byName["prm.report.json"] = collectedArtifact{
 		Name:        "prm.report.json",
 		ContentType: "application/json",
-		Data:        reportData,
+		Source:      reportSource,
 	}
 	seenPaths := make(map[string]struct{})
 	for _, entry := range entries {
@@ -375,25 +379,23 @@ func collectArtifacts(runRoot string, reportData []byte, entries []engineReportA
 			failure := failureCompletion(0, "artifact_invalid", "declared artifact path is outside run root", "")
 			return nil, &failure
 		}
-		data, err := os.ReadFile(resolved)
+		source, err := PrepareUploadFile(resolved)
 		if err != nil {
 			failure := failureCompletion(0, "artifact_missing", "declared artifact is missing: "+entry.Path, "")
 			return nil, &failure
 		}
-		sum := sha256.Sum256(data)
-		digest := hex.EncodeToString(sum[:])
-		if entry.ChecksumSHA256 != "" && !strings.EqualFold(entry.ChecksumSHA256, digest) {
+		if entry.ChecksumSHA256 != "" && !strings.EqualFold(entry.ChecksumSHA256, source.SHA256) {
 			failure := failureCompletion(0, "artifact_checksum_mismatch", "artifact checksum does not match report: "+entry.Path, "")
 			return nil, &failure
 		}
-		if entry.SizeBytes > 0 && entry.SizeBytes != int64(len(data)) {
+		if entry.SizeBytes > 0 && entry.SizeBytes != source.SizeBytes {
 			failure := failureCompletion(0, "artifact_size_mismatch", "artifact size does not match report: "+entry.Path, "")
 			return nil, &failure
 		}
 		byName[entry.Path] = collectedArtifact{
 			Name:        entry.Path,
 			ContentType: contentTypeFor(entry.Type),
-			Data:        data,
+			Source:      source,
 		}
 	}
 	names := make([]string, 0, len(byName))

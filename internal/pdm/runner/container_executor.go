@@ -96,12 +96,15 @@ func (e *ContainerExecutor) RunJob(ctx context.Context, job *PickedJob, workDir 
 	if client == nil {
 		client = &Client{}
 	}
+	if job == nil {
+		return failureCompletion(1, "invalid_job", "job is required", "")
+	}
+	definition := job.JobDefinition
 	ws, failure := prepareGenericWorkspace(ctx, client, job, workDir)
 	if failure != nil {
 		return *failure
 	}
 	defer ws.cleanup()
-	definition := job.JobDefinition
 	_, relWorkDir, err := resolveWorkingDirectory(ws.Workspace, definition.WorkingDirectory)
 	if err != nil {
 		if errors.Is(err, errWorkingDirectoryMissing) {

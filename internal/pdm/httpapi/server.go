@@ -26,7 +26,10 @@ import (
 // -ldflags "-X parametron/internal/pdm/httpapi.Version=0.1.0".
 var Version = "dev"
 
-const maxRequestBodyBytes = 64 << 20
+const (
+	maxRequestBodyBytes            = 64 << 20
+	defaultObjectUploadIdleTimeout = 60 * time.Second
+)
 
 // Config configures the PDM HTTP handler.
 type Config struct {
@@ -68,27 +71,28 @@ type Config struct {
 // Handler exposes the PDM HTTP API: the single product-facing API entry point
 // defined by the System Overview.
 type Handler struct {
-	db                  *storage.DB
-	service             *service.Service
-	bootstrapToken      []byte
-	runnerToken         []byte
-	bootstrapUser       model.User
-	tokenAuthenticator  func(token string) (model.User, bool)
-	logger              *slog.Logger
-	readiness           func(context.Context) error
-	storageCheck        func(context.Context) error
-	setupCodeHash       [32]byte
-	setupCodeSet        bool
-	setupMu             sync.Mutex
-	setupWrong          int
-	setupLockedUntil    time.Time
-	setupNow            func() time.Time
-	maxRequestBodyBytes int64
-	rateLimiter         *rateLimiter
-	allowedOrigins      map[string]struct{}
-	allowAllOrigins     bool
-	metrics             *httpMetrics
-	disableRunnerLegacy bool
+	db                      *storage.DB
+	service                 *service.Service
+	bootstrapToken          []byte
+	runnerToken             []byte
+	bootstrapUser           model.User
+	tokenAuthenticator      func(token string) (model.User, bool)
+	logger                  *slog.Logger
+	readiness               func(context.Context) error
+	storageCheck            func(context.Context) error
+	setupCodeHash           [32]byte
+	setupCodeSet            bool
+	setupMu                 sync.Mutex
+	setupWrong              int
+	setupLockedUntil        time.Time
+	setupNow                func() time.Time
+	maxRequestBodyBytes     int64
+	rateLimiter             *rateLimiter
+	allowedOrigins          map[string]struct{}
+	allowAllOrigins         bool
+	metrics                 *httpMetrics
+	disableRunnerLegacy     bool
+	objectUploadIdleTimeout time.Duration
 }
 
 type actorContextKey struct{}
@@ -96,6 +100,11 @@ type tokenContextKey struct{}
 
 // NewHandler builds the PDM HTTP handler.
 func NewHandler(cfg Config) http.Handler {
+	_, handler := newHandler(cfg)
+	return handler
+}
+
+func newHandler(cfg Config) (*Handler, http.Handler) {
 	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -117,22 +126,23 @@ func NewHandler(cfg Config) http.Handler {
 		}
 	}
 	h := &Handler{
-		db:                  cfg.DB,
-		service:             cfg.Service,
-		bootstrapToken:      []byte(cfg.BootstrapToken),
-		runnerToken:         []byte(cfg.RunnerToken),
-		bootstrapUser:       cfg.BootstrapUser,
-		tokenAuthenticator:  cfg.TokenAuthenticator,
-		logger:              logger,
-		readiness:           cfg.Readiness,
-		storageCheck:        cfg.StorageCheck,
-		setupNow:            cfg.Now,
-		maxRequestBodyBytes: maxBody,
-		rateLimiter:         newRateLimiter(cfg.RateLimitPerMinute, cfg.RateLimitBurst),
-		allowedOrigins:      allowedOrigins,
-		allowAllOrigins:     allowAllOrigins,
-		metrics:             newHTTPMetrics(),
-		disableRunnerLegacy: cfg.DisableRunnerLegacyToken,
+		db:                      cfg.DB,
+		service:                 cfg.Service,
+		bootstrapToken:          []byte(cfg.BootstrapToken),
+		runnerToken:             []byte(cfg.RunnerToken),
+		bootstrapUser:           cfg.BootstrapUser,
+		tokenAuthenticator:      cfg.TokenAuthenticator,
+		logger:                  logger,
+		readiness:               cfg.Readiness,
+		storageCheck:            cfg.StorageCheck,
+		setupNow:                cfg.Now,
+		maxRequestBodyBytes:     maxBody,
+		rateLimiter:             newRateLimiter(cfg.RateLimitPerMinute, cfg.RateLimitBurst),
+		allowedOrigins:          allowedOrigins,
+		allowAllOrigins:         allowAllOrigins,
+		metrics:                 newHTTPMetrics(),
+		disableRunnerLegacy:     cfg.DisableRunnerLegacyToken,
+		objectUploadIdleTimeout: defaultObjectUploadIdleTimeout,
 	}
 	if h.setupNow == nil {
 		h.setupNow = time.Now
@@ -305,7 +315,7 @@ func NewHandler(cfg Config) http.Handler {
 	handler = h.withCORS(handler)
 	handler = h.withObserve(handler, routeResolver)
 	handler = h.withRequestID(handler)
-	return handler
+	return h, handler
 }
 
 func (h *Handler) authenticateRunner(next http.Handler) http.Handler {
@@ -817,11 +827,41 @@ func (h *Handler) releaseLockGroup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+type deadlineExtendingReader struct {
+	reader     io.Reader
+	controller *http.ResponseController
+	idle       time.Duration
+}
+
+func (r *deadlineExtendingReader) Read(p []byte) (int, error) {
+	n, err := r.reader.Read(p)
+	if n > 0 {
+		_ = r.controller.SetReadDeadline(time.Now().Add(r.idle))
+	}
+	return n, err
+}
+
 func (h *Handler) putObject(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
-	info, err := h.service.PutObject(
-		r.Context(), r.PathValue("sha256"), query.Get("expires"), query.Get("signature"), r.Body,
-	)
+	digest := r.PathValue("sha256")
+	expires := query.Get("expires")
+	signature := query.Get("signature")
+	if err := h.service.VerifyObjectPresign("PUT", digest, expires, signature); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	idle := h.objectUploadIdleTimeout
+	if idle <= 0 {
+		idle = defaultObjectUploadIdleTimeout
+	}
+	controller := http.NewResponseController(w)
+	_ = controller.SetReadDeadline(time.Now().Add(idle))
+	body := &deadlineExtendingReader{
+		reader:     r.Body,
+		controller: controller,
+		idle:       idle,
+	}
+	info, err := h.service.PutObject(r.Context(), digest, expires, signature, body)
 	if err != nil {
 		writeServiceError(w, err)
 		return

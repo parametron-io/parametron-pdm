@@ -2,8 +2,6 @@ package runner
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"io"
 	"os"
@@ -299,13 +297,13 @@ func collectJobArtifacts(workspace string, patterns []string) ([]collectedArtifa
 				failure := failureCompletion(0, "artifact_too_large", "declared artifact exceeds size limit: "+filepath.ToSlash(relative), "")
 				return nil, &failure
 			}
-			data, err := os.ReadFile(match)
+			source, err := PrepareUploadFile(match)
 			if err != nil {
 				failure := failureCompletion(0, "artifact_missing", "declared artifact could not be read: "+filepath.ToSlash(relative), "")
 				return nil, &failure
 			}
 			name := filepath.ToSlash(relative)
-			byName[name] = collectedArtifact{Name: name, ContentType: contentTypeForPath(name), Data: data}
+			byName[name] = collectedArtifact{Name: name, ContentType: contentTypeForPath(name), Source: source}
 		}
 	}
 	if len(byName) > maxJobArtifacts {
@@ -344,22 +342,20 @@ func contentTypeForPath(name string) string {
 func uploadGenericArtifacts(ctx context.Context, client *Client, job *PickedJob, artifacts []collectedArtifact, logTail string) ([]ArtifactDescriptor, *Completion) {
 	descriptors := make([]ArtifactDescriptor, 0, len(artifacts))
 	for _, artifact := range artifacts {
-		sum := sha256.Sum256(artifact.Data)
-		digest := hex.EncodeToString(sum[:])
-		target, err := client.CreateArtifactUploadTarget(ctx, job.ID, job.JobToken, digest, int64(len(artifact.Data)))
+		target, err := client.CreateArtifactUploadTarget(ctx, job.ID, job.JobToken, artifact.Source.SHA256, artifact.Source.SizeBytes)
 		if err != nil {
 			failure := failureCompletion(0, "artifact_upload_failed", "artifact upload target failed for "+artifact.Name, logTail)
 			return nil, &failure
 		}
 		if !target.AlreadyPresent {
-			if err := client.UploadObject(ctx, target.UploadURL, artifact.Data); err != nil {
+			if err := client.UploadFile(ctx, target.UploadURL, artifact.Source); err != nil {
 				failure := failureCompletion(0, "artifact_upload_failed", "artifact upload failed for "+artifact.Name, logTail)
 				return nil, &failure
 			}
 		}
 		descriptors = append(descriptors, ArtifactDescriptor{
 			Name: artifact.Name, ContentType: artifact.ContentType,
-			SizeBytes: int64(len(artifact.Data)), SHA256: digest,
+			SizeBytes: artifact.Source.SizeBytes, SHA256: artifact.Source.SHA256,
 		})
 	}
 	return descriptors, nil

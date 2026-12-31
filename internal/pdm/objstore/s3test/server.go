@@ -3,6 +3,8 @@
 package s3test
 
 import (
+	"crypto/md5"
+	"encoding/base64"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -73,10 +75,21 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodPut:
+		if r.ContentLength < 0 {
+			w.WriteHeader(http.StatusLengthRequired)
+			return
+		}
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
+		}
+		if expected := r.Header.Get("Content-MD5"); expected != "" {
+			sum := md5.Sum(body)
+			if base64.StdEncoding.EncodeToString(sum[:]) != expected {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 		}
 		s.mu.Lock()
 		if _, exists := s.Objects[key]; !exists {
