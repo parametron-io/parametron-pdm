@@ -33,7 +33,7 @@ func uploadAttachmentViaTarget(t *testing.T, fx fixture, actor model.User, repoI
 		t.Fatalf("parse upload url %q: %v", target.UploadURL, err)
 	}
 	query := parsed.Query()
-	if _, err := fx.service.PutObject(context.Background(), target.SHA256, query.Get("expires"), query.Get("signature"), bytes.NewReader(content)); err != nil {
+	if _, err := fx.service.PutObject(context.Background(), target.SHA256, query.Get("size"), query.Get("expires"), query.Get("signature"), bytes.NewReader(content)); err != nil {
 		t.Fatalf("PutObject attachment: %v", err)
 	}
 	return target

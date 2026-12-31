@@ -539,7 +539,7 @@ func TestObjectUploadPresignPutAndDownload(t *testing.T) {
 		t.Fatalf("parse upload url: %v", err)
 	}
 	query := parsed.Query()
-	if _, err := fx.service.PutObject(ctx, digest, query.Get("expires"), query.Get("signature"), bytes.NewReader(content)); err != nil {
+	if _, err := fx.service.PutObject(ctx, digest, query.Get("size"), query.Get("expires"), query.Get("signature"), bytes.NewReader(content)); err != nil {
 		t.Fatalf("PutObject: %v", err)
 	}
 	stored, err := fx.objects.Read(ctx, digest)
@@ -577,7 +577,7 @@ func TestObjectUploadPresignPutAndDownload(t *testing.T) {
 		t.Fatalf("CreateUploadTarget bad digest: %v", err)
 	}
 	badURL, _ := url.Parse(badTarget.UploadURL)
-	if _, err := fx.service.PutObject(ctx, badDigest, badURL.Query().Get("expires"), badURL.Query().Get("signature"), bytes.NewReader([]byte("actual"))); model.Code(err) != "digest_mismatch" {
+	if _, err := fx.service.PutObject(ctx, badDigest, badURL.Query().Get("size"), badURL.Query().Get("expires"), badURL.Query().Get("signature"), bytes.NewReader([]byte("actual!!"))); model.Code(err) != "digest_mismatch" {
 		t.Fatalf("digest mismatch code = %q, want digest_mismatch", model.Code(err))
 	}
 	if _, err := fx.objects.Stat(ctx, badDigest); !errors.Is(err, objstore.ErrObjectNotFound) {

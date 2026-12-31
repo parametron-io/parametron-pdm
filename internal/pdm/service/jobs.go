@@ -412,7 +412,7 @@ func (s *Service) CreateRunnerArtifactUploadTarget(
 	}); err != nil {
 		return UploadTarget{}, wrapQuotaStorageError(err)
 	}
-	uploadURL, expiresAt, err := s.signedObjectURL("PUT", digest, now)
+	uploadURL, expiresAt, err := s.signedObjectPutURL(digest, sizeBytes, now)
 	if err != nil {
 		return UploadTarget{}, model.NewError("storage_failed", "artifact upload URL signing failed")
 	}

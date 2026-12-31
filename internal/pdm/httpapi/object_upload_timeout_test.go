@@ -67,7 +67,7 @@ func TestPutObjectExtendsReadDeadlineWhileDataArrives(t *testing.T) {
 	content := bytes.Join(chunks, nil)
 	sum := sha256.Sum256(content)
 	digest := hex.EncodeToString(sum[:])
-	putURL, _, err := presigner.PresignedURL("PUT", digest, time.Now().UTC())
+	putURL, _, err := presigner.PresignedPutURL(digest, int64(len(content)), time.Now().UTC())
 	if err != nil {
 		t.Fatalf("PresignedURL: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestPutObjectStopsStalledUpload(t *testing.T) {
 	content := []byte("partial-then-stalled-upload")
 	sum := sha256.Sum256(content)
 	digest := hex.EncodeToString(sum[:])
-	putURL, _, err := presigner.PresignedURL("PUT", digest, time.Now().UTC())
+	putURL, _, err := presigner.PresignedPutURL(digest, int64(len(content)), time.Now().UTC())
 	if err != nil {
 		t.Fatalf("PresignedURL: %v", err)
 	}
@@ -153,7 +153,7 @@ func TestPutObjectKeepsReadTimeoutForOtherRequests(t *testing.T) {
 
 	// Invalid signature must be rejected without extending the deadline.
 	badDigest := strings.Repeat("a", 64)
-	badURL, _, err := presigner.PresignedURL("PUT", badDigest, time.Now().UTC().Add(-2*objstore.DefaultPresignTTL))
+	badURL, _, err := presigner.PresignedPutURL(badDigest, 1, time.Now().UTC().Add(-2*objstore.DefaultPresignTTL))
 	if err != nil {
 		t.Fatalf("PresignedURL: %v", err)
 	}

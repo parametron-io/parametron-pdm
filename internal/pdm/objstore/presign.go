@@ -124,6 +124,85 @@ func (p *Presigner) Verify(method, digest, expiresRaw, signature string, at time
 	return nil
 }
 
+// PresignedPutURL returns a local PDM PUT object URL signed over digest,
+// sizeBytes, and expiry.
+func (p *Presigner) PresignedPutURL(digest string, sizeBytes int64, at time.Time) (string, time.Time, error) {
+	if !digestPattern.MatchString(digest) {
+		return "", time.Time{}, ErrInvalidDigest
+	}
+	if sizeBytes < 0 {
+		return "", time.Time{}, fmt.Errorf("size_bytes must not be negative")
+	}
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	expires, signature := p.SignPut(digest, sizeBytes, at)
+	return fmt.Sprintf("/api/v1/objects/%s?size=%d&expires=%d&signature=%s", digest, sizeBytes, expires, signature),
+		time.Unix(expires, 0).UTC(), nil
+}
+
+// SignPut returns the expiry unix timestamp and signature bound to PUT,
+// digest, sizeBytes, and expiry.
+func (p *Presigner) SignPut(digest string, sizeBytes int64, at time.Time) (int64, string) {
+	expires := at.UTC().Add(p.ttl).Unix()
+	return expires, p.PutSignature(digest, sizeBytes, expires)
+}
+
+// PutSignature computes the HMAC signature bound to PUT, digest, sizeBytes,
+// and expiry using the active signing key.
+func (p *Presigner) PutSignature(digest string, sizeBytes int64, expires int64) string {
+	if p == nil || p.keyring == nil {
+		return ""
+	}
+	return putSignatureWithKey(p.keyring.CurrentKey(), digest, sizeBytes, expires)
+}
+
+func putSignatureWithKey(key []byte, digest string, sizeBytes int64, expires int64) string {
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte("PUT\n"))
+	_, _ = mac.Write([]byte(digest))
+	_, _ = mac.Write([]byte("\n"))
+	_, _ = mac.Write([]byte(strconv.FormatInt(sizeBytes, 10)))
+	_, _ = mac.Write([]byte("\n"))
+	_, _ = mac.Write([]byte(strconv.FormatInt(expires, 10)))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// VerifyPut validates a signed local PUT URL's signature, expiry, and
+// declared sizeBytes. It rejects missing, malformed, negative, or tampered
+// sizes and returns the verified size.
+func (p *Presigner) VerifyPut(digest, sizeRaw, expiresRaw, signature string, at time.Time) (int64, error) {
+	if !digestPattern.MatchString(digest) {
+		return 0, ErrPresignInvalid
+	}
+	sizeBytes, err := strconv.ParseInt(sizeRaw, 10, 64)
+	if err != nil || sizeBytes < 0 || strconv.FormatInt(sizeBytes, 10) != sizeRaw {
+		return 0, ErrPresignInvalid
+	}
+	expires, err := strconv.ParseInt(expiresRaw, 10, 64)
+	if err != nil {
+		return 0, ErrPresignInvalid
+	}
+	if p == nil || p.keyring == nil {
+		return 0, ErrPresignInvalid
+	}
+	matched := false
+	for _, key := range p.keyring.Keys() {
+		expected := putSignatureWithKey(key, digest, sizeBytes, expires)
+		if subtle.ConstantTimeCompare([]byte(expected), []byte(signature)) == 1 {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return 0, ErrPresignInvalid
+	}
+	if at.UTC().Unix() > expires {
+		return 0, ErrPresignExpired
+	}
+	return sizeBytes, nil
+}
+
 // LoadOrCreateKey loads a 32-byte hexadecimal signing key from path or creates
 // a new random key with restrictive permissions.
 func LoadOrCreateKey(path string) ([]byte, error) {

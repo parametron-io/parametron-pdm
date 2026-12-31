@@ -59,7 +59,7 @@ func TestRunnerStreamingTransferLocalStorageSignedURLs(t *testing.T) {
 	if err != nil || source.SHA256 != uploadDigest || source.SizeBytes != int64(len(uploadContent)) {
 		t.Fatalf("PrepareUploadFile = %+v err=%v", source, err)
 	}
-	putURL, _, err := presigner.PresignedURL("PUT", uploadDigest, time.Now().UTC())
+	putURL, _, err := presigner.PresignedPutURL(uploadDigest, int64(len(uploadContent)), time.Now().UTC())
 	if err != nil || !strings.HasPrefix(putURL, "/api/v1/objects/"+uploadDigest) {
 		t.Fatalf("local presigned PUT URL = %q err=%v", putURL, err)
 	}

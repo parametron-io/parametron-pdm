@@ -156,8 +156,23 @@ func (h *Handler) withRecovery(next http.Handler) http.Handler {
 	})
 }
 
+func isObjectUploadRequest(r *http.Request) bool {
+	if r.Method != http.MethodPut {
+		return false
+	}
+	if !strings.HasPrefix(r.URL.Path, "/api/v1/objects/") {
+		return false
+	}
+	digest := strings.TrimPrefix(r.URL.Path, "/api/v1/objects/")
+	return digest != "" && !strings.Contains(digest, "/")
+}
+
 func (h *Handler) withBodyLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isObjectUploadRequest(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		limit := h.maxRequestBodyBytes
 		if limit <= 0 {
 			limit = maxRequestBodyBytes
