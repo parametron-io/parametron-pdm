@@ -472,12 +472,14 @@ def start_runner(
     join_key: str | None,
     allow_commands: bool | None,
     extra_args: list[str] | None = None,
+    restart: str = "unless-stopped",
 ) -> str:
     args = [
         "--network", harness.network,
-        "--restart", "unless-stopped",
         "-v", f"{volume}:/data",
     ]
+    if restart:
+        args += ["--restart", restart]
     if server_url is not None:
         args += ["-e", f"PARAMETRON_SERVER={server_url}"]
     if join_key is not None:
@@ -771,6 +773,38 @@ def main() -> int:
         require("shell" in (updated.get("capabilities") or []),
                 f"update lost shell capability: {updated.get('capabilities')}")
         harness.pass_check("update with same volume and no key keeps runner, name, and shell capability")
+
+        # Starting the runner empties /work/jobs (only that folder) after an abrupt kill.
+        workdir_id, workdir_key = create_join_key(harness, base, f"image-runner-workdir-{harness.suffix}")
+        workdir_name = f"runner-workdir-{harness.suffix}"
+        workdir_volume = harness.new_volume("runner-workdir")
+        start_runner(harness, name=workdir_name, volume=workdir_volume,
+                     server_url=f"http://{server_name}:8080", join_key=workdir_key,
+                     allow_commands=False, restart="no")
+        harness.wait_runner(
+            base, workdir_id,
+            predicate=lambda r: r.get("phase") == "ready",
+            timeout=120,
+            label="workdir cleanup runner",
+        )
+        docker("exec", workdir_name, "/bin/sh", "-c",
+               "mkdir -p /work/jobs/1/workspace /work/other && "
+               "printf stale > /work/jobs/1/workspace/secret.txt && "
+               "printf keep > /work/keep.txt && printf other > /work/other/keep.txt")
+        docker("kill", workdir_name)
+        docker("start", workdir_name)
+        harness.wait_runner(
+            base, workdir_id,
+            predicate=lambda r: r.get("phase") == "ready" and (r.get("check") or {}).get("status") == "passed",
+            timeout=120,
+            label="restarted workdir cleanup runner",
+        )
+        cleaned = docker("exec", workdir_name, "/bin/sh", "-c",
+                         "test ! -e /work/jobs/1 && test -f /work/keep.txt && "
+                         "test -f /work/other/keep.txt && echo clean")
+        require(cleaned == "clean", f"startup did not clean only /work/jobs: {cleaned}")
+        harness.pass_check("runner start empties only /work/jobs after docker kill/start")
+        run(["docker", "rm", "-f", workdir_name], check=False)
 
         # docker stop ends within 30s; server recovers its running job to waiting.
         slow_job = enqueue_job(harness, base, repo_id, commit, job_definition="shell-slow")

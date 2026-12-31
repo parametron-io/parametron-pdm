@@ -34,13 +34,18 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   build-test:
     name: Build and test images (linux/amd64)
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      publish: ${{ steps.scope.outputs.publish }}
+      version: ${{ steps.scope.outputs.version }}
+      runner_version: ${{ steps.scope.outputs.runner_version }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -289,27 +294,84 @@ jobs:
           set -euo pipefail
           python3 scripts/test_runner_image.py
 
-      - name: Log in to GitHub Container Registry
+      - name: Package tested images for publish
         if: steps.scope.outputs.publish == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ steps.scope.outputs.version }}
+          RUNNER_VERSION: ${{ steps.scope.outputs.runner_version }}
+        run: |
+          set -euo pipefail
+          rm -rf image-artifact
+          mkdir -p image-artifact
+          # Save exactly the images built and tested in this job for the publish job.
+          docker save parametron-pdm:ci parametron-runner:ci | gzip -1 > image-artifact/images.tar.gz
+          {
+            echo "ghcr.io/parametron-io/parametron-pdm:${VERSION}"
+            echo "ghcr.io/parametron-io/parametron-runner:${RUNNER_VERSION}"
+            if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              MAJOR_MINOR="${VERSION%%.*}.$(echo "$VERSION" | cut -d. -f2)"
+              echo "ghcr.io/parametron-io/parametron-pdm:${MAJOR_MINOR}"
+              echo "ghcr.io/parametron-io/parametron-runner:${MAJOR_MINOR}"
+              echo "ghcr.io/parametron-io/parametron-pdm:latest"
+              echo "ghcr.io/parametron-io/parametron-runner:latest"
+            fi
+          } > image-artifact/tags.txt
+          sha256sum image-artifact/images.tar.gz > image-artifact/images.tar.gz.sha256
+
+      - name: Upload tested images artifact
+        if: steps.scope.outputs.publish == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tested-container-images
+          path: image-artifact
+          retention-days: 1
+          compression-level: 0
+
+  publish:
+    name: Publish tested images to GHCR
+    needs: build-test
+    if: needs.build-test.result == 'success' && needs.build-test.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download tested images artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: tested-container-images
+          path: image-artifact
+
+      - name: Verify artifact checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum -c image-artifact/images.tar.gz.sha256
+
+      - name: Load tested images
+        shell: bash
+        run: |
+          set -euo pipefail
+          gzip -dc image-artifact/images.tar.gz | docker load
+          docker image inspect parametron-pdm:ci >/dev/null
+          docker image inspect parametron-runner:ci >/dev/null
+
+      - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Push server and runner images together
-        if: steps.scope.outputs.publish == 'true'
+      - name: Tag and push tested images
         shell: bash
         env:
-          TAGS: ${{ steps.scope.outputs.tags }}
-          SERVER_VERSION: ${{ steps.scope.outputs.version }}
-          RUNNER_VERSION: ${{ steps.scope.outputs.runner_version }}
+          VERSION: ${{ needs.build-test.outputs.version }}
+          RUNNER_VERSION: ${{ needs.build-test.outputs.runner_version }}
         run: |
           set -euo pipefail
-          # Both images were built and tested before this step. Push neither until
-          # both local images are present, then push the same version tags.
-          docker image inspect parametron-pdm:ci >/dev/null
-          docker image inspect parametron-runner:ci >/dev/null
           while IFS= read -r tag; do
             [ -n "$tag" ] || continue
             case "$tag" in
@@ -322,5 +384,5 @@ jobs:
                 docker push "$tag"
                 ;;
             esac
-          done <<< "$TAGS"
-          echo "published server ${SERVER_VERSION} and runner ${RUNNER_VERSION} from the same tested workflow run"
+          done < image-artifact/tags.txt
+          echo "published server ${VERSION} and runner ${RUNNER_VERSION} from the same tested workflow run"

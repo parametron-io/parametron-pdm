@@ -162,6 +162,9 @@ func (w *Worker) runCheck(ctx context.Context, storageOrigin *string, user *jobU
 // Run registers the runner and processes jobs until the context is canceled or
 // one cycle completes in once mode.
 func (w *Worker) Run(ctx context.Context) error {
+	if err := cleanJobsDirectory(w.Config.WorkDir); err != nil {
+		return fmt.Errorf("clean work directory jobs: %w", err)
+	}
 	jobUser, err := w.prepareJobUser()
 	if err != nil {
 		return err
@@ -882,6 +885,10 @@ func (w *Worker) activeJobUser() bool {
 
 func (w *Worker) processJob(ctx context.Context, job *PickedJob) error {
 	completion := w.executeJob(ctx, job)
+	if w.Config.SuppressResultOnShutdown && ctx.Err() != nil {
+		slog.Info("runner stopping without reporting job result", "job_id", job.ID)
+		return nil
+	}
 	return w.completeJob(ctx, job, completion)
 }
 

@@ -24,10 +24,13 @@ no port, and transfers files directly to S3 with signed URLs.
     GUI/Qt extras; the official AppImage is both smaller and the upstream
     1.1.4 build. The AppImage needs no FUSE in the image because extraction
     happens at build time, and it works headless without network access.
-  - Measured built image: `docker image inspect` reports **983,601,415 bytes
-    (~938 MiB)**; extracted `/opt/freecad` is about 3.1 GiB inside the
-    container. CI measured container start-to-ready (`phase=ready` with
-    passed FreeCAD check) at **0.64 s** on the GitHub runner.
+  - Measured image artifact: **download size 983,601,415 bytes (~938 MiB)**;
+    unpacked on disk about **3.2 GiB** (plan that much disk for the image, plus
+    container writable layer). CI measured container start-to-ready
+    (`phase=ready` with passed FreeCAD check) at 0.64–1.18 s with the image
+    already downloaded and FreeCAD already started once by the preceding
+    check; a cold first start also includes downloading the image and the
+    first FreeCAD start.
 - **One pinned inputs file.** `docker/runner-pins.env` pins the exact
   `parametron-engine` and `parametron-freecad` commits, their GitHub source
   tarball URLs and SHA-256 digests, the FreeCAD 1.1.4 AppImage URL/SHA-256,
@@ -51,26 +54,31 @@ no port, and transfers files directly to S3 with signed URLs.
   same volume and the same `PARAMETRON_ALLOW_COMMANDS` value (Studio derives it
   from the reported capabilities); no join key or server address is needed
   because `state.json` in the volume holds the runner identity and server.
-- **Shutdown and cleanup failure:** `docker stop` sends SIGTERM; the runner
-  exits promptly without writing a terminal job completion, so the server's
-  stale/offline recovery returns an interrupted job to waiting (or another
-  runner) under `stale_job_policy`. When a job's process cleanup fails
-  (`job_process_cleanup_failed`) in join mode with a job user, the runner
-  reports that failed job, takes no other job, and exits nonzero; the
-  container's `--restart unless-stopped` policy starts it again and the old
-  container's processes disappear with it.
+- **Shutdown and cleanup failure:** on start the runner empties only
+  `<work-dir>/jobs` (not other work-directory content) before taking a job, so
+  killed/crashed runs cannot leave files for the next job. `docker stop` sends
+  SIGTERM/Ctrl+C: the runner ends the running job's processes, removes its job
+  folder, exits promptly (well within 30 seconds), and writes no terminal job
+  completion, so the server's stale/offline recovery returns the interrupted
+  job to waiting (or another runner) under `stale_job_policy`. When a job's
+  process cleanup fails (`job_process_cleanup_failed`) in join mode with a job
+  user, the runner reports that failed job, takes no other job, and exits
+  nonzero; the container's `--restart unless-stopped` policy starts it again
+  and the old container's processes disappear with it.
 - **Publishing:** the `Docker images` workflow builds and tests the server and
-  runner images in one job. On a `v*` tag both images are built and all server
-  and runner container tests pass before the login/push step publishes the two
-  images with the same version; a build or test failure publishes neither.
-  Pull requests build the runner image only when runner-image inputs change.
-  No tag or image is published by this change itself.
+  runner images in a `contents: read` job. On a `v*` tag (or manual publish)
+  the tested images are saved as an artifact, and only after that job passes a
+  separate `packages: write` publish job loads and pushes the same tested
+  images with the same version; a build or test failure publishes neither, and
+  pull-request builds have no package write permission. Pull requests build the
+  runner image only when runner-image inputs change. No tag or image is
+  published by this change itself.
 
 ## Consequences
 
-- The runner image is large because it contains FreeCAD 1.1.4 (measured
-  983,601,415 bytes / ~938 MiB in Docker image metadata; ~3.1 GiB extracted
-  inside the container). It starts FreeCAD headless without network or display,
-  and keeps `/data` readable only by root while jobs run as their own user.
+- The runner image is large because it contains FreeCAD 1.1.4: the download
+  artifact is 983,601,415 bytes (~938 MiB), and unpacked on disk it is about
+  3.2 GiB. It starts FreeCAD headless without network or display, and keeps
+  `/data` readable only by root while jobs run as their own user.
 - The runner image is built for linux/amd64 only. Compose-with-server, ARM,
   Windows containers, SolidWorks, and concurrent jobs remain out of scope.

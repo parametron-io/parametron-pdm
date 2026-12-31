@@ -229,8 +229,9 @@ the runner, the Engine CLI, `parametron-freecad`, and **exactly FreeCAD 1.1.4**.
 `docker/runner-pins.env` pins the Engine/FreeCAD commits and all downloaded
 checksums; `Dockerfile.runner` verifies them with SHA-256 during the build.
 FreeCAD comes from the official FreeCAD 1.1.4 x86_64 AppImage extracted at
-build time (about 3.1 GiB uncompressed; the built image is about 938 MiB /
-983,601,415 bytes and reaches `phase=ready` in about 0.64 s on CI). The image
+build time: the image download is about 983.6 MB (~938 MiB) and unpacked on
+disk it needs about 3.2 GiB (plan that much disk for the image plus the
+container writable layer). The image
 has no `EXPOSE`, publishes
 no port, has no Docker socket mount, and runs the runner as root only so it can
 drop every job to the dedicated `parametron-job` user (UID/GID 10002). `/data`
@@ -276,9 +277,12 @@ docker run -d --name parametron-runner --restart unless-stopped \
 The runner id and name stay the same. Pass the same
 `PARAMETRON_ALLOW_COMMANDS` value as before — Studio's update command does so
 from the runner's `capabilities` — so repository commands keep working after
-the update. `docker stop` ends the runner within 30 seconds; an interrupted
-running job is returned to the server's waiting queue by stale-runner recovery
-(or picked by another runner). Logs are available with
+the update. `docker stop` ends the runner within 30 seconds; before exiting it
+ends the running job's processes and removes its job folder without writing a
+terminal completion, and the interrupted job is returned to the server's
+waiting queue by stale-runner recovery (or picked by another runner). On every
+start, only `<work-dir>/jobs` is emptied so stale job files from a kill or
+power cut cannot fill the disk or leak to the next job. Logs are available with
 `docker logs -f parametron-runner`; remove everything with
 `docker rm -f parametron-runner && docker volume rm parametron-runner`.
 
@@ -292,8 +296,10 @@ PDM commit, and pinned Engine/FreeCAD commit build args from
 On a `v*` tag push (or a manual `workflow_dispatch` with push enabled), the
 `Docker images` GitHub Actions workflow builds and tests **both**
 `ghcr.io/parametron-io/parametron-pdm` and
-`ghcr.io/parametron-io/parametron-runner` for `linux/amd64` using the built-in
-`GITHUB_TOKEN`, with the same version:
+`ghcr.io/parametron-io/parametron-runner` for `linux/amd64` in a
+`contents: read` job using the built-in `GITHUB_TOKEN`; only after that passes
+does a separate `packages: write` job load the saved tested images artifact and
+push the same images with the same version:
 
 - `<version>` and `<major>.<minor>` tags plus `latest` for non-prerelease
   semantic versions (the leading `v` from a git tag is stripped before passing
