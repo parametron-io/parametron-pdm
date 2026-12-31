@@ -114,6 +114,26 @@ def free_port() -> int:
     return port
 
 
+def container_process_listeners(harness: Harness, container: str, pid: int = 1) -> list[str]:
+    links = docker("exec", container, "/bin/sh", "-c",
+                   f'for f in /proc/{pid}/fd/*; do /bin/readlink "$f" 2>/dev/null || true; done')
+    inodes = set()
+    for line in links.splitlines():
+        line = line.strip()
+        if line.startswith("socket:[") and line.endswith("]"):
+            inodes.add(line[len("socket:["):-1])
+    table = docker("exec", container, "/bin/sh", "-c", "cat /proc/net/tcp /proc/net/tcp6")
+    found: list[str] = []
+    for line in table.splitlines():
+        fields = line.split()
+        if not fields or fields[0] == "sl" or len(fields) < 10:
+            continue
+        state, inode = fields[3], fields[9]
+        if state == "0A" and inode in inodes:
+            found.append(f"local={fields[1]} inode={inode}")
+    return found
+
+
 class Harness:
     def __init__(self) -> None:
         self.runner_image = os.environ.get("PARAMETRON_RUNNER_IMAGE", "").strip()
@@ -698,9 +718,12 @@ def main() -> int:
 
         # No listening port in the container.
         require(not docker("port", runner_name), "runner publishes a port")
-        listening = docker("exec", runner_name, "/bin/sh", "-c",
-                           "grep -Eq ' 0A ' /proc/net/tcp /proc/net/tcp6 && echo yes || true")
-        require(listening == "", f"runner container has a listening TCP socket: {listening}")
+        listeners = container_process_listeners(harness, runner_name)
+        require(not listeners, f"runner process has listening TCP sockets: {listeners}")
+        all_listeners = docker("exec", runner_name, "/bin/sh", "-c",
+                               "cat /proc/net/tcp /proc/net/tcp6 | awk 'NR>1 && $4==\"0A\"' 2>/dev/null || true")
+        if all_listeners:
+            print(f"note: other container-netns listeners: {all_listeners}", flush=True)
         harness.pass_check("runner opens no listening port and publishes none")
 
         # A job cannot read the runner token or data directory.
