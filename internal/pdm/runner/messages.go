@@ -21,6 +21,7 @@ const (
 	msgKeyExpired       = "Key has expired. Create a new command in Studio."
 	msgTokenRefused     = "This runner was removed or got a new command in Studio."
 	msgNotRoot          = "Runner is not running as root; jobs run as the same user as the runner."
+	msgRestartingForDNS = "Runner will start again to read the DNS settings."
 	defaultMsgRepeat    = 10 * time.Minute
 	defaultRefusedRetry = 1 * time.Minute
 	defaultMaxBackoff   = 1 * time.Minute
@@ -39,6 +40,36 @@ func formatUntrustedCert(rawURL string) string {
 func formatStorageUnreachable(rawURL string) string {
 	host, port := hostPortFromURL(rawURL)
 	return fmt.Sprintf("Cannot reach %s: this computer must also reach the file storage on port %s.", host, port)
+}
+
+func formatNameNotFound(host string) string {
+	return fmt.Sprintf("Cannot find %s: this computer does not know that name.", host)
+}
+
+func nameNotFoundError(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	var dnsErr *net.DNSError
+	if !errors.As(err, &dnsErr) {
+		return "", false
+	}
+	if !dnsErr.IsNotFound && dnsErr.Err != "no such host" {
+		return "", false
+	}
+	return strings.TrimSpace(dnsErr.Name), true
+}
+
+func nameNotFoundHost(err error, rawURL string) (string, bool) {
+	name, ok := nameNotFoundError(err)
+	if !ok {
+		return "", false
+	}
+	if name != "" {
+		return name, true
+	}
+	host, _ := hostPortFromURL(rawURL)
+	return host, true
 }
 
 func formatReady(rawURL, name string) string {
@@ -127,6 +158,9 @@ func classifyJoinOrServerError(serverURL string, err error) (msg string, refused
 			return msgTokenRefused, true
 		}
 		return fmt.Sprintf("Server returned an error (%d).", apiErr.Status), false
+	}
+	if host, ok := nameNotFoundHost(err, serverURL); ok {
+		return formatNameNotFound(host), false
 	}
 	if isCertError(err) {
 		return formatUntrustedCert(serverURL), false

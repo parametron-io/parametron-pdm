@@ -38,6 +38,7 @@ func TestParseOverrides(t *testing.T) {
 		"--poll-interval", "100ms",
 		"--heartbeat-interval", "5s",
 		"--job-timeout", "2m",
+		"--exit-on-name-not-found",
 		"--once",
 	}, &bytes.Buffer{})
 	if err != nil {
@@ -48,8 +49,19 @@ func TestParseOverrides(t *testing.T) {
 		len(cfg.Adapters) != 2 || cfg.Adapters[0] != "solidworks" || cfg.Adapters[1] != "freecad" ||
 		cfg.LicenseSlots != 3 || cfg.Scope != "project:7" || cfg.EngineBin != "/opt/parametron" ||
 		cfg.WorkDir != "/tmp/runner-work" || cfg.PollInterval != 100*time.Millisecond ||
-		cfg.HeartbeatInterval != 5*time.Second || cfg.JobTimeout != 2*time.Minute || !cfg.Once {
+		cfg.HeartbeatInterval != 5*time.Second || cfg.JobTimeout != 2*time.Minute ||
+		!cfg.ExitOnNameNotFound || !cfg.Once {
 		t.Fatalf("overrides not applied: %+v", cfg)
+	}
+}
+
+func TestParseExitOnNameNotFoundDefaultOff(t *testing.T) {
+	cfg, err := Parse([]string{"--token", "t"}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if cfg.ExitOnNameNotFound {
+		t.Fatalf("--exit-on-name-not-found should default off: %+v", cfg)
 	}
 }
 

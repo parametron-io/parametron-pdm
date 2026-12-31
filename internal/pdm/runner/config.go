@@ -62,8 +62,13 @@ type Config struct {
 	// context is canceled; the entrypoint uses it for SIGTERM/Ctrl+C so the
 	// server returns the interrupted job to waiting.
 	SuppressResultOnShutdown bool
-	Once                     bool
-	Help                     bool
+	// ExitOnNameNotFound makes the worker exit with an error after the server
+	// or file storage name cannot be resolved for two minutes without a break,
+	// so a container runtime can restart it with fresh DNS settings. It is off
+	// by default and the Docker runner entrypoint turns it on.
+	ExitOnNameNotFound bool
+	Once               bool
+	Help               bool
 
 	// usesJoinMode is true when the runner was started without --token (using
 	// PARAMETRON_JOIN_KEY and/or saved state in DataDir).
@@ -116,6 +121,7 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	flags.DurationVar(&cfg.PollInterval, "poll-interval", cfg.PollInterval, "Task polling interval")
 	flags.DurationVar(&cfg.HeartbeatInterval, "heartbeat-interval", cfg.HeartbeatInterval, "Heartbeat interval")
 	flags.DurationVar(&cfg.JobTimeout, "job-timeout", cfg.JobTimeout, "Maximum time per job")
+	flags.BoolVar(&cfg.ExitOnNameNotFound, "exit-on-name-not-found", false, "Exit with an error after two minutes without resolving the server or storage name so the container runtime can restart with fresh DNS settings")
 	flags.BoolVar(&cfg.Once, "once", false, "Run one register/heartbeat/pick cycle and exit")
 	flags.BoolVar(&cfg.Help, "help", false, "Print help and exit")
 

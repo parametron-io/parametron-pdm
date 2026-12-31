@@ -36,6 +36,12 @@ type Worker struct {
 	checkFunc        func(ctx context.Context, storageOrigin *string) selfCheckResult
 	onReady          func(runnerID int64, name string)
 	fatalErr         error
+
+	nameNotFoundExitAfter time.Duration
+	nameNotFoundWatcher   *nameNotFoundWatcher
+	nameNotFoundMu        sync.Mutex
+	nameNotFoundExpired   bool
+	nameNotFoundExitHost  string
 }
 
 // NewWorker builds a Worker from config.
@@ -123,6 +129,13 @@ func (w *Worker) effectiveFreeCADTimeout() time.Duration {
 	return defaultFreeCADTimeout
 }
 
+func (w *Worker) effectiveNameNotFoundExitAfter() time.Duration {
+	if w.nameNotFoundExitAfter > 0 {
+		return w.nameNotFoundExitAfter
+	}
+	return defaultNameNotFoundExitAfter
+}
+
 func (w *Worker) prepareJobUser() (*jobUser, error) {
 	msgLog := w.effectiveMessages()
 	if !w.effectiveIsRoot() {
@@ -171,10 +184,68 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 	w.applyJobUser(jobUser)
 
-	if w.Config.usesJoinMode {
-		return w.runJoinMode(ctx, jobUser)
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+	w.nameNotFoundMu.Lock()
+	w.nameNotFoundExpired = false
+	w.nameNotFoundExitHost = ""
+	w.nameNotFoundMu.Unlock()
+	watcher := newNameNotFoundWatcher(w.Config.ExitOnNameNotFound, w.effectiveNameNotFoundExitAfter(), func(host string) {
+		w.expireNameNotFound(host, cancelRun)
+	})
+	w.nameNotFoundWatcher = watcher
+	if watcher.enabled {
+		w.installNameNotFoundObserver(watcher)
 	}
-	return w.runLegacyMode(ctx)
+
+	var runErr error
+	if w.Config.usesJoinMode {
+		runErr = w.runJoinMode(runCtx, jobUser)
+	} else {
+		runErr = w.runLegacyMode(runCtx)
+	}
+	watcher.Stop()
+
+	w.nameNotFoundMu.Lock()
+	expired := w.nameNotFoundExpired
+	host := w.nameNotFoundExitHost
+	w.nameNotFoundMu.Unlock()
+	if expired {
+		return fmt.Errorf("%s: %s", host, msgRestartingForDNS)
+	}
+	return runErr
+}
+
+func (w *Worker) installNameNotFoundObserver(watcher *nameNotFoundWatcher) {
+	if w.Client == nil {
+		return
+	}
+	if w.Client.HTTP == nil {
+		w.Client.HTTP = &http.Client{}
+	}
+	base := w.Client.HTTP.Transport
+	if existing, ok := base.(*nameNotFoundObservingTransport); ok {
+		base = existing.base
+	}
+	w.Client.HTTP.Transport = &nameNotFoundObservingTransport{base: base, watcher: watcher}
+}
+
+func (w *Worker) expireNameNotFound(host string, cancelRun context.CancelFunc) {
+	w.nameNotFoundMu.Lock()
+	if w.nameNotFoundExpired {
+		w.nameNotFoundMu.Unlock()
+		return
+	}
+	w.nameNotFoundExpired = true
+	w.nameNotFoundExitHost = host
+	w.nameNotFoundMu.Unlock()
+
+	msgLog := w.effectiveMessages()
+	msgLog.Say(formatNameNotFound(host))
+	msgLog.Say(msgRestartingForDNS)
+	if cancelRun != nil {
+		cancelRun()
+	}
 }
 
 func (w *Worker) runLegacyMode(ctx context.Context) error {
@@ -788,6 +859,10 @@ func (w *Worker) heartbeatLoopDynamic(ctx context.Context, runnerID int64, inter
 					}
 					continue
 				}
+				if host, ok := nameNotFoundHost(err, serverURL); ok {
+					w.effectiveMessages().Say(formatNameNotFound(host))
+					continue
+				}
 				slog.Warn("runner heartbeat failed", "error", err)
 				continue
 			}
@@ -857,6 +932,10 @@ func (w *Worker) pollOnceJoin(ctx context.Context, serverURL string, runnerID in
 				return false, nil
 			}
 		}
+		if host, ok := nameNotFoundHost(err, serverURL); ok {
+			w.effectiveMessages().Say(formatNameNotFound(host))
+			return false, nil
+		}
 		slog.Warn("runner pick failed", "error", err)
 		return false, nil
 	}
@@ -884,6 +963,10 @@ func (w *Worker) activeJobUser() bool {
 }
 
 func (w *Worker) processJob(ctx context.Context, job *PickedJob) error {
+	if w.nameNotFoundWatcher != nil {
+		w.nameNotFoundWatcher.BeginJob()
+		defer w.nameNotFoundWatcher.EndJob()
+	}
 	completion := w.executeJob(ctx, job)
 	if w.Config.SuppressResultOnShutdown && ctx.Err() != nil {
 		slog.Info("runner stopping without reporting job result", "job_id", job.ID)
