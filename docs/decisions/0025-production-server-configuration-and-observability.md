@@ -62,7 +62,11 @@ Key files default to `<data-dir>/presign.key` and
   requests; timeout force-closes and returns an explicit shutdown error.
 - Request bodies are bounded by `max_request_body_bytes` (default 1 MiB).
   Oversized requests with a known Content-Length return `413
-  request_too_large`.
+  request_too_large`. `PUT /api/v1/objects/{sha256}` is exempt from
+  `max_request_body_bytes` so local storage can accept large CAD files; instead,
+  local PUT URLs sign the declared `size_bytes`, the handler requires a
+  matching `Content-Length`, and streaming stops immediately if the body does
+  not match the signed size (with no object or temporary file left on disk).
 - CORS is an explicit exact-origin allowlist (`cors_allowed_origins`), or
   explicit `*`; default is deny for requests carrying an `Origin` header.
   Allowed origins receive `Vary: Origin`, `Access-Control-Allow-Origin`,

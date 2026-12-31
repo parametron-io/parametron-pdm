@@ -32,6 +32,53 @@ func TestPresignerSignVerifyExpiryAndBinding(t *testing.T) {
 	}
 }
 
+func TestPresignerPutSizeBinding(t *testing.T) {
+	presigner := NewPresigner([]byte("0123456789abcdef0123456789abcdef"), 10*time.Minute)
+	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	digest := digestOf("sized-payload")
+
+	for _, size := range []int64{0, 12345} {
+		expires, signature := presigner.SignPut(digest, size, at)
+		sizeRaw := strconv.FormatInt(size, 10)
+		expiresRaw := strconv.FormatInt(expires, 10)
+		gotSize, err := presigner.VerifyPut(digest, sizeRaw, expiresRaw, signature, at)
+		if err != nil || gotSize != size {
+			t.Fatalf("VerifyPut(%d) = %d, %v", size, gotSize, err)
+		}
+		if _, err := presigner.VerifyPut(digest, strconv.FormatInt(size+1, 10), expiresRaw, signature, at); !errors.Is(err, ErrPresignInvalid) {
+			t.Fatalf("tampered size err = %v, want ErrPresignInvalid", err)
+		}
+		if _, err := presigner.VerifyPut(digest, "", expiresRaw, signature, at); !errors.Is(err, ErrPresignInvalid) {
+			t.Fatalf("missing size err = %v, want ErrPresignInvalid", err)
+		}
+		if _, err := presigner.VerifyPut(digest, "-1", expiresRaw, signature, at); !errors.Is(err, ErrPresignInvalid) {
+			t.Fatalf("negative size err = %v, want ErrPresignInvalid", err)
+		}
+		if _, err := presigner.VerifyPut(digest, "+"+sizeRaw, expiresRaw, signature, at); !errors.Is(err, ErrPresignInvalid) {
+			t.Fatalf("non-canonical size err = %v, want ErrPresignInvalid", err)
+		}
+		if _, err := presigner.VerifyPut(digest, "0"+sizeRaw, expiresRaw, signature, at); !errors.Is(err, ErrPresignInvalid) {
+			t.Fatalf("leading-zero size err = %v, want ErrPresignInvalid", err)
+		}
+		if _, err := presigner.VerifyPut(digest, sizeRaw, expiresRaw, signature, at.Add(11*time.Minute)); !errors.Is(err, ErrPresignExpired) {
+			t.Fatalf("expired put err = %v, want ErrPresignExpired", err)
+		}
+	}
+
+	// Unsized PUT and GET signatures must not satisfy VerifyPut.
+	oldExpires, oldPutSig := presigner.Sign("PUT", digest, at)
+	if _, err := presigner.VerifyPut(digest, "10", strconv.FormatInt(oldExpires, 10), oldPutSig, at); !errors.Is(err, ErrPresignInvalid) {
+		t.Fatalf("unsized PUT sig err = %v, want ErrPresignInvalid", err)
+	}
+	getExpires, getSig := presigner.Sign("GET", digest, at)
+	if _, err := presigner.VerifyPut(digest, "10", strconv.FormatInt(getExpires, 10), getSig, at); !errors.Is(err, ErrPresignInvalid) {
+		t.Fatalf("GET sig err = %v, want ErrPresignInvalid", err)
+	}
+	if _, _, err := presigner.PresignedPutURL(digest, -1, at); err == nil {
+		t.Fatal("expected error for negative size in PresignedPutURL")
+	}
+}
+
 func TestLoadOrCreateKeyCreatesRestrictedKeyAndReusesIt(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "presign.key")
 	first, err := LoadOrCreateKey(path)

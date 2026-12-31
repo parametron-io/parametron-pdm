@@ -150,7 +150,7 @@ func (s *Service) CreateWorkItemAttachmentUploadTarget(
 	}); err != nil {
 		return UploadTarget{}, wrapQuotaStorageError(err)
 	}
-	uploadURL, expiresAt, err := s.signedObjectURL("PUT", normalized.SHA256, now)
+	uploadURL, expiresAt, err := s.signedObjectPutURL(normalized.SHA256, normalized.SizeBytes, now)
 	if err != nil {
 		return UploadTarget{}, model.NewError("storage_failed", "object upload URL signing failed")
 	}

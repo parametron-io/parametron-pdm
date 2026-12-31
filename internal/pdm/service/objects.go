@@ -70,7 +70,7 @@ func (s *Service) CreateUploadTarget(ctx context.Context, actor model.User, repo
 	}); err != nil {
 		return UploadTarget{}, wrapQuotaStorageError(err)
 	}
-	uploadURL, expiresAt, err := s.signedObjectURL("PUT", digest, now)
+	uploadURL, expiresAt, err := s.signedObjectPutURL(digest, sizeBytes, now)
 	if err != nil {
 		return UploadTarget{}, model.NewError("storage_failed", "object upload URL signing failed")
 	}
@@ -83,21 +83,60 @@ func (s *Service) CreateUploadTarget(ctx context.Context, actor model.User, repo
 	}, nil
 }
 
-// VerifyObjectPresign validates a presigned object URL signature and expiry
-// without reading the request body.
-func (s *Service) VerifyObjectPresign(method, digest, expiresRaw, signature string) error {
-	return s.verifyPresign(method, digest, expiresRaw, signature)
+var errObjectSizeMismatch = errors.New("uploaded content size does not match signed size")
+
+type exactSizeReader struct {
+	reader   io.Reader
+	expected int64
+	read     int64
+	exceeded bool
+}
+
+func (r *exactSizeReader) Read(p []byte) (int, error) {
+	if r.exceeded {
+		return 0, errObjectSizeMismatch
+	}
+	limit := r.expected - r.read + 1
+	if limit > 0 && int64(len(p)) > limit {
+		p = p[:limit]
+	}
+	n, err := r.reader.Read(p)
+	if n > 0 {
+		r.read += int64(n)
+		if r.read > r.expected {
+			r.exceeded = true
+			return 0, errObjectSizeMismatch
+		}
+	}
+	if errors.Is(err, io.EOF) && r.read != r.expected {
+		return n, errObjectSizeMismatch
+	}
+	return n, err
+}
+
+// VerifyObjectPutPresign validates a signed local PUT object URL signature,
+// expiry, and size without reading the request body.
+func (s *Service) VerifyObjectPutPresign(digest, sizeRaw, expiresRaw, signature string) (int64, error) {
+	sizeBytes, err := s.presigner.VerifyPut(digest, sizeRaw, expiresRaw, signature, time.Now().UTC())
+	if err != nil {
+		return 0, model.NewError("invalid_presigned_url", "presigned URL is invalid or expired")
+	}
+	return sizeBytes, nil
 }
 
 // PutObject verifies a presigned PUT URL and streams content into object
-// storage, rejecting digest mismatches without creating an object.
-func (s *Service) PutObject(ctx context.Context, digest, expiresRaw, signature string, body io.Reader) (objstore.Info, error) {
-	if err := s.verifyPresign("PUT", digest, expiresRaw, signature); err != nil {
+// storage, enforcing the exact signed size and rejecting digest mismatches
+// without creating an object.
+func (s *Service) PutObject(ctx context.Context, digest, sizeRaw, expiresRaw, signature string, body io.Reader) (objstore.Info, error) {
+	expectedSize, err := s.VerifyObjectPutPresign(digest, sizeRaw, expiresRaw, signature)
+	if err != nil {
 		return objstore.Info{}, err
 	}
-	info, err := s.objects.Put(ctx, digest, body)
+	info, err := s.objects.Put(ctx, digest, &exactSizeReader{reader: body, expected: expectedSize})
 	if err != nil {
 		switch {
+		case errors.Is(err, errObjectSizeMismatch):
+			return objstore.Info{}, model.NewError("size_mismatch", "uploaded content does not match signed size")
 		case errors.Is(err, objstore.ErrDigestMismatch):
 			return objstore.Info{}, model.NewError("digest_mismatch", "uploaded content does not match sha256")
 		case errors.Is(err, objstore.ErrInvalidDigest):
@@ -159,6 +198,33 @@ func (s *Service) signedObjectURL(method, digest string, now time.Time) (string,
 		now = time.Now().UTC()
 	}
 	url, expiresAt, err := signer.PresignedURL(method, digest, now)
+	if err != nil {
+		return "", time.Time{}, model.NewError("storage_failed", "object URL signing failed")
+	}
+	return url, expiresAt, nil
+}
+
+func (s *Service) signedObjectPutURL(digest string, sizeBytes int64, now time.Time) (string, time.Time, error) {
+	signer := s.urlSigner
+	if signer == nil {
+		signer = s.presigner
+	}
+	if signer == nil {
+		return "", time.Time{}, model.NewError("storage_failed", "object URL signer is not configured")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	var (
+		url       string
+		expiresAt time.Time
+		err       error
+	)
+	if local, ok := signer.(*objstore.Presigner); ok {
+		url, expiresAt, err = local.PresignedPutURL(digest, sizeBytes, now)
+	} else {
+		url, expiresAt, err = signer.PresignedURL("PUT", digest, now)
+	}
 	if err != nil {
 		return "", time.Time{}, model.NewError("storage_failed", "object URL signing failed")
 	}

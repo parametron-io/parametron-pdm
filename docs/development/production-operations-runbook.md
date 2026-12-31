@@ -56,6 +56,16 @@ server {
         proxy_read_timeout 300s;
     }
 
+    # Object uploads/downloads in local storage mode: disable body-size cap and
+    # request buffering so large CAD files stream directly to PDM.
+    location /api/v1/objects/ {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        client_max_body_size 0;
+        proxy_request_buffering off;
+        proxy_read_timeout 300s;
+    }
+
     # SSE notification stream: disable proxy buffering/caching and allow idle reading.
     location = /api/v1/notifications/stream {
         proxy_pass http://127.0.0.1:8080;
@@ -101,7 +111,7 @@ read_timeout: "30s"
 write_timeout: "0s"              # 0 preserves SSE streaming
 idle_timeout: "120s"
 shutdown_timeout: "15s"
-max_request_body_bytes: 1048576  # default 1 MiB; maximum 64 MiB
+max_request_body_bytes: 1048576  # default 1 MiB; max 64 MiB; does not limit PUT /api/v1/objects/{sha256}
 rate_limit_per_minute: 0         # 0 disables; >0 requires positive burst
 rate_limit_burst: 60
 cors_allowed_origins: ["https://studio.example.internal"]

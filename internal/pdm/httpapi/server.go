@@ -844,10 +844,20 @@ func (r *deadlineExtendingReader) Read(p []byte) (int, error) {
 func (h *Handler) putObject(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	digest := r.PathValue("sha256")
+	sizeRaw := query.Get("size")
 	expires := query.Get("expires")
 	signature := query.Get("signature")
-	if err := h.service.VerifyObjectPresign("PUT", digest, expires, signature); err != nil {
+	expectedSize, err := h.service.VerifyObjectPutPresign(digest, sizeRaw, expires, signature)
+	if err != nil {
 		writeServiceError(w, err)
+		return
+	}
+	if r.ContentLength < 0 || (r.ContentLength == 0 && r.Header.Get("Content-Length") == "") {
+		writeError(w, http.StatusLengthRequired, "length_required", "Content-Length header is required")
+		return
+	}
+	if r.ContentLength != expectedSize {
+		writeError(w, http.StatusBadRequest, "size_mismatch", "Content-Length does not match signed object size")
 		return
 	}
 	idle := h.objectUploadIdleTimeout
@@ -861,7 +871,7 @@ func (h *Handler) putObject(w http.ResponseWriter, r *http.Request) {
 		controller: controller,
 		idle:       idle,
 	}
-	info, err := h.service.PutObject(r.Context(), digest, expires, signature, body)
+	info, err := h.service.PutObject(r.Context(), digest, sizeRaw, expires, signature, body)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -1096,7 +1106,7 @@ func statusForCode(code string) int {
 	switch code {
 	case "invalid_slug", "invalid_name", "invalid_visibility", "invalid_request", "visibility_exceeds_project",
 		"unsupported_lock_scope", "invalid_path", "invalid_sha256", "invalid_change",
-		"invalid_idempotency_key", "invalid_base_commit", "invalid_message", "digest_mismatch",
+		"invalid_idempotency_key", "invalid_base_commit", "invalid_message", "digest_mismatch", "size_mismatch",
 		"invalid_runner_name", "invalid_scope", "invalid_commit", "invalid_job_status", "invalid_artifact",
 		"unsupported_workflow", "invalid_branch_name", "invalid_branch_start",
 		"invalid_dependency_graph", "invalid_transfer_target",
