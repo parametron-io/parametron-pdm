@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"sort"
 	"strconv"
@@ -666,11 +667,11 @@ func (s *Service) Checkin(
 			SHA256: change.SHA256,
 		}
 		if change.Action != string(model.ActionDelete) {
-			content, err := s.objects.Read(ctx, change.SHA256)
-			if err != nil {
+			info, classifyErr := s.classifyObject(ctx, change.SHA256)
+			if classifyErr != nil || info.SHA256 != change.SHA256 {
 				_ = s.store.FailCheckinIntent(ctx, input.IdempotencyKey, now)
 				releaseQuota()
-				if errors.Is(err, objstore.ErrObjectNotFound) {
+				if classifyErr != nil && errors.Is(classifyErr, objstore.ErrObjectNotFound) {
 					return CheckinResult{}, model.NewErrorWithDetails("missing_object", "referenced object is not in object storage", map[string]any{
 						"path":   change.Path,
 						"sha256": change.SHA256,
@@ -678,7 +679,14 @@ func (s *Service) Checkin(
 				}
 				return CheckinResult{}, model.NewError("storage_failed", "read object content failed")
 			}
-			commitChange.Content = content
+			if info.Binary {
+				commitChange.Content = gitstore.StoredBlobPointer(change.SHA256, info.SizeBytes)
+			} else {
+				digest := change.SHA256
+				commitChange.Open = func(ctx context.Context) (io.ReadCloser, error) {
+					return s.objects.Open(ctx, digest)
+				}
+			}
 		}
 		commitChanges = append(commitChanges, commitChange)
 	}
@@ -694,6 +702,9 @@ func (s *Service) Checkin(
 	if err != nil {
 		_ = s.store.FailCheckinIntent(ctx, input.IdempotencyKey, now)
 		releaseQuota()
+		if errors.Is(err, objstore.ErrObjectNotFound) {
+			return CheckinResult{}, model.NewError("storage_failed", "read object content failed")
+		}
 		return CheckinResult{}, model.NewError("storage_failed", "construct git commit failed")
 	}
 	if err := gitstore.UpdateRefCAS(ctx, repoDir, branch, commitSHA, parent); err != nil {

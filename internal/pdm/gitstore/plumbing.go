@@ -1,12 +1,14 @@
 package gitstore
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,12 +53,20 @@ type gitResult struct {
 }
 
 func runGit(ctx context.Context, repoDir string, extraEnv []string, stdin []byte, args ...string) (gitResult, error) {
+	var reader io.Reader
+	if stdin != nil {
+		reader = bytes.NewReader(stdin)
+	}
+	return runGitStream(ctx, repoDir, extraEnv, reader, args...)
+}
+
+func runGitStream(ctx context.Context, repoDir string, extraEnv []string, stdin io.Reader, args ...string) (gitResult, error) {
 	commandArgs := append([]string{"--git-dir", repoDir}, args...)
 	command := exec.CommandContext(ctx, "git", commandArgs...)
 	command.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
 	command.Env = append(command.Env, extraEnv...)
 	if stdin != nil {
-		command.Stdin = bytes.NewReader(stdin)
+		command.Stdin = stdin
 	}
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
@@ -197,11 +207,10 @@ func ListTreeFiles(ctx context.Context, repoDir, commit string) ([]TreeFile, err
 		if len(fields) < 3 || fields[1] != "blob" {
 			return nil, fmt.Errorf("unsupported tree entry %q", record)
 		}
-		blobContent, err := runGit(ctx, repoDir, nil, nil, "cat-file", "blob", fields[2])
+		digest, size, err := streamTreeFileIdentity(ctx, repoDir, fields[2])
 		if err != nil {
 			return nil, err
 		}
-		digest, size := treeFileContentIdentity(blobContent.stdout)
 		entries = append(entries, TreeFile{
 			Path:      string(pathBytes),
 			SHA256:    digest,
@@ -218,6 +227,58 @@ func treeFileContentIdentity(blobContent []byte) (string, int64) {
 	}
 	sum := sha256.Sum256(blobContent)
 	return hex.EncodeToString(sum[:]), int64(len(blobContent))
+}
+
+func streamTreeFileIdentity(ctx context.Context, repoDir, oid string) (string, int64, error) {
+	command := exec.CommandContext(ctx, "git", "--git-dir", repoDir, "cat-file", "blob", oid)
+	command.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	stdout, err := command.StdoutPipe()
+	if err != nil {
+		return "", 0, err
+	}
+	var stderr bytes.Buffer
+	command.Stderr = &stderr
+	if err := command.Start(); err != nil {
+		return "", 0, err
+	}
+	waitErr := func() error {
+		if err := command.Wait(); err != nil {
+			return fmt.Errorf("git cat-file blob %s: %w: %s", oid, err, strings.TrimSpace(stderr.String()))
+		}
+		return nil
+	}
+	reader := bufio.NewReaderSize(stdout, 4096)
+	head, peekErr := reader.Peek(1024)
+	if peekErr != nil && peekErr != io.EOF {
+		_ = command.Process.Kill()
+		_ = waitErr()
+		return "", 0, peekErr
+	}
+	if len(head) < 1024 {
+		content := append([]byte(nil), head...)
+		if digest, size, ok := parseLFSContent(content); ok {
+			if err := waitErr(); err != nil {
+				return "", 0, err
+			}
+			return digest, size, nil
+		}
+		sum := sha256.Sum256(content)
+		if err := waitErr(); err != nil {
+			return "", 0, err
+		}
+		return hex.EncodeToString(sum[:]), int64(len(content)), nil
+	}
+	hasher := sha256.New()
+	written, copyErr := io.Copy(hasher, reader)
+	if copyErr != nil {
+		_ = command.Process.Kill()
+		_ = waitErr()
+		return "", 0, copyErr
+	}
+	if err := waitErr(); err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), written, nil
 }
 
 func parseLFSContent(content []byte) (string, int64, bool) {
@@ -250,22 +311,129 @@ func isBinaryContent(content []byte) bool {
 	return !utf8.Valid(content)
 }
 
+// StoredBlobPointer returns the LFS-style pointer stored in Git for binary
+// content with the given digest and exact byte size.
+func StoredBlobPointer(digest string, sizeBytes int64) []byte {
+	pointer := fmt.Sprintf("%s\noid sha256:%s\nsize %d\n", lfsPointerVersion, digest, sizeBytes)
+	return []byte(pointer)
+}
+
 // StoredBlobContent returns the bytes stored in Git for uploaded content:
 // raw content for text files and an LFS-style pointer for binary content.
 func StoredBlobContent(content []byte, digest string) []byte {
 	if !isBinaryContent(content) {
 		return content
 	}
-	pointer := fmt.Sprintf("%s\noid sha256:%s\nsize %d\n", lfsPointerVersion, digest, len(content))
-	return []byte(pointer)
+	return StoredBlobPointer(digest, int64(len(content)))
 }
 
-// CommitChange describes one tree change for BuildCommit.
+// ContentStreamInfo is the streaming classification result for one object.
+type ContentStreamInfo struct {
+	Binary    bool
+	SizeBytes int64
+	SHA256    string
+}
+
+type streamBinaryDetector struct {
+	binary     bool
+	pending    [utf8.UTFMax]byte
+	pendingLen int
+}
+
+func (d *streamBinaryDetector) write(p []byte) {
+	if d.binary || len(p) == 0 {
+		return
+	}
+	for len(p) > 0 {
+		if d.pendingLen > 0 {
+			d.pending[d.pendingLen] = p[0]
+			d.pendingLen++
+			p = p[1:]
+			if !utf8.FullRune(d.pending[:d.pendingLen]) {
+				if d.pendingLen >= utf8.UTFMax {
+					d.binary = true
+					return
+				}
+				continue
+			}
+			r, size := utf8.DecodeRune(d.pending[:d.pendingLen])
+			if r == utf8.RuneError && size == 1 {
+				d.binary = true
+				return
+			}
+			d.pendingLen = 0
+			continue
+		}
+		if p[0] < utf8.RuneSelf {
+			if p[0] == 0 {
+				d.binary = true
+				return
+			}
+			p = p[1:]
+			continue
+		}
+		if !utf8.FullRune(p) {
+			d.pendingLen = copy(d.pending[:], p)
+			return
+		}
+		r, size := utf8.DecodeRune(p)
+		if r == utf8.RuneError && size == 1 {
+			d.binary = true
+			return
+		}
+		p = p[size:]
+	}
+}
+
+func (d *streamBinaryDetector) isBinary() bool {
+	return d.binary || d.pendingLen > 0
+}
+
+// ClassifyContentStream streams reader once to determine binary/text exactly
+// like isBinaryContent (zero byte or invalid UTF-8 anywhere), total size, and
+// SHA-256. It always reads the entire stream even after a zero byte or invalid
+// UTF-8 byte so callers can verify the content digest (notably S3 uploads).
+func ClassifyContentStream(ctx context.Context, reader io.Reader) (ContentStreamInfo, error) {
+	if reader == nil {
+		return ContentStreamInfo{}, fmt.Errorf("content reader must not be nil")
+	}
+	hasher := sha256.New()
+	detector := &streamBinaryDetector{}
+	buffer := make([]byte, 32*1024)
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return ContentStreamInfo{}, err
+		}
+		n, readErr := reader.Read(buffer)
+		if n > 0 {
+			total += int64(n)
+			_, _ = hasher.Write(buffer[:n])
+			detector.write(buffer[:n])
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return ContentStreamInfo{}, readErr
+		}
+	}
+	return ContentStreamInfo{
+		Binary:    detector.isBinary(),
+		SizeBytes: total,
+		SHA256:    hex.EncodeToString(hasher.Sum(nil)),
+	}, nil
+}
+
+// CommitChange describes one tree change for BuildCommit. Content carries
+// in-memory bytes for small/synthesized changes; Open, when set, streams the
+// change content from object storage instead of keeping it in memory.
 type CommitChange struct {
 	Path    string
 	Action  string
 	Content []byte
 	SHA256  string
+	Open    func(context.Context) (io.ReadCloser, error)
 }
 
 // BuildCommitParams carries all inputs for deterministic commit construction.
@@ -360,13 +528,24 @@ func BuildCommit(ctx context.Context, params BuildCommitParams) (commitSHA, tree
 		case "delete":
 			fmt.Fprintf(&indexInfo, "0 0000000000000000000000000000000000000000\t%s\n", change.Path)
 		case "add", "modify":
-			stored := change.Content
-			if !params.StoreBinaryVerbatim {
-				stored = StoredBlobContent(change.Content, change.SHA256)
+			var blobResult gitResult
+			var hashErr error
+			if change.Open != nil {
+				reader, openErr := change.Open(ctx)
+				if openErr != nil {
+					return "", "", fmt.Errorf("open streamed content for %s: %w", change.Path, openErr)
+				}
+				blobResult, hashErr = runGitStream(ctx, params.RepoDir, env, reader, "hash-object", "-w", "--stdin")
+				_ = reader.Close()
+			} else {
+				stored := change.Content
+				if !params.StoreBinaryVerbatim {
+					stored = StoredBlobContent(change.Content, change.SHA256)
+				}
+				blobResult, hashErr = runGit(ctx, params.RepoDir, env, stored, "hash-object", "-w", "--stdin")
 			}
-			blobResult, err := runGit(ctx, params.RepoDir, env, stored, "hash-object", "-w", "--stdin")
-			if err != nil {
-				return "", "", err
+			if hashErr != nil {
+				return "", "", hashErr
 			}
 			blobSHA := strings.TrimSpace(string(blobResult.stdout))
 			if !gitObjectIDPattern.MatchString(blobSHA) {
