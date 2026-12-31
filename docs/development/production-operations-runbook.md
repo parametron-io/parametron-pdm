@@ -362,11 +362,14 @@ Secret rules:
    Engine and shell jobs with a restricted environment. When started as root,
    pass `--job-user <user>` so jobs execute as a non-root user that cannot read
    the data directory or runner environment. In `--job-user` mode the runner
-   kills remaining processes of a finished job (including `setsid` descendants)
-   using a per-job environment marker plus the job user's UID before reading
-   results or starting the next job; unrelated processes of the same user are
-   untouched. Without `--job-user`, process handling stays process-group kill
-   only and no job marker is injected. Job-written files are opened
+   makes itself the Linux child subreaper and, after each finished job
+   (including `setsid`, double-fork, and `env -i` descendants), kills every
+   subtree descendant with the job user's UID until none remain, reaping ended
+   children with `wait4` on their exact PID before reading results or starting
+   the next job; a process of the same user outside the runner's process tree
+   is untouched, and cleanup that cannot finish fails the job. Without
+   `--job-user`, process handling stays process-group kill only and no
+   subreaper/tree cleanup is enabled. Job-written files are opened
    non-blockingly through `os.OpenRoot` and must be regular files, so a named
    pipe cannot hang the runner. Legacy `--token` mode remains available with
    unchanged defaults. See

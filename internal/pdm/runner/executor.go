@@ -73,6 +73,11 @@ func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir str
 	if timeout <= 0 {
 		timeout = DefaultJobTimeout
 	}
+	if e.JobUser != nil {
+		if err := enableChildSubreaper(); err != nil {
+			return failureCompletion(1, "job_process_cleanup_failed", "failed to enable child subreaper", "")
+		}
+	}
 	jobsDir := filepath.Join(workDir, "jobs")
 	jobDir := filepath.Join(jobsDir, strconv.FormatInt(job.ID, 10))
 	workspace := filepath.Join(jobDir, "workspace")
@@ -127,18 +132,11 @@ func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir str
 	entryPath := filepath.Join(workspace, "prm.project.json")
 	command := exec.Command(e.EngineBin, "--project", entryPath, "--out", outputDir)
 	command.Dir = workspace
-	marker := ""
-	if e.JobUser != nil {
-		marker, err = newJobMarker()
-		if err != nil {
-			return failureCompletion(1, "workspace_prepare_failed", "failed to initialize job process tracking", "")
-		}
-	}
-	command.Env = appendJobMarker(buildEngineEnvironment(homeDir, tempDir), marker)
+	command.Env = buildEngineEnvironment(homeDir, tempDir)
 	prepareProcessGroupForUser(command, e.JobUser)
 	if e.JobUser != nil {
 		// A setsid descendant can keep inherited stdout/stderr pipes open after
-		// the Engine process exits. Bound that wait so marker cleanup can run
+		// the Engine process exits. Bound that wait so tree cleanup can run
 		// and kill the descendant before results are read.
 		command.WaitDelay = jobProcessWaitDelay
 	}
@@ -149,23 +147,26 @@ func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir str
 	if err := command.Start(); err != nil {
 		return failureCompletion(-1, "engine_start_failed", "failed to start engine process", "")
 	}
-	cleanup := func() { cleanupJobProcesses(e.JobUser, marker) }
-	defer cleanup()
 	jobCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- command.Wait() }()
 
 	var waitErr error
+	interrupted := false
 	select {
 	case waitErr = <-waitCh:
-		cleanup()
 	case <-jobCtx.Done():
 		killProcessGroup(command)
 		waitErr = <-waitCh
-		cleanup()
-		exitCode := exitCodeFromWait(waitErr)
-		logTail := tailLog(logBuffer.Bytes())
+		interrupted = true
+	}
+	exitCode := exitCodeFromWait(waitErr)
+	logTail := tailLog(logBuffer.Bytes())
+	if cleanupErr := jobProcessCleanupFunc(e.JobUser); cleanupErr != nil {
+		return failureCompletion(exitCode, "job_process_cleanup_failed", "job processes remained after cleanup timeout", logTail)
+	}
+	if interrupted {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return Completion{
 				Status:   "canceled",
@@ -176,9 +177,8 @@ func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir str
 		return failureCompletion(exitCode, "job_timeout", "job exceeded timeout", logTail)
 	}
 
-	exitCode := exitCodeFromWait(waitErr)
 	if (waitErr != nil && !errors.Is(waitErr, exec.ErrWaitDelay)) || exitCode != 0 {
-		return failureCompletion(exitCode, "engine_exit_nonzero", fmt.Sprintf("engine exited with code %d", exitCode), tailLog(logBuffer.Bytes()))
+		return failureCompletion(exitCode, "engine_exit_nonzero", fmt.Sprintf("engine exited with code %d", exitCode), logTail)
 	}
 
 	reportRel, runRootRel, err := findReportInRoot(jobRoot, "output", "workspace")

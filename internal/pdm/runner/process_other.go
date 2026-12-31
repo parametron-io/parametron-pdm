@@ -45,4 +45,10 @@ func openJobFilePath(path string) (*os.File, error) {
 	return os.Open(path)
 }
 
-func cleanupJobProcesses(user *jobUser, marker string) {}
+func enableChildSubreaper() error {
+	return nil
+}
+
+func cleanupJobProcesses(user *jobUser) error {
+	return nil
+}

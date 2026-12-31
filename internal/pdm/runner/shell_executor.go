@@ -26,6 +26,11 @@ func (e *ShellExecutor) RunJob(ctx context.Context, job *PickedJob, workDir stri
 	if job == nil {
 		return failureCompletion(1, "invalid_job", "job is required", "")
 	}
+	if e.JobUser != nil {
+		if err := enableChildSubreaper(); err != nil {
+			return failureCompletion(1, "job_process_cleanup_failed", "failed to enable child subreaper", "")
+		}
+	}
 	definition := job.JobDefinition
 	ws, failure := prepareGenericWorkspaceForUser(ctx, client, job, workDir, e.JobUser)
 	if failure != nil {
@@ -59,18 +64,11 @@ func (e *ShellExecutor) RunJob(ctx context.Context, job *PickedJob, workDir stri
 		return failureCompletion(1, "invalid_job_definition", "shell job requires command or script", "")
 	}
 	command.Dir = workingDir
-	marker := ""
-	if e.JobUser != nil {
-		marker, err = newJobMarker()
-		if err != nil {
-			return failureCompletion(1, "workspace_prepare_failed", "failed to initialize job process tracking", "")
-		}
-	}
-	command.Env = appendJobMarker(buildShellEnvironment(ws, definition.Environment), marker)
+	command.Env = buildShellEnvironment(ws, definition.Environment)
 	if e.JobUser != nil {
 		command.WaitDelay = jobProcessWaitDelay
 	}
-	exitCode, outcome, logTail, startErr := executeBoundedCommandWithMarker(ctx, command, effectiveJobTimeout(timeout, definition), e.JobUser, marker)
+	exitCode, outcome, logTail, startErr := executeBoundedCommandForUser(ctx, command, effectiveJobTimeout(timeout, definition), e.JobUser)
 	if startErr != nil {
 		return failureCompletion(-1, "shell_start_failed", "failed to start shell process", "")
 	}
