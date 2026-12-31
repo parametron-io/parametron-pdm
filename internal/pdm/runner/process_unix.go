@@ -100,3 +100,13 @@ func killProcessGroup(cmd *exec.Cmd) {
 	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	_ = cmd.Process.Kill()
 }
+
+// openJobFile opens a job-written path through root without ever waiting on a
+// FIFO (O_NONBLOCK). Callers must reject non-regular files after fstat.
+func openJobFile(root *os.Root, relPath string) (*os.File, error) {
+	return root.OpenFile(relPath, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+}
+
+func openJobFilePath(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+}

@@ -605,6 +605,23 @@ group kill) and reports explicit failure codes such as `engine_exit_nonzero`,
 `artifact_checksum_mismatch`, `artifact_size_mismatch`,
 `workspace_materialization_failed`, and `artifact_upload_failed`.
 
+Job-written files are opened through `os.OpenRoot` with a non-blocking open
+and must be regular files; a named pipe (`mkfifo`) at the Engine report, record
+package, or a declared artifact fails the job immediately with the existing
+non-regular-file/artifact error code instead of hanging, and the next job runs.
+When started as root with `--job-user`, before each job the runner makes itself
+the Linux child subreaper (`prctl PR_SET_CHILD_SUBREAPER`) so orphaned job
+descendants reparent to it; after every finished job (passed, failed, canceled,
+or timed out) it walks the process tree below itself, kills every descendant
+with the job user's UID until none remain, and reaps ended children with
+`wait4` on their exact PID before reading results or starting the next job.
+This covers `setsid`, double forks, and `env -i`; an unrelated process of the
+same user outside the runner's process subtree is never touched. If processes
+remain after the cleanup limit, the job fails instead of passing. Without
+`--job-user`, process handling is unchanged (process-group kill only) and no
+subreaper/tree cleanup is enabled. See
+[ADR 0060](../decisions/0060-runner-job-files-and-process-cleanup.md).
+
 Enqueue a job and inspect it:
 
 ```bash

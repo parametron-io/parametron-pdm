@@ -232,22 +232,29 @@ func executeBoundedCommandForUser(ctx context.Context, command *exec.Cmd, timeou
 	go func() { waitCh <- command.Wait() }()
 	jobCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	var exitCode int
+	var outcome string
 	select {
 	case waitErr := <-waitCh:
-		exitCode := exitCodeFromWait(waitErr)
-		if waitErr == nil {
-			return 0, "exited", logCapture.tail(), nil
+		exitCode = exitCodeFromWait(waitErr)
+		if waitErr == nil || errors.Is(waitErr, exec.ErrWaitDelay) {
+			exitCode = 0
 		}
-		return exitCode, "exited", logCapture.tail(), nil
+		outcome = "exited"
 	case <-jobCtx.Done():
 		killProcessGroup(command)
 		waitErr := <-waitCh
-		exitCode := exitCodeFromWait(waitErr)
+		exitCode = exitCodeFromWait(waitErr)
 		if errors.Is(ctx.Err(), context.Canceled) {
-			return exitCode, "canceled", logCapture.tail(), nil
+			outcome = "canceled"
+		} else {
+			outcome = "timeout"
 		}
-		return exitCode, "timeout", logCapture.tail(), nil
 	}
+	if cleanupErr := jobProcessCleanupFunc(user); cleanupErr != nil {
+		return exitCode, "cleanup_failed", logCapture.tail(), nil
+	}
+	return exitCode, outcome, logCapture.tail(), nil
 }
 
 func effectiveJobTimeout(configured time.Duration, definition model.JobDefinition) time.Duration {
@@ -273,6 +280,9 @@ func classifyGenericProcessOutcome(executorName string, exitCode int, outcome, l
 		}
 	case "timeout":
 		failure := failureCompletion(exitCode, "job_timeout", "job exceeded timeout", logTail)
+		return &failure
+	case "cleanup_failed":
+		failure := failureCompletion(exitCode, "job_process_cleanup_failed", "job processes remained after cleanup timeout", logTail)
 		return &failure
 	case "start_failed":
 		failure := failureCompletion(-1, executorName+"_start_failed", "failed to start "+executorName+" process", logTail)

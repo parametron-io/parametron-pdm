@@ -4,6 +4,7 @@ package runner
 
 import (
 	"errors"
+	"os"
 	"os/exec"
 )
 
@@ -34,4 +35,20 @@ func killProcessGroup(cmd *exec.Cmd) {
 		return
 	}
 	_ = cmd.Process.Kill()
+}
+
+func openJobFile(root *os.Root, relPath string) (*os.File, error) {
+	return root.Open(relPath)
+}
+
+func openJobFilePath(path string) (*os.File, error) {
+	return os.Open(path)
+}
+
+func enableChildSubreaper() error {
+	return nil
+}
+
+func cleanupJobProcesses(user *jobUser) error {
+	return nil
 }

@@ -20,7 +20,10 @@ import (
 	"parametron/internal/pdm/model"
 )
 
-const maxLogTailBytes = 4096
+const (
+	maxLogTailBytes     = 4096
+	jobProcessWaitDelay = 200 * time.Millisecond
+)
 
 var errWorkspacePath = errors.New("invalid workspace path")
 
@@ -69,6 +72,11 @@ func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir str
 	}
 	if timeout <= 0 {
 		timeout = DefaultJobTimeout
+	}
+	if e.JobUser != nil {
+		if err := enableChildSubreaper(); err != nil {
+			return failureCompletion(1, "job_process_cleanup_failed", "failed to enable child subreaper", "")
+		}
 	}
 	jobsDir := filepath.Join(workDir, "jobs")
 	jobDir := filepath.Join(jobsDir, strconv.FormatInt(job.ID, 10))
@@ -126,6 +134,12 @@ func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir str
 	command.Dir = workspace
 	command.Env = buildEngineEnvironment(homeDir, tempDir)
 	prepareProcessGroupForUser(command, e.JobUser)
+	if e.JobUser != nil {
+		// A setsid descendant can keep inherited stdout/stderr pipes open after
+		// the Engine process exits. Bound that wait so tree cleanup can run
+		// and kill the descendant before results are read.
+		command.WaitDelay = jobProcessWaitDelay
+	}
 	var logBuffer bytes.Buffer
 	command.Stdout = &logBuffer
 	command.Stderr = &logBuffer
@@ -139,13 +153,20 @@ func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir str
 	go func() { waitCh <- command.Wait() }()
 
 	var waitErr error
+	interrupted := false
 	select {
 	case waitErr = <-waitCh:
 	case <-jobCtx.Done():
 		killProcessGroup(command)
 		waitErr = <-waitCh
-		exitCode := exitCodeFromWait(waitErr)
-		logTail := tailLog(logBuffer.Bytes())
+		interrupted = true
+	}
+	exitCode := exitCodeFromWait(waitErr)
+	logTail := tailLog(logBuffer.Bytes())
+	if cleanupErr := jobProcessCleanupFunc(e.JobUser); cleanupErr != nil {
+		return failureCompletion(exitCode, "job_process_cleanup_failed", "job processes remained after cleanup timeout", logTail)
+	}
+	if interrupted {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return Completion{
 				Status:   "canceled",
@@ -156,16 +177,15 @@ func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir str
 		return failureCompletion(exitCode, "job_timeout", "job exceeded timeout", logTail)
 	}
 
-	exitCode := exitCodeFromWait(waitErr)
-	if waitErr != nil || exitCode != 0 {
-		return failureCompletion(exitCode, "engine_exit_nonzero", fmt.Sprintf("engine exited with code %d", exitCode), tailLog(logBuffer.Bytes()))
+	if (waitErr != nil && !errors.Is(waitErr, exec.ErrWaitDelay)) || exitCode != 0 {
+		return failureCompletion(exitCode, "engine_exit_nonzero", fmt.Sprintf("engine exited with code %d", exitCode), logTail)
 	}
 
 	reportRel, runRootRel, err := findReportInRoot(jobRoot, "output", "workspace")
 	if err != nil {
 		return failureCompletion(0, "invalid_engine_output", err.Error(), tailLog(logBuffer.Bytes()))
 	}
-	reportFile, err := jobRoot.Open(filepath.FromSlash(reportRel))
+	reportFile, err := openJobFile(jobRoot, filepath.FromSlash(reportRel))
 	if err != nil {
 		return failureCompletion(0, "invalid_engine_output", "engine report could not be read", tailLog(logBuffer.Bytes()))
 	}
@@ -236,7 +256,7 @@ func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir str
 }
 
 func readRegularFileInRoot(root *os.Root, relSlash string) ([]byte, error) {
-	file, err := root.Open(filepath.FromSlash(relSlash))
+	file, err := openJobFile(root, filepath.FromSlash(relSlash))
 	if err != nil {
 		return nil, err
 	}
@@ -492,6 +512,9 @@ func exitCodeFromWait(err error) int {
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		return exitErr.ExitCode()
+	}
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return 0
 	}
 	return -1
 }
