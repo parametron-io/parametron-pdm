@@ -20,7 +20,10 @@ import (
 	"parametron/internal/pdm/model"
 )
 
-const maxLogTailBytes = 4096
+const (
+	maxLogTailBytes     = 4096
+	jobProcessWaitDelay = 200 * time.Millisecond
+)
 
 var errWorkspacePath = errors.New("invalid workspace path")
 
@@ -133,6 +136,12 @@ func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir str
 	}
 	command.Env = appendJobMarker(buildEngineEnvironment(homeDir, tempDir), marker)
 	prepareProcessGroupForUser(command, e.JobUser)
+	if e.JobUser != nil {
+		// A setsid descendant can keep inherited stdout/stderr pipes open after
+		// the Engine process exits. Bound that wait so marker cleanup can run
+		// and kill the descendant before results are read.
+		command.WaitDelay = jobProcessWaitDelay
+	}
 	var logBuffer bytes.Buffer
 	command.Stdout = &logBuffer
 	command.Stderr = &logBuffer
@@ -168,7 +177,7 @@ func (e *EngineExecutor) RunJob(ctx context.Context, job *PickedJob, workDir str
 	}
 
 	exitCode := exitCodeFromWait(waitErr)
-	if waitErr != nil || exitCode != 0 {
+	if (waitErr != nil && !errors.Is(waitErr, exec.ErrWaitDelay)) || exitCode != 0 {
 		return failureCompletion(exitCode, "engine_exit_nonzero", fmt.Sprintf("engine exited with code %d", exitCode), tailLog(logBuffer.Bytes()))
 	}
 
@@ -503,6 +512,9 @@ func exitCodeFromWait(err error) int {
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		return exitErr.ExitCode()
+	}
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return 0
 	}
 	return -1
 }

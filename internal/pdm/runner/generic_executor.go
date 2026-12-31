@@ -242,7 +242,7 @@ func executeBoundedCommandWithMarker(ctx context.Context, command *exec.Cmd, tim
 	case waitErr := <-waitCh:
 		cleanup()
 		exitCode := exitCodeFromWait(waitErr)
-		if waitErr == nil {
+		if waitErr == nil || errors.Is(waitErr, exec.ErrWaitDelay) {
 			return 0, "exited", logCapture.tail(), nil
 		}
 		return exitCode, "exited", logCapture.tail(), nil

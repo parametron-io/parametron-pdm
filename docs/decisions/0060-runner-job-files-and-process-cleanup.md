@@ -42,7 +42,10 @@ same user.
     that another process owned by the same user (for example another program
     running as `nobody`) is never signalled.
   - The cleanup applies to Engine and shell executors. The container executor
-    is out of scope for this decision.
+    is out of scope for this decision. In `--job-user` mode the runner also sets
+    `WaitDelay` on the job command so a `setsid` descendant that keeps inherited
+    stdout/stderr pipes open cannot delay `Wait` and therefore cannot delay
+    marker cleanup.
 - **Without a job user, process behaviour is unchanged.** When the runner is
   not started as root with `--job-user`, jobs run as the runner user, no marker
   is injected, and cleanup remains the existing process-group kill on timeout
