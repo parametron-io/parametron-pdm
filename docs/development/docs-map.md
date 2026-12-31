@@ -91,6 +91,7 @@ are maintained in `parametron-docs`:
 | Job-written file safety and job process cleanup | [ADR 0060](../decisions/0060-runner-job-files-and-process-cleanup.md) |
 | Runner Docker image with Engine and FreeCAD 1.1.4 | [ADR 0061](../decisions/0061-runner-docker-image.md) |
 | Streaming check-in and merge content | [ADR 0062](../decisions/0062-streaming-checkin-and-merge-content.md) |
+| Runner exit after name-not-found timeout in the image | [ADR 0063](../decisions/0063-runner-exit-on-name-not-found.md) |
 | Server-wide settings file and behavior | [Server-Wide Settings](server-settings.md) |
 | Production validation targets and CI stages | [Production Validation](production-validation.md) |
 | Read-only repository browsing, commit history, and diffs | [ADR 0031](../decisions/0031-read-only-repository-browsing.md) |

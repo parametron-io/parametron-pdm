@@ -473,9 +473,10 @@ def start_runner(
     allow_commands: bool | None,
     extra_args: list[str] | None = None,
     restart: str = "unless-stopped",
+    network: str | None = None,
 ) -> str:
     args = [
-        "--network", harness.network,
+        "--network", network or harness.network,
         "-v", f"{volume}:/data",
     ]
     if restart:
@@ -660,6 +661,76 @@ def check_storage_unreachable(harness: Harness) -> None:
     harness.pass_check("unreachable storage gives phase=problem with storage_unreachable")
     run(["docker", "rm", "-f", runner_name], check=False)
     run(["docker", "rm", "-f", server_name], check=False)
+
+
+def check_dns_restart(harness: Harness) -> None:
+    """Runner exits when its server name is unknown and Docker restarts it; once
+    DNS works again it reconnects with the same runner id and container."""
+    dns_network = f"parametron-dns-restart-{harness.suffix}"
+    server_name = f"pdm-dns-{harness.suffix}"
+    runner_name = f"runner-dns-{harness.suffix}"
+    docker("network", "create", dns_network)
+    try:
+        server_port = free_port()
+        server_volume = harness.new_volume("pdm-dns")
+        base = start_server(harness, name=server_name, volume=server_volume, port=server_port)
+        harness.wait_http(base + "/readyz", label="DNS restart PDM server")
+        docker("network", "connect", "--alias", server_name, dns_network, server_name)
+        runner_id, join_key = create_join_key(harness, base, f"image-runner-dns-{harness.suffix}")
+        runner_volume = harness.new_volume("runner-dns")
+        start_runner(harness, name=runner_name, volume=runner_volume,
+                     server_url=f"http://{server_name}:8080", join_key=join_key,
+                     allow_commands=False, network=dns_network)
+        harness.wait_runner(
+            base, runner_id,
+            predicate=lambda r: r.get("phase") == "ready" and (r.get("check") or {}).get("status") == "passed",
+            timeout=120,
+            label="DNS restart runner",
+        )
+        container_id = docker("inspect", "-f", "{{.Id}}", runner_name)
+        restarts_before = int(docker("inspect", "-f", "{{.RestartCount}}", runner_name))
+        # Remove the server name from the runner's network so DNS says "name not found".
+        docker("network", "disconnect", dns_network, server_name)
+        deadline = time.time() + 200
+        restarts = restarts_before
+        while time.time() < deadline:
+            restarts = int(docker("inspect", "-f", "{{.RestartCount}}", runner_name))
+            if restarts > restarts_before:
+                break
+            time.sleep(1)
+        require(restarts > restarts_before,
+                "runner did not exit and restart after its server name was not found for 2 minutes")
+        require(docker("inspect", "-f", "{{.Id}}", runner_name) == container_id,
+                "Docker replaced the runner container instead of restarting it")
+        completed = subprocess.run(
+            ["docker", "logs", runner_name],
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30, check=False,
+        )
+        logs = completed.stdout
+        require(f"Cannot find {server_name}: this computer does not know that name." in logs,
+                f"runner log did not report unknown server name:\n{logs[-4000:]}")
+        require("Runner will start again to read the DNS settings." in logs,
+                f"runner log did not report DNS restart:\n{logs[-4000:]}")
+        # Make the name known again; the restarted runner connects under the same id.
+        docker("network", "connect", "--alias", server_name, dns_network, server_name)
+        reconnected = harness.wait_runner(
+            base, runner_id,
+            predicate=lambda r: r.get("phase") == "ready" and (r.get("check") or {}).get("status") == "passed",
+            timeout=120,
+            label="DNS recovered runner",
+        )
+        require(int(reconnected["id"]) == runner_id,
+                f"runner id changed after DNS restart: got {reconnected.get('id')} want {runner_id}")
+        require(docker("inspect", "-f", "{{.Id}}", runner_name) == container_id,
+                "runner container changed after DNS restart")
+        harness.pass_check(
+            "runner exits when its server name is unknown, Docker restarts it, "
+            "and it reconnects with the same runner id once the name resolves"
+        )
+    finally:
+        run(["docker", "rm", "-f", runner_name], check=False)
+        run(["docker", "rm", "-f", server_name], check=False)
+        run(["docker", "network", "rm", dns_network], check=False)
 
 
 def main() -> int:
@@ -874,6 +945,8 @@ def main() -> int:
         # S3/MinIO direct transfer and unreachable-storage phase.
         check_minio_storage(harness)
         check_storage_unreachable(harness)
+        # Runner exits after a continuous name-not-found error; Docker restarts it.
+        check_dns_restart(harness)
 
         run(["docker", "rm", "-f", server_name], check=False)
         print(f"all runner image checks passed ({len(harness.passed)})", flush=True)

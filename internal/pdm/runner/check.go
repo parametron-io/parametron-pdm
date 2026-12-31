@@ -85,6 +85,9 @@ func checkStorageOrigin(ctx context.Context, httpClient *http.Client, storageOri
 	}
 	resp, err := checkClient.Do(req)
 	if err != nil {
+		if host, ok := nameNotFoundHost(err, storageOrigin); ok {
+			return false, formatNameNotFound(host), err
+		}
 		if isCertError(err) {
 			return false, formatUntrustedCert(storageOrigin), err
 		}

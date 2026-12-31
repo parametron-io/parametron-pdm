@@ -259,6 +259,18 @@ advertises `shell` in `capabilities`; without it the runner advertises only
 `job_process_cleanup_failed` is restarted and its leftover processes are gone
 with the old container; the next job can then pass.
 
+The runner image entrypoint always passes `--exit-on-name-not-found`. If the
+server's name, or the file storage name in S3 mode, cannot be resolved for two
+minutes without a break, the runner logs that the name is unknown and exits
+with an error so Docker's restart policy starts it again with the current DNS
+settings (Docker copies `/etc/resolv.conf` only when a container starts, which
+can stay stale after a computer restart or a VPN DNS change). Only name-not-found
+errors trigger this: a refused connection, closed port, server that is off, or
+untrusted certificate keeps retrying as before. The exit never happens while a
+job is running, and the flag is off outside the image by default. The runner id,
+`/data` volume state, and join key are unchanged, so the restarted runner is the
+same runner, including one that exited before its first connection.
+
 ### Update, restart, and remove
 
 Restart the same container with `docker restart parametron-runner`. To update,
