@@ -43,7 +43,9 @@ secrets, or raw S3/mail-server error text.
   next to the hash prefix folders. It can never be a stored user file and is
   naturally excluded from listings, backups, and quotas without special List
   rules; leftovers are removed by the storage check itself (which runs at
-  startup in the background), not by `RunRecovery`.
+  startup in the background), not by `RunRecovery`. The three reserved
+  storage-test methods are part of `objstore.Store`; there is no hash-key
+  fallback and no separate cleanup method.
   `POST /api/v1/admin/server/email/test` with `to` sends one short email and
   returns `409 email_not_set_up` when email is not configured. A recipient
   refusal (`smtp_recipient_rejected`) returns `{ok:false,error}` but keeps the

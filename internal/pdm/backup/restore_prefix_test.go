@@ -24,10 +24,12 @@ func TestVerifyAndRestoreAcceptExactMigrationPrefixAndNextStartMigrates(t *testi
 	if _, err := db.ExecContext(ctx, `DROP TABLE server_setup`); err != nil {
 		t.Fatalf("drop server_setup: %v", err)
 	}
-	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version LIKE '0023_%' OR version LIKE '0024_%' OR version LIKE '0025_%' OR version LIKE '0026_%'`); err != nil {
-		t.Fatalf("delete 0023-0026 migrations: %v", err)
+	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version LIKE '0023_%' OR version LIKE '0024_%' OR version LIKE '0025_%' OR version LIKE '0026_%' OR version LIKE '0027_%'`); err != nil {
+		t.Fatalf("delete 0023-0027 migrations: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `
+		ALTER TABLE users DROP COLUMN last_sign_in_at;
+		ALTER TABLE users DROP COLUMN must_change_password;
 		ALTER TABLE users DROP COLUMN project_limit_own;
 		ALTER TABLE users DROP COLUMN project_limit;
 		ALTER TABLE users DROP COLUMN role;
@@ -36,7 +38,7 @@ func TestVerifyAndRestoreAcceptExactMigrationPrefixAndNextStartMigrates(t *testi
 		ALTER TABLE repositories DROP COLUMN max_file_bytes;
 		ALTER TABLE repositories DROP COLUMN visibility_follows_project;
 	`); err != nil {
-		t.Fatalf("roll back 0025/0026 schema: %v", err)
+		t.Fatalf("roll back 0025-0027 schema: %v", err)
 	}
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO users (username, email, password_hash, is_instance_admin, created_at)

@@ -132,6 +132,18 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   [ADR 0065](../decisions/0065-server-settings-http.md),
   [ADR 0066](../decisions/0066-repository-defaults-and-settings.md) and
   [Server-Wide Settings](server-settings.md).
+- Migration 0027 adds `users.last_sign_in_at` and
+  `users.must_change_password`; admin-only `/api/v1/admin/users` routes expose
+  account summaries/details, create with optional temporary-password email,
+  rename username/email, temporary password reset (all sessions/tokens revoked),
+  and sign-out counts. `must_change_password` restricts authenticated users to
+  `auth/me`, `auth/password`, `auth/logout`, and public routes
+  (`403 password_change_required`), while `POST /api/v1/auth/password` changes a
+  password with `wrong_password`/`password_unchanged`/`invalid_password` guards.
+  Disabling with `release_locks` deletes locks in the same transaction as user
+  disable/session revocation. The built-in passwordless server account rejects
+  every change with `409 server_account`. See [User Management and Password
+  Change](user-management.md).
 - **Server role and creation limit boundary:** migration 0025 adds `users.role`
   (`admin`/`manager`/`member`, existing admins -> admin, other existing users
   -> manager), per-user own `project_limit`, and `projects.max_repositories`.

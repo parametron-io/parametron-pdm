@@ -50,6 +50,9 @@ type Store interface {
 	Stat(ctx context.Context, sha256 string) (Info, error)
 	Delete(ctx context.Context, sha256 string) error
 	List(ctx context.Context) ([]Info, error)
+	PutAdminStorageTestObject(ctx context.Context, data []byte) error
+	ReadAdminStorageTestObject(ctx context.Context) ([]byte, error)
+	DeleteAdminStorageTestObject(ctx context.Context) error
 }
 
 // Local is a local filesystem content-addressed adapter laid out as

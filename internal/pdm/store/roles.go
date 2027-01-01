@@ -32,6 +32,8 @@ type UpdateUserRoleAndLimitParams struct {
 	UserID            int64
 	ActorID           int64
 	Role              *model.Role
+	Username          *string
+	Email             *string
 	SetProjectLimit   bool
 	ProjectLimit      *int64
 	ResetProjectLimit bool
@@ -71,11 +73,11 @@ func (s *Store) UpdateUserRoleAndLimit(ctx context.Context, params UpdateUserRol
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var username, passwordHash, roleValue string
+	var username, email, passwordHash, roleValue string
 	var disabledAt sql.NullString
 	if err := tx.QueryRowContext(ctx,
-		`SELECT username, password_hash, role, disabled_at FROM users WHERE id = ?`, params.UserID,
-	).Scan(&username, &passwordHash, &roleValue, &disabledAt); err != nil {
+		`SELECT username, email, password_hash, role, disabled_at FROM users WHERE id = ?`, params.UserID,
+	).Scan(&username, &email, &passwordHash, &roleValue, &disabledAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return model.User{}, model.ErrUserNotFound
 		}
@@ -88,6 +90,38 @@ func (s *Store) UpdateUserRoleAndLimit(ctx context.Context, params UpdateUserRol
 		return model.User{}, model.ErrUserDisabled
 	}
 	oldRole := model.Role(roleValue)
+	newUsername := username
+	if params.Username != nil {
+		trimmed := strings.TrimSpace(*params.Username)
+		if err := model.ValidateUsername(trimmed); err != nil {
+			return model.User{}, err
+		}
+		if trimmed != username {
+			newUsername = trimmed
+			if _, err := tx.ExecContext(ctx, `UPDATE users SET username = ? WHERE id = ?`, newUsername, params.UserID); err != nil {
+				if isUniqueConstraint(err) {
+					return model.User{}, model.NewError("user_exists", "username or email already exists")
+				}
+				return model.User{}, fmt.Errorf("update username: %w", err)
+			}
+		}
+	}
+	newEmail := email
+	if params.Email != nil {
+		trimmed := strings.TrimSpace(*params.Email)
+		if err := model.ValidateEmail(trimmed); err != nil {
+			return model.User{}, err
+		}
+		if trimmed != email {
+			newEmail = trimmed
+			if _, err := tx.ExecContext(ctx, `UPDATE users SET email = ? WHERE id = ?`, newEmail, params.UserID); err != nil {
+				if isUniqueConstraint(err) {
+					return model.User{}, model.NewError("user_exists", "username or email already exists")
+				}
+				return model.User{}, fmt.Errorf("update email: %w", err)
+			}
+		}
+	}
 	if params.Role != nil {
 		if params.UserID == params.ActorID {
 			return model.User{}, model.NewErrorWithDetails("self_lockout", "cannot change own role", map[string]any{"userId": params.UserID})
@@ -141,7 +175,15 @@ func (s *Store) UpdateUserRoleAndLimit(ctx context.Context, params UpdateUserRol
 	}
 
 	metadata := map[string]any{
-		"userId": params.UserID, "username": username, "oldRole": string(oldRole),
+		"userId": params.UserID, "username": newUsername, "oldRole": string(oldRole),
+	}
+	if params.Username != nil && newUsername != username {
+		metadata["oldUsername"] = username
+		metadata["changedUsername"] = newUsername
+	}
+	if params.Email != nil && newEmail != email {
+		metadata["oldEmail"] = email
+		metadata["changedEmail"] = newEmail
 	}
 	if params.Role != nil {
 		metadata["role"] = string(*params.Role)
@@ -156,7 +198,8 @@ func (s *Store) UpdateUserRoleAndLimit(ctx context.Context, params UpdateUserRol
 			}
 		}
 	}
-	if params.Role != nil || params.SetProjectLimit || params.ResetProjectLimit {
+	if params.Role != nil || params.SetProjectLimit || params.ResetProjectLimit ||
+		(params.Username != nil && newUsername != username) || (params.Email != nil && newEmail != email) {
 		if err := audit.Record(ctx, tx, audit.Event{
 			Action: "auth.user_updated", ActorID: optionalActorID(params.ActorID),
 			ScopeType: audit.ScopeSystem, Origin: normalizeOrigin(origin), IPAddress: params.IPAddress,

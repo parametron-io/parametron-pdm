@@ -167,6 +167,7 @@ func newHandler(cfg Config) (*Handler, http.Handler) {
 
 	mux.Handle("POST /api/v1/auth/logout", h.authenticate(http.HandlerFunc(h.logout)))
 	mux.Handle("GET /api/v1/auth/me", h.authenticate(http.HandlerFunc(h.authMe)))
+	mux.Handle("POST /api/v1/auth/password", h.authenticate(http.HandlerFunc(h.changePassword)))
 	mux.Handle("POST /api/v1/auth/tokens", h.authenticate(http.HandlerFunc(h.issueAPIToken)))
 	mux.Handle("GET /api/v1/auth/tokens", h.authenticate(http.HandlerFunc(h.listAPITokens)))
 	mux.Handle("DELETE /api/v1/auth/tokens/{id}", h.authenticate(http.HandlerFunc(h.revokeAPIToken)))
@@ -175,7 +176,12 @@ func newHandler(cfg Config) (*Handler, http.Handler) {
 	mux.Handle("POST /api/v1/users", h.authenticate(http.HandlerFunc(h.createUser)))
 	mux.Handle("GET /api/v1/users", h.authenticate(http.HandlerFunc(h.listUsers)))
 	mux.Handle("GET /api/v1/users/{id}", h.authenticate(http.HandlerFunc(h.getUser)))
+	mux.Handle("GET /api/v1/admin/users", h.authenticate(http.HandlerFunc(h.listAdminUsers)))
+	mux.Handle("GET /api/v1/admin/users/{id}", h.authenticate(http.HandlerFunc(h.getAdminUser)))
+	mux.Handle("POST /api/v1/admin/users", h.authenticate(http.HandlerFunc(h.createAdminUser)))
 	mux.Handle("PATCH /api/v1/admin/users/{id}", h.authenticate(http.HandlerFunc(h.updateAdminUser)))
+	mux.Handle("POST /api/v1/admin/users/{id}/password", h.authenticate(http.HandlerFunc(h.setAdminUserPassword)))
+	mux.Handle("POST /api/v1/admin/users/{id}/sign-out", h.authenticate(http.HandlerFunc(h.signOutAdminUser)))
 	mux.Handle("GET /api/v1/admin/server", h.authenticate(http.HandlerFunc(h.getAdminServer)))
 	mux.Handle("POST /api/v1/admin/server/storage/test", h.authenticate(http.HandlerFunc(h.testAdminServerStorage)))
 	mux.Handle("POST /api/v1/admin/server/email/test", h.authenticate(http.HandlerFunc(h.testAdminServerEmail)))
@@ -377,8 +383,21 @@ func (h *Handler) authenticate(next http.Handler) http.Handler {
 		if info := requestLogInfoFromContext(ctx); info != nil {
 			info.userID = actor.ID
 		}
+		if actor.MustChangePassword && !passwordChangeAllowedRoute(r) {
+			writeServiceError(w, model.ErrPasswordChangeRequired)
+			return
+		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func passwordChangeAllowedRoute(r *http.Request) bool {
+	switch r.Method + " " + r.URL.Path {
+	case "GET /api/v1/auth/me", "POST /api/v1/auth/password", "POST /api/v1/auth/logout":
+		return true
+	default:
+		return false
+	}
 }
 
 func (h *Handler) resolveActor(ctx context.Context, token string) (model.User, bool) {
@@ -1168,9 +1187,10 @@ func statusForCode(code string) int {
 		"invalid_username", "invalid_email", "invalid_password", "invalid_settings",
 		"invalid_team", "invalid_needed", "invalid_policy",
 		"invalid_attachment_path", "invalid_attachment_type", "invalid_attachment_size",
+		"password_unchanged",
 		"confirmation_required":
 		return http.StatusBadRequest
-	case "forbidden", "invalid_presigned_url", "fork_visibility_exceeds_source", "cors_origin_not_allowed", "runner_revoked", "invalid_setup_code", "project_create_forbidden":
+	case "forbidden", "invalid_presigned_url", "fork_visibility_exceeds_source", "cors_origin_not_allowed", "runner_revoked", "invalid_setup_code", "project_create_forbidden", "wrong_password", "password_change_required":
 		return http.StatusForbidden
 	case "request_too_large", "attachment_too_large", "file_too_large":
 		return http.StatusRequestEntityTooLarge

@@ -2,9 +2,7 @@ package service
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
-	"encoding/hex"
 	"errors"
 	"net"
 	"net/smtp"
@@ -394,18 +392,10 @@ func readHostMemory() *model.AdminServerMemory {
 
 func (s *Service) storageSelfTest(ctx context.Context) error {
 	content := []byte(objstore.ServerStorageTestContent)
-	tester, hasTester := s.objects.(objstore.AdminStorageTester)
-	legacyDigest := sha256.Sum256(content)
-	legacyKey := hex.EncodeToString(legacyDigest[:])
 	deleteObject := func() error {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		var err error
-		if hasTester {
-			err = tester.DeleteAdminStorageTestObject(cleanupCtx)
-		} else {
-			err = s.objects.Delete(cleanupCtx, legacyKey)
-		}
+		err := s.objects.DeleteAdminStorageTestObject(cleanupCtx)
 		if errors.Is(err, objstore.ErrObjectNotFound) {
 			return nil
 		}
@@ -414,24 +404,11 @@ func (s *Service) storageSelfTest(ctx context.Context) error {
 	if err := deleteObject(); err != nil {
 		return err
 	}
-	put := func() error {
-		if hasTester {
-			return tester.PutAdminStorageTestObject(ctx, content)
-		}
-		_, err := s.objects.Put(ctx, legacyKey, strings.NewReader(objstore.ServerStorageTestContent))
-		return err
-	}
-	read := func() ([]byte, error) {
-		if hasTester {
-			return tester.ReadAdminStorageTestObject(ctx)
-		}
-		return s.objects.Read(ctx, legacyKey)
-	}
 	var mainErr error
-	if err := put(); err != nil {
+	if err := s.objects.PutAdminStorageTestObject(ctx, content); err != nil {
 		mainErr = err
 	} else {
-		data, err := read()
+		data, err := s.objects.ReadAdminStorageTestObject(ctx)
 		if err != nil {
 			mainErr = err
 		} else if string(data) != objstore.ServerStorageTestContent {
@@ -731,24 +708,4 @@ func (s *Service) TestAdminServerEmail(ctx context.Context, actor model.User, to
 	}
 	ms := duration.Milliseconds()
 	return model.AdminServerTestResult{OK: true, DurationMS: &ms}, nil
-}
-
-// CleanupServerStorageTestObject removes any leftover reserved storage self-test
-// object from a previous run or crash.
-func (s *Service) CleanupServerStorageTestObject(ctx context.Context) error {
-	if err := s.acquireStorageOp(ctx); err != nil {
-		return err
-	}
-	defer s.releaseStorageOp()
-	var err error
-	if tester, ok := s.objects.(objstore.AdminStorageTester); ok {
-		err = tester.DeleteAdminStorageTestObject(ctx)
-	} else {
-		digest := sha256.Sum256([]byte(objstore.ServerStorageTestContent))
-		err = s.objects.Delete(ctx, hex.EncodeToString(digest[:]))
-	}
-	if errors.Is(err, objstore.ErrObjectNotFound) {
-		return nil
-	}
-	return err
 }

@@ -14,24 +14,25 @@ import (
 
 // CreateUserAccountParams carries production user creation inputs.
 type CreateUserAccountParams struct {
-	Username        string
-	Email           string
-	PasswordHash    string
-	IsInstanceAdmin bool
-	Role            model.Role
-	ActorID         int64
-	Origin          audit.Origin
-	IPAddress       string
-	Now             time.Time
+	Username           string
+	Email              string
+	PasswordHash       string
+	IsInstanceAdmin    bool
+	Role               model.Role
+	MustChangePassword bool
+	ActorID            int64
+	Origin             audit.Origin
+	IPAddress          string
+	Now                time.Time
 }
 
 func scanUserRow(row scanner) (model.User, error) {
 	var user model.User
-	var isAdmin, projectLimitOwn int
+	var isAdmin, projectLimitOwn, mustChange int
 	var role string
-	var disabledAt sql.NullString
+	var disabledAt, lastSignIn sql.NullString
 	var projectLimit sql.NullInt64
-	if err := row.Scan(&user.ID, &user.Username, &user.Email, &isAdmin, &role, &projectLimit, &projectLimitOwn, &disabledAt, &user.CreatedAt); err != nil {
+	if err := row.Scan(&user.ID, &user.Username, &user.Email, &isAdmin, &role, &projectLimit, &projectLimitOwn, &disabledAt, &user.CreatedAt, &lastSignIn, &mustChange); err != nil {
 		return model.User{}, err
 	}
 	user.Role = model.Role(role)
@@ -42,11 +43,16 @@ func scanUserRow(row scanner) (model.User, error) {
 		user.ProjectLimit = &value
 	}
 	user.ProjectLimitOwn = projectLimitOwn != 0
+	if lastSignIn.Valid && strings.TrimSpace(lastSignIn.String) != "" {
+		value := lastSignIn.String
+		user.LastSignInAt = &value
+	}
+	user.MustChangePassword = mustChange != 0
 	return user, nil
 }
 
 func selectUserColumns() string {
-	return `id, username, email, is_instance_admin, role, project_limit, project_limit_own, disabled_at, created_at`
+	return `id, username, email, is_instance_admin, role, project_limit, project_limit_own, disabled_at, created_at, last_sign_in_at, must_change_password`
 }
 
 // CreateUserAccount inserts a login-capable user with a password hash and
@@ -95,9 +101,13 @@ func (s *Store) CreateUserAccount(ctx context.Context, params CreateUserAccountP
 		return model.User{}, fmt.Errorf("begin user creation transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	mustChange := 0
+	if params.MustChangePassword {
+		mustChange = 1
+	}
 	result, err := tx.ExecContext(ctx,
-		`INSERT INTO users (username, email, password_hash, is_instance_admin, role, disabled_at, created_at)
-		 VALUES (?, ?, ?, ?, ?, NULL, ?)`, username, email, params.PasswordHash, isAdmin, string(role), createdAt,
+		`INSERT INTO users (username, email, password_hash, is_instance_admin, role, disabled_at, must_change_password, created_at)
+		 VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`, username, email, params.PasswordHash, isAdmin, string(role), mustChange, createdAt,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -131,7 +141,8 @@ func (s *Store) CreateUserAccount(ctx context.Context, params CreateUserAccountP
 		return model.User{}, fmt.Errorf("commit user creation: %w", err)
 	}
 	return model.User{
-		ID: id, Username: username, Email: email, IsInstanceAdmin: role == model.RoleAdmin, Role: role, CreatedAt: createdAt,
+		ID: id, Username: username, Email: email, IsInstanceAdmin: role == model.RoleAdmin, Role: role,
+		MustChangePassword: params.MustChangePassword, CreatedAt: createdAt,
 	}, nil
 }
 
@@ -155,12 +166,12 @@ func (s *Store) GetUserCredentialsByIdentifier(ctx context.Context, identifier s
 	for _, query := range queries {
 		row := s.db.QueryRowContext(ctx, query, identifier)
 		var credentials UserCredentials
-		var isAdmin, projectLimitOwn int
+		var isAdmin, projectLimitOwn, mustChange int
 		var role string
-		var disabledAt sql.NullString
+		var disabledAt, lastSignIn sql.NullString
 		var projectLimit sql.NullInt64
 		if err := row.Scan(&credentials.User.ID, &credentials.User.Username, &credentials.User.Email, &isAdmin, &role,
-			&projectLimit, &projectLimitOwn, &disabledAt, &credentials.User.CreatedAt, &credentials.PasswordHash); err != nil {
+			&projectLimit, &projectLimitOwn, &disabledAt, &credentials.User.CreatedAt, &lastSignIn, &mustChange, &credentials.PasswordHash); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}
@@ -174,9 +185,49 @@ func (s *Store) GetUserCredentialsByIdentifier(ctx context.Context, identifier s
 		}
 		credentials.User.ProjectLimitOwn = projectLimitOwn != 0
 		credentials.User.Disabled = disabledAt.Valid
+		if lastSignIn.Valid && strings.TrimSpace(lastSignIn.String) != "" {
+			value := lastSignIn.String
+			credentials.User.LastSignInAt = &value
+		}
+		credentials.User.MustChangePassword = mustChange != 0
 		return credentials, nil
 	}
 	return UserCredentials{}, model.ErrUserNotFound
+}
+
+// GetUserCredentialsByID returns the password hash and user record for one id.
+func (s *Store) GetUserCredentialsByID(ctx context.Context, userID int64) (UserCredentials, error) {
+	if userID <= 0 {
+		return UserCredentials{}, model.ErrUserNotFound
+	}
+	row := s.db.QueryRowContext(ctx,
+		`SELECT `+selectUserColumns()+`, password_hash FROM users WHERE id = ?`, userID)
+	var credentials UserCredentials
+	var isAdmin, projectLimitOwn, mustChange int
+	var role string
+	var disabledAt, lastSignIn sql.NullString
+	var projectLimit sql.NullInt64
+	if err := row.Scan(&credentials.User.ID, &credentials.User.Username, &credentials.User.Email, &isAdmin, &role,
+		&projectLimit, &projectLimitOwn, &disabledAt, &credentials.User.CreatedAt, &lastSignIn, &mustChange, &credentials.PasswordHash); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return UserCredentials{}, model.ErrUserNotFound
+		}
+		return UserCredentials{}, fmt.Errorf("load user credentials: %w", err)
+	}
+	credentials.User.Role = model.Role(role)
+	credentials.User.IsInstanceAdmin = credentials.User.Role == model.RoleAdmin
+	if projectLimit.Valid {
+		value := projectLimit.Int64
+		credentials.User.ProjectLimit = &value
+	}
+	credentials.User.ProjectLimitOwn = projectLimitOwn != 0
+	credentials.User.Disabled = disabledAt.Valid
+	if lastSignIn.Valid && strings.TrimSpace(lastSignIn.String) != "" {
+		value := lastSignIn.String
+		credentials.User.LastSignInAt = &value
+	}
+	credentials.User.MustChangePassword = mustChange != 0
+	return credentials, nil
 }
 
 // ListUsers returns bounded users in deterministic ascending id order.
@@ -218,7 +269,7 @@ func (s *Store) ListUsers(ctx context.Context, limit, offset int) ([]model.User,
 // deterministic ascending user id order.
 func (s *Store) ListProjectUsers(ctx context.Context, projectID int64) ([]model.User, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT DISTINCT u.id, u.username, u.email, u.is_instance_admin, u.role, u.project_limit, u.project_limit_own, u.disabled_at, u.created_at
+		`SELECT DISTINCT u.id, u.username, u.email, u.is_instance_admin, u.role, u.project_limit, u.project_limit_own, u.disabled_at, u.created_at, u.last_sign_in_at, u.must_change_password
 		 FROM users u
 		 WHERE u.id = (SELECT owner_id FROM projects WHERE id = ?)
 		    OR u.id IN (SELECT user_id FROM project_team_members WHERE project_id = ?)
@@ -243,12 +294,13 @@ func (s *Store) ListProjectUsers(ctx context.Context, projectID int64) ([]model.
 
 // SetUserDisabledParams carries admin disable/enable inputs.
 type SetUserDisabledParams struct {
-	UserID    int64
-	Disabled  bool
-	ActorID   int64
-	Origin    audit.Origin
-	IPAddress string
-	Now       time.Time
+	UserID       int64
+	Disabled     bool
+	ReleaseLocks bool
+	ActorID      int64
+	Origin       audit.Origin
+	IPAddress    string
+	Now          time.Time
 }
 
 // SetUserDisabled explicitly disables or enables a user. Disabling revokes all
@@ -279,12 +331,46 @@ func (s *Store) SetUserDisabled(ctx context.Context, params SetUserDisabledParam
 		}
 		return model.User{}, fmt.Errorf("load user for status change: %w", err)
 	}
+	var serverAccount int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT CASE WHEN lower(username) = 'admin' AND password_hash = '' THEN 1 ELSE 0 END FROM users WHERE id = ?`,
+		params.UserID,
+	).Scan(&serverAccount); err != nil {
+		return model.User{}, fmt.Errorf("check server account: %w", err)
+	}
+	if serverAccount != 0 {
+		return model.User{}, model.ErrServerAccount
+	}
 	if target.Disabled == params.Disabled {
+		if params.Disabled && params.ReleaseLocks {
+			lockResult, lockErr := tx.ExecContext(ctx, `DELETE FROM file_locks WHERE owner_id = ?`, target.ID)
+			if lockErr != nil {
+				return model.User{}, fmt.Errorf("release disabled user locks: %w", lockErr)
+			}
+			releasedLocks, _ := lockResult.RowsAffected()
+			if releasedLocks > 0 {
+				if err := audit.Record(ctx, tx, audit.Event{
+					Action: "auth.user_disabled", ActorID: optionalActorID(params.ActorID),
+					ScopeType: audit.ScopeSystem, Origin: origin, IPAddress: params.IPAddress,
+					Metadata: map[string]any{
+						"userId": target.ID, "username": target.Username,
+						"releasedLocks": releasedLocks,
+					},
+					CreatedAt: now,
+				}); err != nil {
+					return model.User{}, err
+				}
+				if err := tx.Commit(); err != nil {
+					return model.User{}, fmt.Errorf("commit lock release: %w", err)
+				}
+			}
+		}
 		return target, nil
 	}
 	changed := "auth.user_enabled"
 	revokedSessions := int64(0)
 	revokedTokens := int64(0)
+	releasedLocks := int64(0)
 	if params.Disabled {
 		if target.ID == params.ActorID {
 			return model.User{}, model.NewErrorWithDetails("self_lockout", "cannot disable own account", map[string]any{"userId": target.ID})
@@ -315,6 +401,13 @@ func (s *Store) SetUserDisabled(ctx context.Context, params SetUserDisabledParam
 			return model.User{}, fmt.Errorf("revoke disabled user api tokens: %w", err)
 		}
 		revokedTokens, _ = result.RowsAffected()
+		if params.ReleaseLocks {
+			lockResult, err := tx.ExecContext(ctx, `DELETE FROM file_locks WHERE owner_id = ?`, target.ID)
+			if err != nil {
+				return model.User{}, fmt.Errorf("release disabled user locks: %w", err)
+			}
+			releasedLocks, _ = lockResult.RowsAffected()
+		}
 		changed = "auth.user_disabled"
 	} else {
 		if _, err := tx.ExecContext(ctx, `UPDATE users SET disabled_at = NULL WHERE id = ?`, target.ID); err != nil {
@@ -330,6 +423,7 @@ func (s *Store) SetUserDisabled(ctx context.Context, params SetUserDisabledParam
 	if params.Disabled {
 		metadata["revokedSessions"] = revokedSessions
 		metadata["revokedApiTokens"] = revokedTokens
+		metadata["releasedLocks"] = releasedLocks
 	}
 	if err := audit.Record(ctx, tx, audit.Event{
 		Action: changed, ActorID: optionalActorID(params.ActorID),
@@ -347,17 +441,19 @@ func (s *Store) SetUserDisabled(ctx context.Context, params SetUserDisabledParam
 
 // CreateSessionParams carries login session creation inputs.
 type CreateSessionParams struct {
-	UserID    int64
-	Username  string
-	TokenHash string
-	ExpiresAt time.Time
-	UserAgent string
-	IPAddress string
-	Origin    audit.Origin
-	Now       time.Time
+	UserID               int64
+	Username             string
+	ExpectedPasswordHash string
+	TokenHash            string
+	ExpiresAt            time.Time
+	UserAgent            string
+	IPAddress            string
+	Origin               audit.Origin
+	Now                  time.Time
 }
 
-// CreateSession inserts a hashed session token and records auth.login_succeeded.
+// CreateSession inserts a hashed session token and records auth.login_succeeded,
+// only if the account is still enabled and its password hash is unchanged.
 func (s *Store) CreateSession(ctx context.Context, params CreateSessionParams) (int64, error) {
 	if params.UserID <= 0 || strings.TrimSpace(params.TokenHash) == "" || params.ExpiresAt.IsZero() {
 		return 0, model.NewError("invalid_request", "user id, token hash, and expiry are required")
@@ -377,6 +473,19 @@ func (s *Store) CreateSession(ctx context.Context, params CreateSessionParams) (
 		return 0, fmt.Errorf("begin session transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	var currentPasswordHash string
+	var disabledAt sql.NullString
+	if err := tx.QueryRowContext(ctx,
+		`SELECT password_hash, disabled_at FROM users WHERE id = ?`, params.UserID,
+	).Scan(&currentPasswordHash, &disabledAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, model.ErrInvalidCredentials
+		}
+		return 0, fmt.Errorf("recheck login user: %w", err)
+	}
+	if disabledAt.Valid || currentPasswordHash != params.ExpectedPasswordHash {
+		return 0, model.ErrInvalidCredentials
+	}
 	result, err := tx.ExecContext(ctx,
 		`INSERT INTO user_sessions (user_id, token_hash, expires_at, user_agent, ip_address, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?)`,
@@ -391,6 +500,9 @@ func (s *Store) CreateSession(ctx context.Context, params CreateSessionParams) (
 	sessionID, err := result.LastInsertId()
 	if err != nil {
 		return 0, fmt.Errorf("resolve session id: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET last_sign_in_at = ? WHERE id = ?`, createdAt, params.UserID); err != nil {
+		return 0, fmt.Errorf("update last sign-in: %w", err)
 	}
 	if err := audit.Record(ctx, tx, audit.Event{
 		Action:    "auth.login_succeeded",
@@ -433,18 +545,18 @@ func (s *Store) AuthenticateSession(ctx context.Context, tokenHash string, now t
 	}
 	row := s.db.QueryRowContext(ctx,
 		`SELECT s.id, s.expires_at, s.revoked_at,
-		        u.id, u.username, u.email, u.is_instance_admin, u.role, u.project_limit, u.project_limit_own, u.disabled_at, u.created_at
+		        u.id, u.username, u.email, u.is_instance_admin, u.role, u.project_limit, u.project_limit_own, u.disabled_at, u.created_at, u.last_sign_in_at, u.must_change_password
 		 FROM user_sessions s JOIN users u ON u.id = s.user_id
 		 WHERE s.token_hash = ?`, tokenHash)
 	var sessionID int64
 	var expiresAt string
-	var revokedAt, disabledAt sql.NullString
+	var revokedAt, disabledAt, lastSignIn sql.NullString
 	var user model.User
-	var isAdmin, projectLimitOwn int
+	var isAdmin, projectLimitOwn, mustChange int
 	var role string
 	var projectLimit sql.NullInt64
 	if err := row.Scan(&sessionID, &expiresAt, &revokedAt,
-		&user.ID, &user.Username, &user.Email, &isAdmin, &role, &projectLimit, &projectLimitOwn, &disabledAt, &user.CreatedAt); err != nil {
+		&user.ID, &user.Username, &user.Email, &isAdmin, &role, &projectLimit, &projectLimitOwn, &disabledAt, &user.CreatedAt, &lastSignIn, &mustChange); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return model.User{}, 0, model.ErrNotFound
 		}
@@ -464,6 +576,11 @@ func (s *Store) AuthenticateSession(ctx context.Context, tokenHash string, now t
 		user.ProjectLimit = &value
 	}
 	user.ProjectLimitOwn = projectLimitOwn != 0
+	if lastSignIn.Valid && strings.TrimSpace(lastSignIn.String) != "" {
+		value := lastSignIn.String
+		user.LastSignInAt = &value
+	}
+	user.MustChangePassword = mustChange != 0
 	_, _ = s.db.ExecContext(ctx, `UPDATE user_sessions SET last_used_at = ? WHERE id = ?`, formatTimestamp(now), sessionID)
 	return user, sessionID, nil
 }
@@ -728,17 +845,17 @@ func (s *Store) AuthenticateAPIToken(ctx context.Context, tokenHash string, now 
 	}
 	row := s.db.QueryRowContext(ctx,
 		`SELECT t.id, t.expires_at, t.revoked_at,
-		        u.id, u.username, u.email, u.is_instance_admin, u.role, u.project_limit, u.project_limit_own, u.disabled_at, u.created_at
+		        u.id, u.username, u.email, u.is_instance_admin, u.role, u.project_limit, u.project_limit_own, u.disabled_at, u.created_at, u.last_sign_in_at, u.must_change_password
 		 FROM user_api_tokens t JOIN users u ON u.id = t.user_id
 		 WHERE t.token_hash = ?`, tokenHash)
 	var tokenID int64
-	var expiresAt, revokedAt, disabledAt sql.NullString
+	var expiresAt, revokedAt, disabledAt, lastSignIn sql.NullString
 	var user model.User
-	var isAdmin, projectLimitOwn int
+	var isAdmin, projectLimitOwn, mustChange int
 	var role string
 	var projectLimit sql.NullInt64
 	if err := row.Scan(&tokenID, &expiresAt, &revokedAt,
-		&user.ID, &user.Username, &user.Email, &isAdmin, &role, &projectLimit, &projectLimitOwn, &disabledAt, &user.CreatedAt); err != nil {
+		&user.ID, &user.Username, &user.Email, &isAdmin, &role, &projectLimit, &projectLimitOwn, &disabledAt, &user.CreatedAt, &lastSignIn, &mustChange); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return model.User{}, 0, model.ErrNotFound
 		}
@@ -757,6 +874,11 @@ func (s *Store) AuthenticateAPIToken(ctx context.Context, tokenHash string, now 
 		user.ProjectLimit = &value
 	}
 	user.ProjectLimitOwn = projectLimitOwn != 0
+	if lastSignIn.Valid && strings.TrimSpace(lastSignIn.String) != "" {
+		value := lastSignIn.String
+		user.LastSignInAt = &value
+	}
+	user.MustChangePassword = mustChange != 0
 	_, _ = s.db.ExecContext(ctx, `UPDATE user_api_tokens SET last_used_at = ? WHERE id = ?`, formatTimestamp(now), tokenID)
 	return user, tokenID, nil
 }

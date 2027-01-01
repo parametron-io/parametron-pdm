@@ -73,8 +73,10 @@ func TestRepositoryMetadataAndWorkflowAutomationHTTP(t *testing.T) {
 
 	// PR open automation assigns a reviewer and sets card_status; approval
 	// transitions repo status to done and review submission moves card_status to done.
+	falseMustChange := false
 	carol, err := env.service.CreateUser(ctx, env.user, service.CreateUserInput{
 		Username: "carol", Email: "carol@example.test", Password: "correct-horse-battery",
+		MustChangePassword: &falseMustChange,
 	}, service.RequestMeta{Origin: audit.OriginAPI, IPAddress: "127.0.0.1"})
 	if err != nil {
 		t.Fatalf("CreateUser carol: %v", err)

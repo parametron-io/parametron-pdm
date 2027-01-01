@@ -31,10 +31,11 @@ func adminSettingsMap() map[string]any {
 				"ask_again":        true,
 			},
 			"user": map[string]any{
-				"role":                "member",
-				"max_projects":        5,
-				"min_password_length": 8,
-				"session_hours":       12,
+				"role":                      "member",
+				"max_projects":              5,
+				"min_password_length":       8,
+				"session_hours":             12,
+				"change_temporary_password": true,
 			},
 			"repository": map[string]any{
 				"visibility":           "project",
@@ -156,12 +157,13 @@ func TestAdminSettingsHTTPAuthGetPutNoopStaleAndAudit(t *testing.T) {
 		initial.Settings.Defaults.Project.Visibility != "private" || !initial.Settings.Defaults.Project.AskAgain ||
 		initial.Settings.Defaults.User.Role != "member" || initial.Settings.Defaults.User.MaxProjects == nil || *initial.Settings.Defaults.User.MaxProjects != 5 ||
 		initial.Settings.Defaults.User.MinPasswordLength != 8 || initial.Settings.Defaults.User.SessionHours != 12 ||
+		!initial.Settings.Defaults.User.ChangeTemporaryPassword ||
 		initial.Settings.Defaults.Repository.Visibility != "project" || initial.Settings.Defaults.Repository.MainBranch != "main" ||
 		initial.Settings.Defaults.Repository.MaxFileMB == nil || *initial.Settings.Defaults.Repository.MaxFileMB != 500 ||
 		!initial.Settings.Defaults.Repository.DeleteMergedBranch {
 		t.Fatalf("initial settings = %+v", initial.Settings)
 	}
-	for _, want := range []string{"version: 1", "visibility: private", "ask_again: true", "min_password_length: 8", "session_hours: 12", "visibility: project", "main_branch: main", "max_file_mb: 500", "delete_merged_branch: true"} {
+	for _, want := range []string{"version: 1", "visibility: private", "ask_again: true", "min_password_length: 8", "session_hours: 12", "change_temporary_password: true", "visibility: project", "main_branch: main", "max_file_mb: 500", "delete_merged_branch: true"} {
 		if !strings.Contains(initial.Text, want) {
 			t.Fatalf("initial text missing %q: %s", want, initial.Text)
 		}
@@ -181,6 +183,7 @@ func TestAdminSettingsHTTPAuthGetPutNoopStaleAndAudit(t *testing.T) {
 	user["max_projects"] = nil
 	user["min_password_length"] = 12
 	user["session_hours"] = 168
+	user["change_temporary_password"] = false
 	repository["visibility"] = "private"
 	repository["main_branch"] = "trunk"
 	repository["max_file_mb"] = nil
@@ -194,12 +197,13 @@ func TestAdminSettingsHTTPAuthGetPutNoopStaleAndAudit(t *testing.T) {
 		first.Settings.Defaults.Project.Visibility != "internal" || first.Settings.Defaults.Project.AskAgain ||
 		first.Settings.Defaults.User.Role != "manager" || first.Settings.Defaults.User.MaxProjects != nil ||
 		first.Settings.Defaults.User.MinPasswordLength != 12 || first.Settings.Defaults.User.SessionHours != 168 ||
+		first.Settings.Defaults.User.ChangeTemporaryPassword ||
 		first.Settings.Defaults.Repository.Visibility != "private" || first.Settings.Defaults.Repository.MainBranch != "trunk" ||
 		first.Settings.Defaults.Repository.MaxFileMB != nil || first.Settings.Defaults.Repository.DeleteMergedBranch {
 		t.Fatalf("updated settings = %+v", first)
 	}
 	text := first.Text
-	for _, want := range []string{"storage_limit_gb: none", "max_repositories: 7", "visibility: internal", "ask_again: false", "max_projects: none", "min_password_length: 12", "session_hours: 168", "name: Acme Machinery", "main_branch: trunk", "max_file_mb: none", "delete_merged_branch: false"} {
+	for _, want := range []string{"storage_limit_gb: none", "max_repositories: 7", "visibility: internal", "ask_again: false", "max_projects: none", "min_password_length: 12", "session_hours: 168", "change_temporary_password: false", "name: Acme Machinery", "main_branch: trunk", "max_file_mb: none", "delete_merged_branch: false"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("updated text missing %q: %s", want, text)
 		}
@@ -228,7 +232,7 @@ func TestAdminSettingsHTTPAuthGetPutNoopStaleAndAudit(t *testing.T) {
 	if auditActor != env.user.ID {
 		t.Fatalf("audit actor = %d, want %d", auditActor, env.user.ID)
 	}
-	for _, want := range []string{"defaults.project.approvals", "defaults.project.storage_limit_gb", "defaults.user.session_hours", "defaults.repository.main_branch", "defaults.repository.max_file_mb", `"old":1`, `"new":2`} {
+	for _, want := range []string{"defaults.project.approvals", "defaults.project.storage_limit_gb", "defaults.user.session_hours", "defaults.user.change_temporary_password", "defaults.repository.main_branch", "defaults.repository.max_file_mb", `"old":1`, `"new":2`} {
 		if !strings.Contains(auditMetadata, want) {
 			t.Fatalf("audit metadata missing %q: %s", want, auditMetadata)
 		}
@@ -327,6 +331,9 @@ func TestAdminSettingsHTTPWrongValuesLeaveStateUnchanged(t *testing.T) {
 		{"session hours fractional", func(s map[string]any) {
 			s["defaults"].(map[string]any)["user"].(map[string]any)["session_hours"] = 12.5
 		}, "defaults.user.session_hours"},
+		{"change temporary password non-bool", func(s map[string]any) {
+			s["defaults"].(map[string]any)["user"].(map[string]any)["change_temporary_password"] = "yes"
+		}, "defaults.user.change_temporary_password"},
 		{"repository visibility internal", func(s map[string]any) {
 			s["defaults"].(map[string]any)["repository"].(map[string]any)["visibility"] = "internal"
 		}, "defaults.repository.visibility"},
@@ -592,6 +599,7 @@ func TestAdminSettingsHTTPMissingKeysAreInvalid(t *testing.T) {
 		{"defaults.user.max_projects", []string{"defaults", "user", "max_projects"}},
 		{"defaults.user.min_password_length", []string{"defaults", "user", "min_password_length"}},
 		{"defaults.user.session_hours", []string{"defaults", "user", "session_hours"}},
+		{"defaults.user.change_temporary_password", []string{"defaults", "user", "change_temporary_password"}},
 		{"defaults.repository", []string{"defaults", "repository"}},
 		{"defaults.repository.visibility", []string{"defaults", "repository", "visibility"}},
 		{"defaults.repository.main_branch", []string{"defaults", "repository", "main_branch"}},

@@ -28,10 +28,11 @@ type adminProjectDefaultsJSON struct {
 }
 
 type adminUserDefaultsJSON struct {
-	Role              string `json:"role"`
-	MaxProjects       *int64 `json:"max_projects"`
-	MinPasswordLength int    `json:"min_password_length"`
-	SessionHours      int    `json:"session_hours"`
+	Role                    string `json:"role"`
+	MaxProjects             *int64 `json:"max_projects"`
+	MinPasswordLength       int    `json:"min_password_length"`
+	SessionHours            int    `json:"session_hours"`
+	ChangeTemporaryPassword bool   `json:"change_temporary_password"`
 }
 
 type adminRepositoryDefaultsJSON struct {
@@ -90,6 +91,10 @@ func adminSettingsResponseFromView(view service.ServerSettingsView) adminSetting
 	if role == "" {
 		role = serverconfig.DefaultUserRole
 	}
+	changeTemporaryPassword := serverconfig.DefaultChangeTemporaryPassword
+	if settings.Defaults.User.ChangeTemporaryPassword != nil {
+		changeTemporaryPassword = *settings.Defaults.User.ChangeTemporaryPassword
+	}
 	repoVisibility := settings.Defaults.Repository.Visibility
 	if repoVisibility == "" {
 		repoVisibility = serverconfig.DefaultRepositoryVisibility
@@ -125,10 +130,11 @@ func adminSettingsResponseFromView(view service.ServerSettingsView) adminSetting
 					AskAgain:        askAgain,
 				},
 				User: adminUserDefaultsJSON{
-					Role:              string(role),
-					MaxProjects:       copyLimitPointer(settings.Defaults.User.MaxProjects),
-					MinPasswordLength: minPasswordLength,
-					SessionHours:      sessionHours,
+					Role:                    string(role),
+					MaxProjects:             copyLimitPointer(settings.Defaults.User.MaxProjects),
+					MinPasswordLength:       minPasswordLength,
+					SessionHours:            sessionHours,
+					ChangeTemporaryPassword: changeTemporaryPassword,
 				},
 				Repository: adminRepositoryDefaultsJSON{
 					Visibility:         repoVisibility,
@@ -530,7 +536,7 @@ func parseAdminSettingsJSON(raw json.RawMessage) (serverconfig.Settings, error) 
 		return serverconfig.Settings{}, err
 	}
 	if err := checkAllowedJSONKeys(userObject, "defaults.user", map[string]struct{}{
-		"role": {}, "max_projects": {}, "min_password_length": {}, "session_hours": {},
+		"role": {}, "max_projects": {}, "min_password_length": {}, "session_hours": {}, "change_temporary_password": {},
 	}, nil); err != nil {
 		return serverconfig.Settings{}, err
 	}
@@ -573,6 +579,15 @@ func parseAdminSettingsJSON(raw json.RawMessage) (serverconfig.Settings, error) 
 		return serverconfig.Settings{}, invalidSettings("defaults.user.session_hours", "must be a whole number (12, 168, or 720)")
 	}
 	user.SessionHours = &sessionValue
+	changeTemporaryRaw, err := requireJSONKey(userObject, "change_temporary_password", "defaults.user.change_temporary_password")
+	if err != nil {
+		return serverconfig.Settings{}, err
+	}
+	changeTemporaryValue, err := parseBoolRaw(changeTemporaryRaw)
+	if err != nil {
+		return serverconfig.Settings{}, invalidSettings("defaults.user.change_temporary_password", "must be true or false")
+	}
+	user.ChangeTemporaryPassword = &changeTemporaryValue
 	repository := serverconfig.RepositoryDefaults{}
 	repositoryRaw, err := requireJSONKey(defaultsObject, "repository", "defaults.repository")
 	if err != nil {

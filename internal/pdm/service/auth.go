@@ -37,11 +37,14 @@ type LoginInput struct {
 
 // CreateUserInput is an instance-admin user creation request.
 type CreateUserInput struct {
-	Username        string  `json:"username"`
-	Email           string  `json:"email"`
-	Password        string  `json:"password"`
-	IsInstanceAdmin *bool   `json:"is_instance_admin,omitempty"`
-	Role            *string `json:"role,omitempty"`
+	Username           string  `json:"username"`
+	Email              string  `json:"email"`
+	Password           string  `json:"password"`
+	IsInstanceAdmin    *bool   `json:"is_instance_admin,omitempty"`
+	Role               *string `json:"role,omitempty"`
+	MustChangePassword *bool   `json:"must_change_password,omitempty"`
+	SendEmail          bool    `json:"send_email,omitempty"`
+	ServerAddress      string  `json:"server_address,omitempty"`
 }
 
 // CreateAPITokenInput is a self-service API token issue request.
@@ -176,13 +179,16 @@ func (s *Service) Login(ctx context.Context, input LoginInput, meta RequestMeta)
 	}
 	if _, err := s.store.CreateSession(ctx, store.CreateSessionParams{
 		UserID: credentials.User.ID, Username: credentials.User.Username,
-		TokenHash: tokenHash, ExpiresAt: expiresAt, UserAgent: meta.UserAgent,
+		ExpectedPasswordHash: credentials.PasswordHash,
+		TokenHash:            tokenHash, ExpiresAt: expiresAt, UserAgent: meta.UserAgent,
 		IPAddress: meta.IPAddress, Origin: origin, Now: now,
 	}); err != nil {
 		return model.UserSession{}, wrapAuthStorageError(err)
 	}
 	return model.UserSession{
 		Token: token, TokenType: "Bearer", ExpiresAt: formatAuthTime(expiresAt), User: credentials.User,
+		MustChangePassword: credentials.User.MustChangePassword,
+		MinPasswordLength:  s.defaultMinPasswordLength(),
 	}, nil
 }
 
@@ -244,6 +250,10 @@ func (s *Service) CreateUser(ctx context.Context, actor model.User, input Create
 		}
 	}
 	isInstanceAdmin := role == model.RoleAdmin
+	mustChangePassword := s.defaultChangeTemporaryPassword()
+	if input.MustChangePassword != nil {
+		mustChangePassword = *input.MustChangePassword
+	}
 	passwordHash, err := auth.HashPassword(input.Password)
 	if err != nil {
 		return model.User{}, model.NewError("storage_failed", "password hashing failed")
@@ -251,8 +261,8 @@ func (s *Service) CreateUser(ctx context.Context, actor model.User, input Create
 	now := time.Now().UTC()
 	user, err := s.store.CreateUserAccount(ctx, store.CreateUserAccountParams{
 		Username: username, Email: email, PasswordHash: passwordHash,
-		IsInstanceAdmin: isInstanceAdmin, Role: role, ActorID: actor.ID,
-		Origin: meta.Origin, IPAddress: meta.IPAddress, Now: now,
+		IsInstanceAdmin: isInstanceAdmin, Role: role, MustChangePassword: mustChangePassword,
+		ActorID: actor.ID, Origin: meta.Origin, IPAddress: meta.IPAddress, Now: now,
 	})
 	if err != nil {
 		return model.User{}, wrapAuthStorageError(err)
@@ -298,12 +308,19 @@ func (s *Service) GetUser(ctx context.Context, actor model.User, userID int64) (
 
 // SetUserDisabled disables or enables a user account (instance admin only).
 func (s *Service) SetUserDisabled(ctx context.Context, actor model.User, userID int64, disabled bool, meta RequestMeta) (model.User, error) {
+	return s.SetUserDisabledWithReleaseLocks(ctx, actor, userID, disabled, false, meta)
+}
+
+// SetUserDisabledWithReleaseLocks disables or enables a user; when disabling
+// with releaseLocks, all locks owned by the user are released in the same
+// transaction.
+func (s *Service) SetUserDisabledWithReleaseLocks(ctx context.Context, actor model.User, userID int64, disabled, releaseLocks bool, meta RequestMeta) (model.User, error) {
 	if !actor.IsInstanceAdmin {
 		return model.User{}, model.ErrForbidden
 	}
 	now := time.Now().UTC()
 	user, err := s.store.SetUserDisabled(ctx, store.SetUserDisabledParams{
-		UserID: userID, Disabled: disabled, ActorID: actor.ID,
+		UserID: userID, Disabled: disabled, ReleaseLocks: releaseLocks, ActorID: actor.ID,
 		Origin: meta.Origin, IPAddress: meta.IPAddress, Now: now,
 	})
 	if err != nil {

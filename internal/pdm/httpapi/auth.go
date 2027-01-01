@@ -50,13 +50,26 @@ func (h *Handler) authMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, me)
 }
 
+type legacyCreateUserRequest struct {
+	Username        string  `json:"username"`
+	Email           string  `json:"email"`
+	Password        string  `json:"password"`
+	IsInstanceAdmin *bool   `json:"is_instance_admin,omitempty"`
+	Role            *string `json:"role,omitempty"`
+}
+
 func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
-	var req service.CreateUserInput
+	var req legacyCreateUserRequest
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	user, err := h.service.CreateUser(r.Context(), requestActor(r), req, requestMeta(r))
+	legacyDefault := false
+	user, err := h.service.CreateUser(r.Context(), requestActor(r), service.CreateUserInput{
+		Username: req.Username, Email: req.Email, Password: req.Password,
+		IsInstanceAdmin: req.IsInstanceAdmin, Role: req.Role,
+		MustChangePassword: &legacyDefault,
+	}, requestMeta(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -122,7 +135,7 @@ func (h *Handler) getUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) disableUser(w http.ResponseWriter, r *http.Request) {
-	h.setUserDisabled(w, r, true)
+	h.setUserDisabledWithBody(w, r, true)
 }
 
 func (h *Handler) enableUser(w http.ResponseWriter, r *http.Request) {
@@ -145,6 +158,8 @@ func (h *Handler) setUserDisabled(w http.ResponseWriter, r *http.Request, disabl
 
 type updateAdminUserRequest struct {
 	Role                *string         `json:"role,omitempty"`
+	Username            *string         `json:"username,omitempty"`
+	Email               *string         `json:"email,omitempty"`
 	ProjectLimit        json.RawMessage `json:"project_limit,omitempty"`
 	ProjectLimitDefault *bool           `json:"project_limit_default,omitempty"`
 }
@@ -164,7 +179,7 @@ func (h *Handler) updateAdminUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	input := service.UpdateAdminUserInput{Role: req.Role}
+	input := service.UpdateAdminUserInput{Role: req.Role, Username: req.Username, Email: req.Email}
 	if len(req.ProjectLimit) > 0 {
 		input.ProjectLimitSet = true
 		if strings.TrimSpace(string(req.ProjectLimit)) != "null" {
