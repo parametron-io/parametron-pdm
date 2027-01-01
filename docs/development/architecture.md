@@ -418,7 +418,19 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   without explicit `--force` (atomic swap aside), leaves targets untouched on
   failure with restartable staging cleanup, and records audit evidence
   (`restore.completed` in restored DB plus JSONL sidecars; backup receipts
-  beside the backup) without mutating the source during backup. See
+  beside the backup) without mutating the source during backup. The online
+  backup path (`CreateOnline`, [ADR
+  0071](../decisions/0071-online-consistent-hybrid-backups.md),
+  [Online Backup](online-backup.md)) pins a SQLite read snapshot and captures
+  Git refs under a short barrier whose shared side covers only branch/tag
+  `update-ref` (never database waiters, repository create/clone/fetch or
+  lifecycle deletion), disables Git auto-GC for every PDM command, copies only
+  needed top-level Git metadata plus finished objects and the snapshot object
+  closure (skipping `*.lock`/vanished files, batched `cat-file --batch` tree
+  reads), keeps the settings lock only for the settings copy, marks/promotes
+  its 0700 staging folder, and checks free space on the nearest existing ancestor
+  up front with every full-disk error mapped to `not_enough_space` — allowing
+  normal writes/check-ins/merges/uploads during backups. See
   [ADR 0023](../decisions/0023-hybrid-backup-restore.md) and the
   [Backup/Restore Runbook](backup-restore-runbook.md).
 - **Generic executor boundary:** compiled `templates/ci.yaml` may declare

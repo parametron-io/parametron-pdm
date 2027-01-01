@@ -41,8 +41,9 @@ type CreateOptions struct {
 
 // CreateResult describes a successful backup.
 type CreateResult struct {
-	BackupDir string   `json:"backup_dir"`
-	Manifest  Manifest `json:"manifest"`
+	BackupDir       string        `json:"backup_dir"`
+	Manifest        Manifest      `json:"manifest"`
+	BarrierDuration time.Duration `json:"-"`
 }
 
 // VerifyOptions carries operator backup verification inputs.
@@ -485,6 +486,9 @@ func copyBareRepository(ctx context.Context, sourceDir, backupDir, relativeRepoP
 	files := make([]FileInventory, 0)
 	err = filepath.WalkDir(sourceDir, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
+			if os.IsNotExist(walkErr) {
+				return nil
+			}
 			return walkErr
 		}
 		if path == sourceDir {
@@ -501,6 +505,12 @@ func copyBareRepository(ctx context.Context, sourceDir, backupDir, relativeRepoP
 		if entry.Type()&os.ModeSymlink != 0 {
 			return backupError("backup_invalid_source", "git repository contains symlink", withDetail("path", relativeSlash))
 		}
+		if shouldSkipRepoCopyName(entry.Name()) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		dest := filepath.Join(destRoot, relative)
 		if entry.IsDir() {
 			if err := os.MkdirAll(dest, 0o755); err != nil {
@@ -514,10 +524,16 @@ func copyBareRepository(ctx context.Context, sourceDir, backupDir, relativeRepoP
 		}
 		sourceInfo, err := entry.Info()
 		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
 			return err
 		}
 		sourceFile, err := os.Open(path)
 		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
 			return err
 		}
 		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
@@ -536,11 +552,15 @@ func copyBareRepository(ctx context.Context, sourceDir, backupDir, relativeRepoP
 			copyErr = targetFile.Sync()
 		}
 		closeErr := targetFile.Close()
-		if copyErr != nil {
+		if copyErr != nil || closeErr != nil {
+			_ = os.Remove(dest)
+			if copyErr == nil {
+				copyErr = closeErr
+			}
+			if os.IsNotExist(copyErr) {
+				return nil
+			}
 			return copyErr
-		}
-		if closeErr != nil {
-			return closeErr
 		}
 		if written != sourceInfo.Size() {
 			return backupError("backup_invalid_source", "git file copy size mismatch", withDetail("path", relativeSlash))

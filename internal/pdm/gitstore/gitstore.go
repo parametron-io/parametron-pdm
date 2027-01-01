@@ -53,11 +53,19 @@ func initBareAtPath(ctx context.Context, path, parentDir, defaultBranch string) 
 	}
 
 	command := exec.CommandContext(ctx, "git", "init", "--bare", "--initial-branch="+defaultBranch, path)
-	command.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	command.Env = gitNoGCEnv()
 	output, err := command.CombinedOutput()
 	if err != nil {
 		_ = os.RemoveAll(path)
 		return "", fmt.Errorf("git init --bare: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	if _, err := runGit(ctx, path, nil, nil, "config", "gc.auto", "0"); err != nil {
+		_ = os.RemoveAll(path)
+		return "", fmt.Errorf("configure git no-gc: %w", err)
+	}
+	if _, err := runGit(ctx, path, nil, nil, "config", "maintenance.auto", "false"); err != nil {
+		_ = os.RemoveAll(path)
+		return "", fmt.Errorf("configure git no-maintenance: %w", err)
 	}
 	return path, nil
 }

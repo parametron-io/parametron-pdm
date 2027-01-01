@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"time"
 
 	"parametron/internal/pdm/audit"
+	"parametron/internal/pdm/backuppin"
 	"parametron/internal/pdm/gitstore"
 	"parametron/internal/pdm/model"
 	"parametron/internal/pdm/objstore"
@@ -162,6 +164,11 @@ func (s *Service) RunRecovery(ctx context.Context, opts RecoveryOptions) (Recove
 	referenced, err := s.store.ListReferencedObjectSHAs(ctx)
 	if err != nil {
 		return result, err
+	}
+	// An online backup pins objects from just before its snapshot; skip the
+	// orphan delete step while it runs, leaving the rest of recovery intact.
+	if backuppin.Active(filepath.Dir(s.gitRoot)) {
+		return result, nil
 	}
 	objects, err := s.objects.List(ctx)
 	if err != nil {

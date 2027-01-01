@@ -35,11 +35,19 @@ func CloneBare(ctx context.Context, gitRoot string, repoID int64, sourceDir stri
 		return "", fmt.Errorf("create git root: %w", err)
 	}
 	command := exec.CommandContext(ctx, "git", "clone", "--bare", "--no-hardlinks", sourceDir, target)
-	command.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	command.Env = gitNoGCEnv()
 	output, err := command.CombinedOutput()
 	if err != nil {
 		_ = os.RemoveAll(target)
 		return "", fmt.Errorf("git clone --bare: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	if _, err := runGit(ctx, target, nil, nil, "config", "gc.auto", "0"); err != nil {
+		_ = os.RemoveAll(target)
+		return "", fmt.Errorf("configure cloned git no-gc: %w", err)
+	}
+	if _, err := runGit(ctx, target, nil, nil, "config", "maintenance.auto", "false"); err != nil {
+		_ = os.RemoveAll(target)
+		return "", fmt.Errorf("configure cloned git no-maintenance: %w", err)
 	}
 	_ = runRemoveRemote(ctx, target, "origin")
 	return target, nil
@@ -131,6 +139,8 @@ func CreateTag(ctx context.Context, repoDir, name, commit, expectedOld string) e
 	} else if !gitObjectIDPattern.MatchString(expected) {
 		return fmt.Errorf("invalid expected tag object id %q", expectedOld)
 	}
+	release := lockRepoRefs(repoDir)
+	defer release()
 	_, err := runGit(ctx, repoDir, nil, nil, "update-ref", "refs/tags/"+name, commit, expected)
 	return err
 }
@@ -143,6 +153,8 @@ func DeleteTagCAS(ctx context.Context, repoDir, name, expectedCommit string) err
 	if !gitObjectIDPattern.MatchString(expectedCommit) {
 		return fmt.Errorf("invalid expected tag commit id %q", expectedCommit)
 	}
+	release := lockRepoRefs(repoDir)
+	defer release()
 	_, err := runGit(ctx, repoDir, nil, nil, "update-ref", "-d", "refs/tags/"+name, expectedCommit)
 	return err
 }

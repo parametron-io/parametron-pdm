@@ -62,10 +62,9 @@ func runGit(ctx context.Context, repoDir string, extraEnv []string, stdin []byte
 }
 
 func runGitStream(ctx context.Context, repoDir string, extraEnv []string, stdin io.Reader, args ...string) (gitResult, error) {
-	commandArgs := append([]string{"--git-dir", repoDir}, args...)
+	commandArgs := append([]string{"--git-dir", repoDir}, gitNoGCArgs(args...)...)
 	command := exec.CommandContext(ctx, "git", commandArgs...)
-	command.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
-	command.Env = append(command.Env, extraEnv...)
+	command.Env = gitNoGCEnv(extraEnv...)
 	if stdin != nil {
 		command.Stdin = stdin
 	}
@@ -232,7 +231,7 @@ func treeFileContentIdentity(blobContent []byte) (string, int64) {
 
 func streamTreeFileIdentity(ctx context.Context, repoDir, oid string) (string, int64, error) {
 	command := exec.CommandContext(ctx, "git", "--git-dir", repoDir, "cat-file", "blob", oid)
-	command.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	command.Env = gitNoGCEnv()
 	stdout, err := command.StdoutPipe()
 	if err != nil {
 		return "", 0, err
@@ -666,6 +665,8 @@ func UpdateRefCAS(ctx context.Context, repoDir, branch, newCommit, expectedOld s
 	} else if !gitObjectIDPattern.MatchString(expected) {
 		return fmt.Errorf("invalid expected commit id %q", expectedOld)
 	}
+	release := lockRepoRefs(repoDir)
+	defer release()
 	_, err := runGit(ctx, repoDir, nil, nil, "update-ref", "refs/heads/"+branch, newCommit, expected)
 	return err
 }
@@ -753,6 +754,8 @@ func DeleteRefCAS(ctx context.Context, repoDir, branch, expectedCommit string) e
 	if !gitObjectIDPattern.MatchString(expectedCommit) {
 		return fmt.Errorf("invalid expected commit id %q", expectedCommit)
 	}
+	release := lockRepoRefs(repoDir)
+	defer release()
 	_, err := runGit(ctx, repoDir, nil, nil, "update-ref", "-d", "refs/heads/"+branch, expectedCommit)
 	return err
 }
