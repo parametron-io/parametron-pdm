@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -41,7 +42,12 @@ func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) authMe(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, requestActor(r))
+	me, err := h.service.GetAuthMe(r.Context(), requestActor(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, me)
 }
 
 func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
@@ -135,6 +141,54 @@ func (h *Handler) setUserDisabled(w http.ResponseWriter, r *http.Request, disabl
 		return
 	}
 	writeJSON(w, http.StatusOK, user)
+}
+
+type updateAdminUserRequest struct {
+	Role                *string         `json:"role,omitempty"`
+	ProjectLimit        json.RawMessage `json:"project_limit,omitempty"`
+	ProjectLimitDefault *bool           `json:"project_limit_default,omitempty"`
+}
+
+func (h *Handler) updateAdminUser(w http.ResponseWriter, r *http.Request) {
+	if !requestActor(r).IsInstanceAdmin {
+		writeServiceError(w, model.ErrForbidden)
+		return
+	}
+	userID, ok := parseUserID(r)
+	if !ok {
+		writeServiceError(w, model.ErrUserNotFound)
+		return
+	}
+	var req updateAdminUserRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	input := service.UpdateAdminUserInput{Role: req.Role}
+	if len(req.ProjectLimit) > 0 {
+		input.ProjectLimitSet = true
+		if strings.TrimSpace(string(req.ProjectLimit)) != "null" {
+			var limit int64
+			if err := json.Unmarshal(req.ProjectLimit, &limit); err != nil || limit < 1 {
+				writeError(w, http.StatusBadRequest, "invalid_request", "project_limit must be 1 or more, or null for no limit")
+				return
+			}
+			input.ProjectLimit = &limit
+		}
+	}
+	if req.ProjectLimitDefault != nil {
+		if !*req.ProjectLimitDefault {
+			writeError(w, http.StatusBadRequest, "invalid_request", "project_limit_default must be true when provided")
+			return
+		}
+		input.ProjectLimitDefault = true
+	}
+	result, err := h.service.UpdateAdminUser(r.Context(), requestActor(r), userID, input, requestMeta(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (h *Handler) listProjectUsers(w http.ResponseWriter, r *http.Request) {

@@ -89,8 +89,9 @@ func (s *Store) CreateForkRepository(ctx context.Context, params CreateForkRepos
 	var projectID int64
 	var projectVisibility string
 	var storageQuota sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT id, visibility, storage_quota_bytes FROM projects WHERE slug = ? AND deleted_at IS NULL`, params.ProjectSlug).
-		Scan(&projectID, &projectVisibility, &storageQuota); err != nil {
+	var maxRepositories sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT id, visibility, storage_quota_bytes, max_repositories FROM projects WHERE slug = ? AND deleted_at IS NULL`, params.ProjectSlug).
+		Scan(&projectID, &projectVisibility, &storageQuota, &maxRepositories); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return model.Repository{}, model.ErrNotFound
 		}
@@ -98,6 +99,21 @@ func (s *Store) CreateForkRepository(ctx context.Context, params CreateForkRepos
 	}
 	if err := model.ValidateVisibilityCeiling(model.Visibility(projectVisibility), params.Visibility); err != nil {
 		return model.Repository{}, err
+	}
+	if maxRepositories.Valid {
+		var count int64
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM repositories
+			 WHERE project_id = ? AND is_config_repo = 0 AND deleted_at IS NULL`, projectID,
+		).Scan(&count); err != nil {
+			return model.Repository{}, fmt.Errorf("count fork project repositories: %w", err)
+		}
+		if count >= maxRepositories.Int64 {
+			return model.Repository{}, model.NewErrorWithDetails(
+				"repository_limit_reached", "project repository creation limit reached",
+				map[string]any{"limit": maxRepositories.Int64},
+			)
+		}
 	}
 	exists, err := repositorySlugExists(ctx, tx, projectID, params.Slug)
 	if err != nil {

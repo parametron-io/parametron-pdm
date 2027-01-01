@@ -17,6 +17,11 @@ company:
 defaults:
   project:
     approvals: 1
+    storage_limit_gb: 20
+    max_repositories: 50
+  user:
+    role: member
+    max_projects: 5
 ```
 
 - `version` must be `1`.
@@ -27,6 +32,13 @@ defaults:
   JPEG and at most 1 MiB; width and height are checked from the header before
   decoding and more than 4096 pixels in either dimension is refused.
 - `defaults.project.approvals` is `0`–`3`.
+- `defaults.project.storage_limit_gb` (default `20`) and
+  `defaults.project.max_repositories` (default `50`) and
+  `defaults.user.max_projects` (default `5`) each accept `1` or more, or
+  `none` for no limit. Empty values and `null` are rejected; JSON requests keep
+  `null` for no limit. `1` GB is `1024^3` bytes. `defaults.user.role` is
+  `member` (default) or `manager`. All four new keys are optional; a file
+  without them uses the built-in values above.
 - Unknown keys and wrong values are rejected.
 
 ## Storage and history
@@ -57,8 +69,21 @@ PDM caches the last valid settings in memory:
 
 New projects copy `defaults.project.approvals` into `approval.needed` of
 `workflows/repo-lifecycle.yaml` in their `.parametron` configuration
-repository. Existing projects are never changed. With approvals `1` the default
-template files are byte-identical to the previous defaults.
+repository, copy `defaults.project.storage_limit_gb` (converted to bytes) into
+`storage_quota_bytes`, and copy `defaults.project.max_repositories` into the
+project's repository limit. Existing projects are never changed by later
+default changes and keep their existing quota and repository limit (projects
+created before this setting existed have no repository limit). With approvals
+`1` the default template files are byte-identical to the previous defaults.
+
+## User defaults and server roles
+
+New users receive `defaults.user.role` (`member` or `manager`) unless an admin
+sets `role` explicitly; `isInstanceAdmin` always agrees with `role == admin`.
+Managers may create projects up to their own `project_limit` or otherwise
+`defaults.user.max_projects`; members cannot create projects; admins may create
+projects without limit. See
+[ADR 0064](../decisions/0064-server-roles-and-limits.md).
 
 ## Backup and restore
 

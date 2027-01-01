@@ -18,6 +18,7 @@ type CreateUserAccountParams struct {
 	Email           string
 	PasswordHash    string
 	IsInstanceAdmin bool
+	Role            model.Role
 	ActorID         int64
 	Origin          audit.Origin
 	IPAddress       string
@@ -26,18 +27,26 @@ type CreateUserAccountParams struct {
 
 func scanUserRow(row scanner) (model.User, error) {
 	var user model.User
-	var isAdmin int
+	var isAdmin, projectLimitOwn int
+	var role string
 	var disabledAt sql.NullString
-	if err := row.Scan(&user.ID, &user.Username, &user.Email, &isAdmin, &disabledAt, &user.CreatedAt); err != nil {
+	var projectLimit sql.NullInt64
+	if err := row.Scan(&user.ID, &user.Username, &user.Email, &isAdmin, &role, &projectLimit, &projectLimitOwn, &disabledAt, &user.CreatedAt); err != nil {
 		return model.User{}, err
 	}
-	user.IsInstanceAdmin = isAdmin != 0
+	user.Role = model.Role(role)
+	user.IsInstanceAdmin = user.Role == model.RoleAdmin
 	user.Disabled = disabledAt.Valid
+	if projectLimit.Valid {
+		value := projectLimit.Int64
+		user.ProjectLimit = &value
+	}
+	user.ProjectLimitOwn = projectLimitOwn != 0
 	return user, nil
 }
 
 func selectUserColumns() string {
-	return `id, username, email, is_instance_admin, disabled_at, created_at`
+	return `id, username, email, is_instance_admin, role, project_limit, project_limit_own, disabled_at, created_at`
 }
 
 // CreateUserAccount inserts a login-capable user with a password hash and
@@ -62,9 +71,23 @@ func (s *Store) CreateUserAccount(ctx context.Context, params CreateUserAccountP
 	if origin == "" {
 		origin = audit.OriginAPI
 	}
-	admin := 0
-	if params.IsInstanceAdmin {
-		admin = 1
+	role := params.Role
+	if role == "" {
+		if params.IsInstanceAdmin {
+			role = model.RoleAdmin
+		} else {
+			role = model.RoleMember
+		}
+	}
+	if err := model.ValidateRole(role); err != nil {
+		return model.User{}, err
+	}
+	if (role == model.RoleAdmin) != params.IsInstanceAdmin {
+		return model.User{}, model.NewError("invalid_request", "role and is_instance_admin must agree")
+	}
+	isAdmin := 0
+	if role == model.RoleAdmin {
+		isAdmin = 1
 	}
 	createdAt := formatTimestamp(now)
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -73,8 +96,8 @@ func (s *Store) CreateUserAccount(ctx context.Context, params CreateUserAccountP
 	}
 	defer func() { _ = tx.Rollback() }()
 	result, err := tx.ExecContext(ctx,
-		`INSERT INTO users (username, email, password_hash, is_instance_admin, disabled_at, created_at)
-		 VALUES (?, ?, ?, ?, NULL, ?)`, username, email, params.PasswordHash, admin, createdAt,
+		`INSERT INTO users (username, email, password_hash, is_instance_admin, role, disabled_at, created_at)
+		 VALUES (?, ?, ?, ?, ?, NULL, ?)`, username, email, params.PasswordHash, isAdmin, string(role), createdAt,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -93,13 +116,13 @@ func (s *Store) CreateUserAccount(ctx context.Context, params CreateUserAccountP
 		Origin:    origin,
 		IPAddress: params.IPAddress,
 		Metadata: map[string]any{
-			"userId": id, "username": username, "isInstanceAdmin": params.IsInstanceAdmin,
+			"userId": id, "username": username, "isInstanceAdmin": role == model.RoleAdmin, "role": string(role),
 		},
 		CreatedAt: now,
 	}); err != nil {
 		return model.User{}, err
 	}
-	if params.IsInstanceAdmin {
+	if role == model.RoleAdmin {
 		if err := markSetupCompletedIfAdminExistsTx(ctx, tx, now); err != nil {
 			return model.User{}, err
 		}
@@ -108,7 +131,7 @@ func (s *Store) CreateUserAccount(ctx context.Context, params CreateUserAccountP
 		return model.User{}, fmt.Errorf("commit user creation: %w", err)
 	}
 	return model.User{
-		ID: id, Username: username, Email: email, IsInstanceAdmin: params.IsInstanceAdmin, CreatedAt: createdAt,
+		ID: id, Username: username, Email: email, IsInstanceAdmin: role == model.RoleAdmin, Role: role, CreatedAt: createdAt,
 	}, nil
 }
 
@@ -132,15 +155,24 @@ func (s *Store) GetUserCredentialsByIdentifier(ctx context.Context, identifier s
 	for _, query := range queries {
 		row := s.db.QueryRowContext(ctx, query, identifier)
 		var credentials UserCredentials
-		var isAdmin int
+		var isAdmin, projectLimitOwn int
+		var role string
 		var disabledAt sql.NullString
-		if err := row.Scan(&credentials.User.ID, &credentials.User.Username, &credentials.User.Email, &isAdmin, &disabledAt, &credentials.User.CreatedAt, &credentials.PasswordHash); err != nil {
+		var projectLimit sql.NullInt64
+		if err := row.Scan(&credentials.User.ID, &credentials.User.Username, &credentials.User.Email, &isAdmin, &role,
+			&projectLimit, &projectLimitOwn, &disabledAt, &credentials.User.CreatedAt, &credentials.PasswordHash); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}
 			return UserCredentials{}, fmt.Errorf("load user credentials: %w", err)
 		}
-		credentials.User.IsInstanceAdmin = isAdmin != 0
+		credentials.User.Role = model.Role(role)
+		credentials.User.IsInstanceAdmin = credentials.User.Role == model.RoleAdmin
+		if projectLimit.Valid {
+			value := projectLimit.Int64
+			credentials.User.ProjectLimit = &value
+		}
+		credentials.User.ProjectLimitOwn = projectLimitOwn != 0
 		credentials.User.Disabled = disabledAt.Valid
 		return credentials, nil
 	}
@@ -186,7 +218,7 @@ func (s *Store) ListUsers(ctx context.Context, limit, offset int) ([]model.User,
 // deterministic ascending user id order.
 func (s *Store) ListProjectUsers(ctx context.Context, projectID int64) ([]model.User, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT DISTINCT u.id, u.username, u.email, u.is_instance_admin, u.disabled_at, u.created_at
+		`SELECT DISTINCT u.id, u.username, u.email, u.is_instance_admin, u.role, u.project_limit, u.project_limit_own, u.disabled_at, u.created_at
 		 FROM users u
 		 WHERE u.id = (SELECT owner_id FROM projects WHERE id = ?)
 		    OR u.id IN (SELECT user_id FROM project_team_members WHERE project_id = ?)
@@ -259,7 +291,11 @@ func (s *Store) SetUserDisabled(ctx context.Context, params SetUserDisabledParam
 		}
 		if target.IsInstanceAdmin {
 			var activeAdmins int
-			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE is_instance_admin = 1 AND disabled_at IS NULL`).Scan(&activeAdmins); err != nil {
+			if err := tx.QueryRowContext(ctx,
+				`SELECT COUNT(*) FROM users
+				 WHERE role = 'admin' AND disabled_at IS NULL
+				   AND NOT (lower(username) = 'admin' AND password_hash = '')`,
+			).Scan(&activeAdmins); err != nil {
 				return model.User{}, fmt.Errorf("count active instance admins: %w", err)
 			}
 			if activeAdmins <= 1 {
@@ -397,16 +433,18 @@ func (s *Store) AuthenticateSession(ctx context.Context, tokenHash string, now t
 	}
 	row := s.db.QueryRowContext(ctx,
 		`SELECT s.id, s.expires_at, s.revoked_at,
-		        u.id, u.username, u.email, u.is_instance_admin, u.disabled_at, u.created_at
+		        u.id, u.username, u.email, u.is_instance_admin, u.role, u.project_limit, u.project_limit_own, u.disabled_at, u.created_at
 		 FROM user_sessions s JOIN users u ON u.id = s.user_id
 		 WHERE s.token_hash = ?`, tokenHash)
 	var sessionID int64
 	var expiresAt string
 	var revokedAt, disabledAt sql.NullString
 	var user model.User
-	var isAdmin int
+	var isAdmin, projectLimitOwn int
+	var role string
+	var projectLimit sql.NullInt64
 	if err := row.Scan(&sessionID, &expiresAt, &revokedAt,
-		&user.ID, &user.Username, &user.Email, &isAdmin, &disabledAt, &user.CreatedAt); err != nil {
+		&user.ID, &user.Username, &user.Email, &isAdmin, &role, &projectLimit, &projectLimitOwn, &disabledAt, &user.CreatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return model.User{}, 0, model.ErrNotFound
 		}
@@ -419,7 +457,13 @@ func (s *Store) AuthenticateSession(ctx context.Context, tokenHash string, now t
 	if err != nil || !expiry.After(now) {
 		return model.User{}, 0, model.ErrNotFound
 	}
-	user.IsInstanceAdmin = isAdmin != 0
+	user.Role = model.Role(role)
+	user.IsInstanceAdmin = user.Role == model.RoleAdmin
+	if projectLimit.Valid {
+		value := projectLimit.Int64
+		user.ProjectLimit = &value
+	}
+	user.ProjectLimitOwn = projectLimitOwn != 0
 	_, _ = s.db.ExecContext(ctx, `UPDATE user_sessions SET last_used_at = ? WHERE id = ?`, formatTimestamp(now), sessionID)
 	return user, sessionID, nil
 }
@@ -684,15 +728,17 @@ func (s *Store) AuthenticateAPIToken(ctx context.Context, tokenHash string, now 
 	}
 	row := s.db.QueryRowContext(ctx,
 		`SELECT t.id, t.expires_at, t.revoked_at,
-		        u.id, u.username, u.email, u.is_instance_admin, u.disabled_at, u.created_at
+		        u.id, u.username, u.email, u.is_instance_admin, u.role, u.project_limit, u.project_limit_own, u.disabled_at, u.created_at
 		 FROM user_api_tokens t JOIN users u ON u.id = t.user_id
 		 WHERE t.token_hash = ?`, tokenHash)
 	var tokenID int64
 	var expiresAt, revokedAt, disabledAt sql.NullString
 	var user model.User
-	var isAdmin int
+	var isAdmin, projectLimitOwn int
+	var role string
+	var projectLimit sql.NullInt64
 	if err := row.Scan(&tokenID, &expiresAt, &revokedAt,
-		&user.ID, &user.Username, &user.Email, &isAdmin, &disabledAt, &user.CreatedAt); err != nil {
+		&user.ID, &user.Username, &user.Email, &isAdmin, &role, &projectLimit, &projectLimitOwn, &disabledAt, &user.CreatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return model.User{}, 0, model.ErrNotFound
 		}
@@ -704,7 +750,13 @@ func (s *Store) AuthenticateAPIToken(ctx context.Context, tokenHash string, now 
 	if expires, ok := parseOptionalTimestamp(expiresAt); ok && !expires.After(now) {
 		return model.User{}, 0, model.ErrNotFound
 	}
-	user.IsInstanceAdmin = isAdmin != 0
+	user.Role = model.Role(role)
+	user.IsInstanceAdmin = user.Role == model.RoleAdmin
+	if projectLimit.Valid {
+		value := projectLimit.Int64
+		user.ProjectLimit = &value
+	}
+	user.ProjectLimitOwn = projectLimitOwn != 0
 	_, _ = s.db.ExecContext(ctx, `UPDATE user_api_tokens SET last_used_at = ? WHERE id = ?`, formatTimestamp(now), tokenID)
 	return user, tokenID, nil
 }

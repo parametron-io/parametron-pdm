@@ -49,7 +49,7 @@ func TestWorkItemAttachmentsUploadDownloadQuotaGCAndFilters(t *testing.T) {
 		t.Fatalf("CreateIssue: %v", err)
 	}
 	quota := int64(1024 * 1024)
-	if _, err := fx.service.UpdateProjectStorageQuota(ctx, owner, "work", &quota, apiMeta()); err != nil {
+	if _, err := fx.service.UpdateProjectStorageQuota(ctx, fx.user, "work", &quota, apiMeta()); err != nil {
 		t.Fatalf("UpdateProjectStorageQuota: %v", err)
 	}
 	contentA := []byte("spec attachment content\n")
@@ -298,7 +298,7 @@ func TestWorkItemAttachmentsUploadDownloadQuotaGCAndFilters(t *testing.T) {
 }
 
 func TestWorkItemAttachmentQuotaRejectionAndAudit(t *testing.T) {
-	fx, owner, alice, _, _, repo := workItemFixture(t)
+	fx, _, alice, _, _, repo := workItemFixture(t)
 	ctx := context.Background()
 	if _, err := fx.service.CreateIssue(ctx, alice, repo.ID, service.CreateIssueInput{IssueType: "defect", Title: "Quota issue"}, apiMeta()); err != nil {
 		t.Fatalf("CreateIssue: %v", err)
@@ -306,7 +306,7 @@ func TestWorkItemAttachmentQuotaRejectionAndAudit(t *testing.T) {
 	content := []byte("quota attachment content\n")
 	digest := attachmentDigest(content)
 	quota := int64(len(content))
-	if _, err := fx.service.UpdateProjectStorageQuota(ctx, owner, "work", &quota, apiMeta()); err != nil {
+	if _, err := fx.service.UpdateProjectStorageQuota(ctx, fx.user, "work", &quota, apiMeta()); err != nil {
 		t.Fatalf("UpdateProjectStorageQuota: %v", err)
 	}
 	uploadAttachmentViaTarget(t, fx, alice, repo.ID, 1, service.AddWorkItemAttachmentInput{

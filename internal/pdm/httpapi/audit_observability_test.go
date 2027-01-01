@@ -21,7 +21,7 @@ func TestAuditEventsJSONLExportFiltersAuthorizationAndHeaders(t *testing.T) {
 		return user, ok
 	})
 	ctx := context.Background()
-	owner, err := env.st.CreateUser(ctx, "owner", "owner@example.test", false)
+	owner, err := env.st.CreateUserWithRole(ctx, "owner", "owner@example.test", model.RoleManager)
 	if err != nil {
 		t.Fatalf("CreateUser owner: %v", err)
 	}
@@ -180,7 +180,7 @@ func TestNotificationObservabilityHTTPFiltersPaginationRedactionAndRBAC(t *testi
 		return user, ok
 	})
 	ctx := context.Background()
-	owner, err := env.st.CreateUser(ctx, "owner", "owner@example.test", false)
+	owner, err := env.st.CreateUserWithRole(ctx, "owner", "owner@example.test", model.RoleManager)
 	if err != nil {
 		t.Fatalf("CreateUser owner: %v", err)
 	}

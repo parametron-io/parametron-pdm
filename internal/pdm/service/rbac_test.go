@@ -16,7 +16,7 @@ import (
 
 func rbacUser(t *testing.T, fx fixture, username string) model.User {
 	t.Helper()
-	user, err := fx.store.CreateUser(context.Background(), username, username+"@example.test", false)
+	user, err := fx.store.CreateUserWithRole(context.Background(), username, username+"@example.test", model.RoleManager)
 	if err != nil {
 		t.Fatalf("CreateUser(%s): %v", username, err)
 	}

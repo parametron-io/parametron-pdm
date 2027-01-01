@@ -864,11 +864,19 @@ curl -sS -X PATCH -H "$AUTH" -H 'Content-Type: application/json' \
   http://127.0.0.1:8080/api/v1/projects/customer-a/storage-quota
 ```
 
-Quota reads require project visibility + `repo:read`; updates require
-`repo:admin`. Shrinking below current usage is allowed (existing content remains
-readable, new distinct content is rejected until usage fits). Pending upload
-targets and check-in intents hold one-hour reservations; failed/expired
-operations and recovery cleanup never corrupt derived usage.
+Quota reads require project visibility + `repo:read`; updates require the
+server `admin` role (project owners cannot change their project quota).
+Shrinking below current usage is allowed (existing content remains readable,
+new distinct content is rejected until usage fits). Pending upload targets and
+check-in intents hold one-hour reservations; failed/expired operations and
+recovery cleanup never corrupt derived usage.
+
+New projects copy `defaults.project.storage_limit_gb` (default 20 GiB) and
+`defaults.project.max_repositories` (default 50) at creation; existing
+projects are unchanged. Server user roles (`admin`, `manager`, `member`) and
+per-manager project limits are described in
+[Server-Wide Settings](server-settings.md) and
+[ADR 0064](../decisions/0064-server-roles-and-limits.md).
 
 ### Engine Record Packages and Normalized Record Queries
 

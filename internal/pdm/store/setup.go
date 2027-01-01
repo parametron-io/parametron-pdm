@@ -140,8 +140,8 @@ func (s *Store) CompleteInitialSetup(ctx context.Context, params CompleteInitial
 	createdAt := formatTimestamp(now)
 	expiresAt := formatTimestamp(params.ExpiresAt)
 	result, err := tx.ExecContext(ctx,
-		`INSERT INTO users (username, email, password_hash, is_instance_admin, disabled_at, created_at)
-		 VALUES (?, ?, ?, 1, NULL, ?)`, username, email, params.PasswordHash, createdAt,
+		`INSERT INTO users (username, email, password_hash, is_instance_admin, role, disabled_at, created_at)
+		 VALUES (?, ?, ?, 1, ?, NULL, ?)`, username, email, params.PasswordHash, string(model.RoleAdmin), createdAt,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -219,6 +219,6 @@ func (s *Store) CompleteInitialSetup(ctx context.Context, params CompleteInitial
 		return model.User{}, fmt.Errorf("commit setup: %w", err)
 	}
 	return model.User{
-		ID: userID, Username: username, Email: email, IsInstanceAdmin: true, CreatedAt: createdAt,
+		ID: userID, Username: username, Email: email, IsInstanceAdmin: true, Role: model.RoleAdmin, CreatedAt: createdAt,
 	}, nil
 }

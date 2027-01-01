@@ -172,6 +172,7 @@ func newHandler(cfg Config) (*Handler, http.Handler) {
 	mux.Handle("POST /api/v1/users", h.authenticate(http.HandlerFunc(h.createUser)))
 	mux.Handle("GET /api/v1/users", h.authenticate(http.HandlerFunc(h.listUsers)))
 	mux.Handle("GET /api/v1/users/{id}", h.authenticate(http.HandlerFunc(h.getUser)))
+	mux.Handle("PATCH /api/v1/admin/users/{id}", h.authenticate(http.HandlerFunc(h.updateAdminUser)))
 	mux.Handle("POST /api/v1/users/{id}/disable", h.authenticate(http.HandlerFunc(h.disableUser)))
 	mux.Handle("POST /api/v1/users/{id}/enable", h.authenticate(http.HandlerFunc(h.enableUser)))
 	mux.Handle("GET /api/v1/projects/{project}/users", h.authenticate(http.HandlerFunc(h.listProjectUsers)))
@@ -420,10 +421,11 @@ func (h *Handler) healthz(w http.ResponseWriter, r *http.Request) {
 }
 
 type createProjectRequest struct {
-	Slug              string `json:"slug"`
-	Name              string `json:"name"`
-	Visibility        string `json:"visibility"`
-	StorageQuotaBytes *int64 `json:"storage_quota_bytes,omitempty"`
+	Slug              string          `json:"slug"`
+	Name              string          `json:"name"`
+	Visibility        string          `json:"visibility"`
+	StorageQuotaBytes json.RawMessage `json:"storage_quota_bytes"`
+	OwnerID           *int64          `json:"owner_id"`
 }
 
 type createRepositoryRequest struct {
@@ -455,12 +457,27 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	project, err := h.service.CreateProject(r.Context(), requestActor(r), service.CreateProjectInput{
-		Slug:              req.Slug,
-		Name:              req.Name,
-		Visibility:        req.Visibility,
-		StorageQuotaBytes: req.StorageQuotaBytes,
-	}, requestMeta(r))
+	input := service.CreateProjectInput{
+		Slug:       req.Slug,
+		Name:       req.Name,
+		Visibility: req.Visibility,
+		OwnerID:    req.OwnerID,
+	}
+	if len(req.StorageQuotaBytes) > 0 {
+		input.StorageQuotaSet = true
+		if strings.TrimSpace(string(req.StorageQuotaBytes)) != "null" {
+			var parsed int64
+			if err := json.Unmarshal(req.StorageQuotaBytes, &parsed); err != nil || parsed < 0 {
+				if requestActor(r).IsInstanceAdmin {
+					writeError(w, http.StatusBadRequest, "invalid_request", "storage_quota_bytes must be null or a non-negative integer")
+					return
+				}
+			} else {
+				input.StorageQuotaBytes = &parsed
+			}
+		}
+	}
+	project, err := h.service.CreateProject(r.Context(), requestActor(r), input, requestMeta(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -1143,7 +1160,7 @@ func statusForCode(code string) int {
 		"invalid_attachment_path", "invalid_attachment_type", "invalid_attachment_size",
 		"confirmation_required":
 		return http.StatusBadRequest
-	case "forbidden", "invalid_presigned_url", "fork_visibility_exceeds_source", "cors_origin_not_allowed", "runner_revoked", "invalid_setup_code":
+	case "forbidden", "invalid_presigned_url", "fork_visibility_exceeds_source", "cors_origin_not_allowed", "runner_revoked", "invalid_setup_code", "project_create_forbidden":
 		return http.StatusForbidden
 	case "request_too_large", "attachment_too_large":
 		return http.StatusRequestEntityTooLarge
@@ -1171,7 +1188,7 @@ func statusForCode(code string) int {
 		"user_exists", "runner_exists", "runner_not_online", "join_key_used",
 		"attachment_exists", "attachment_object_missing",
 		"force_required", "config_repo_protected", "project_archived", "repository_archived", "repository_read_only", "merge_in_progress",
-		"setup_already_done",
+		"setup_already_done", "project_limit_reached", "repository_limit_reached", "user_disabled", "server_account",
 		"repository_has_active_locks", "repository_has_active_jobs", "repository_has_open_pull_requests",
 		"project_has_active_locks", "project_has_active_jobs", "project_has_open_pull_requests":
 		return http.StatusConflict
