@@ -159,6 +159,7 @@ func run(args []string) error {
 	// logged and skipped inside RunRecovery and never block startup.
 	runInitialRecovery(ctx, pdmService)
 	pdmService.StartAdminServerChecks(ctx)
+	pdmService.StartGitSizeWorker(ctx)
 	go runRecoveryLoop(ctx, pdmService)
 	go runNotificationLoop(ctx, pdmService)
 

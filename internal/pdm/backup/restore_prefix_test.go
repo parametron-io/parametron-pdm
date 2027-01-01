@@ -24,10 +24,14 @@ func TestVerifyAndRestoreAcceptExactMigrationPrefixAndNextStartMigrates(t *testi
 	if _, err := db.ExecContext(ctx, `DROP TABLE server_setup`); err != nil {
 		t.Fatalf("drop server_setup: %v", err)
 	}
-	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version LIKE '0023_%' OR version LIKE '0024_%' OR version LIKE '0025_%' OR version LIKE '0026_%' OR version LIKE '0027_%'`); err != nil {
-		t.Fatalf("delete 0023-0027 migrations: %v", err)
+	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version LIKE '0023_%' OR version LIKE '0024_%' OR version LIKE '0025_%' OR version LIKE '0026_%' OR version LIKE '0027_%' OR version LIKE '0028_%'`); err != nil {
+		t.Fatalf("delete 0023-0028 migrations: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `
+		ALTER TABLE projects DROP COLUMN last_change_at;
+		ALTER TABLE repositories DROP COLUMN last_change_at;
+		ALTER TABLE repositories DROP COLUMN size_measure_mark;
+		ALTER TABLE repositories DROP COLUMN git_size_bytes;
 		ALTER TABLE users DROP COLUMN last_sign_in_at;
 		ALTER TABLE users DROP COLUMN must_change_password;
 		ALTER TABLE users DROP COLUMN project_limit_own;

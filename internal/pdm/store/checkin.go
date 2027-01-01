@@ -538,6 +538,9 @@ func (s *Store) FinalizeCheckin(ctx context.Context, params FinalizeCheckinParam
 	if err := releaseQuotaReservationsForObjectsTx(ctx, tx, projectID, quotaObjects); err != nil {
 		return err
 	}
+	if err := markRepositoryForSizeMeasurementTx(ctx, tx, params.RepoID, true, createdAt); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE checkin_intents SET status = 'committed', commit_sha = ?, updated_at = ?
 		 WHERE idempotency_key = ? AND status = 'prepared'`,

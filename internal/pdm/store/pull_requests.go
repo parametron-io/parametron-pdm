@@ -205,6 +205,9 @@ func (s *Store) ReleaseWorkItem(ctx context.Context, params ReleaseWorkItemParam
 			return fmt.Errorf("insert release lfs object: %w", err)
 		}
 	}
+	if err := markRepositoryForSizeMeasurementTx(ctx, tx, params.RepoID, true, updatedAt); err != nil {
+		return err
+	}
 	metadata := map[string]any{
 		"workItemId":         params.WorkItemID,
 		"number":             params.Number,

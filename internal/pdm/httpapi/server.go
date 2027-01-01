@@ -182,6 +182,10 @@ func newHandler(cfg Config) (*Handler, http.Handler) {
 	mux.Handle("PATCH /api/v1/admin/users/{id}", h.authenticate(http.HandlerFunc(h.updateAdminUser)))
 	mux.Handle("POST /api/v1/admin/users/{id}/password", h.authenticate(http.HandlerFunc(h.setAdminUserPassword)))
 	mux.Handle("POST /api/v1/admin/users/{id}/sign-out", h.authenticate(http.HandlerFunc(h.signOutAdminUser)))
+	mux.Handle("GET /api/v1/admin/projects", h.authenticate(http.HandlerFunc(h.listAdminProjects)))
+	mux.Handle("GET /api/v1/admin/projects/{project}", h.authenticate(http.HandlerFunc(h.getAdminProject)))
+	mux.Handle("PATCH /api/v1/admin/projects/{project}", h.authenticate(http.HandlerFunc(h.updateAdminProject)))
+	mux.Handle("POST /api/v1/admin/projects/{project}/repositories/{repo}/release", h.authenticate(http.HandlerFunc(h.releaseAdminProjectRepositoryLocks)))
 	mux.Handle("GET /api/v1/admin/server", h.authenticate(http.HandlerFunc(h.getAdminServer)))
 	mux.Handle("POST /api/v1/admin/server/storage/test", h.authenticate(http.HandlerFunc(h.testAdminServerStorage)))
 	mux.Handle("POST /api/v1/admin/server/email/test", h.authenticate(http.HandlerFunc(h.testAdminServerEmail)))
@@ -1204,7 +1208,7 @@ func statusForCode(code string) int {
 		"dependency_graph_not_found", "work_item_not_found", "relation_not_found",
 		"record_not_found", "record_package_not_found", "fork_source_not_found", "sync_plan_not_found",
 		"webhook_endpoint_not_found", "api_token_not_found", "runner_credential_not_found",
-		"attachment_not_found", "commit_not_found", "file_not_found":
+		"attachment_not_found", "commit_not_found", "file_not_found", "not_checked_out":
 		return http.StatusNotFound
 	case "project_exists", "repository_exists", "stale_base", "lock_conflict", "lock_not_held",
 		"idempotency_conflict", "request_hash_mismatch", "path_exists", "path_not_found",

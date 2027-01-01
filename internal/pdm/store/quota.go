@@ -524,7 +524,7 @@ func (s *Store) UpdateProjectStorageQuota(ctx context.Context, params UpdateProj
 	if params.StorageQuotaBytes != nil {
 		quotaArg = *params.StorageQuotaBytes
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE projects SET storage_quota_bytes = ? WHERE id = ?`, quotaArg, params.ProjectID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE projects SET storage_quota_bytes = ?, last_change_at = ? WHERE id = ?`, quotaArg, formatTimestamp(now), params.ProjectID); err != nil {
 		return model.Project{}, fmt.Errorf("update project quota: %w", err)
 	}
 	usedBytes := int64(0)
@@ -563,6 +563,7 @@ func (s *Store) UpdateProjectStorageQuota(ctx context.Context, params UpdateProj
 		return model.Project{}, fmt.Errorf("commit quota update: %w", err)
 	}
 	project.StorageQuotaBytes = params.StorageQuotaBytes
+	project.LastChangeAt = formatTimestamp(now)
 	return project, nil
 }
 

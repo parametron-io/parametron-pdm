@@ -307,7 +307,7 @@ func (s *Service) DeleteBranch(
 		}
 		return DeleteBranchResult{}, model.NewError("storage_failed", "delete branch failed")
 	}
-	if err := s.store.RecordAuditEvent(ctx, audit.Event{
+	if err := s.store.RecordBranchDeletedAndMarkSize(ctx, audit.Event{
 		Action:    "repo.branch_deleted",
 		ActorID:   audit.Ptr(actor.ID),
 		ScopeType: audit.ScopeRepo,
@@ -319,7 +319,7 @@ func (s *Service) DeleteBranch(
 			"previousHeadCommitSha": head,
 		},
 		CreatedAt: time.Now().UTC(),
-	}); err != nil {
+	}, repo.ID); err != nil {
 		return DeleteBranchResult{}, model.NewError("storage_failed", "record branch audit failed")
 	}
 	return DeleteBranchResult{RepoID: repo.ID, Name: name, Deleted: true, PreviousHeadCommitSHA: head}, nil

@@ -114,6 +114,7 @@ var (
 	ErrPasswordChangeRequired      = NewError("password_change_required", "password change is required before using this endpoint")
 	ErrPasswordUnchanged           = NewError("password_unchanged", "new password must differ from the current password")
 	ErrEmailNotSetUp               = NewError("email_not_set_up", "server email is not configured")
+	ErrNotCheckedOut               = NewError("not_checked_out", "no checked-out locks found for this user in the repository")
 	ErrInvalidUsername             = NewError("invalid_username", "username is invalid")
 	ErrInvalidEmail                = NewError("invalid_email", "email is invalid")
 	ErrInvalidPassword             = NewError("invalid_password", "password is invalid")
@@ -1088,6 +1089,66 @@ type AuthMe struct {
 	MinPasswordLength  int    `json:"min_password_length"`
 }
 
+// AdminProjectOwner is the owner summary of an admin project view.
+type AdminProjectOwner struct {
+	ID       int64  `json:"id"`
+	Username string `json:"username"`
+	Disabled bool   `json:"disabled"`
+}
+
+// AdminProjectSummary is one admin project list row.
+type AdminProjectSummary struct {
+	ID                  int64             `json:"id"`
+	Slug                string            `json:"slug"`
+	Name                string            `json:"name"`
+	Owner               AdminProjectOwner `json:"owner"`
+	Visibility          Visibility        `json:"visibility"`
+	Archived            bool              `json:"archived"`
+	Repositories        int64             `json:"repositories"`
+	MaxRepositories     *int64            `json:"max_repositories"`
+	StorageUsedBytes    int64             `json:"storage_used_bytes"`
+	StorageLimitBytes   *int64            `json:"storage_limit_bytes"`
+	LastChangeAt        *string           `json:"last_change_at"`
+	BlockedRepositories int64             `json:"blocked_repositories"`
+}
+
+// AdminProjectList is the admin project list response.
+type AdminProjectList struct {
+	Projects []AdminProjectSummary `json:"projects"`
+	Total    int                   `json:"total"`
+}
+
+// AdminProjectCheckedOut is one active checked-out user on a repository.
+type AdminProjectCheckedOut struct {
+	UserID   int64  `json:"user_id"`
+	User     string `json:"user"`
+	Since    string `json:"since"`
+	Disabled bool   `json:"disabled"`
+}
+
+// AdminProjectRepository is one repository row in an admin project detail.
+type AdminProjectRepository struct {
+	ID                       int64                    `json:"id"`
+	Slug                     string                   `json:"slug"`
+	Name                     string                   `json:"name"`
+	SizeBytes                int64                    `json:"size_bytes"`
+	Visibility               Visibility               `json:"visibility"`
+	VisibilityFollowsProject bool                     `json:"visibility_follows_project"`
+	MaxFileBytes             *int64                   `json:"max_file_bytes"`
+	DeleteMergedBranch       bool                     `json:"delete_merged_branch"`
+	Archived                 bool                     `json:"archived"`
+	LastChangeAt             *string                  `json:"last_change_at"`
+	CheckedOut               []AdminProjectCheckedOut `json:"checked_out"`
+}
+
+// AdminProjectDetail is the admin project detail response.
+type AdminProjectDetail struct {
+	AdminProjectSummary
+	Approvals      int                      `json:"approvals"`
+	AskAgain       bool                     `json:"ask_again"`
+	RepositoryList []AdminProjectRepository `json:"repository_list"`
+}
+
 // AdminUserSummary is one admin user list/detail account summary.
 type AdminUserSummary struct {
 	ID                 int64   `json:"id"`
@@ -1277,6 +1338,7 @@ type Project struct {
 	CreatedAt         string     `json:"createdAt"`
 
 	MaxRepositories *int64 `json:"-"`
+	LastChangeAt    string `json:"-"`
 }
 
 // ProjectStorageUsage reports authoritative project storage accounting.
@@ -1316,6 +1378,8 @@ type Repository struct {
 	ArchivedAt                *string    `json:"archivedAt,omitempty"`
 	DeletedAt                 *string    `json:"deletedAt,omitempty"`
 	CreatedAt                 string     `json:"createdAt"`
+
+	LastChangeAt string `json:"-"`
 }
 
 // RepositoryDeleteResult reports a retained (soft-deleted) repository.

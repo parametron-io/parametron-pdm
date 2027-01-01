@@ -148,11 +148,11 @@ func (s *Store) CreateForkRepository(ctx context.Context, params CreateForkRepos
 		maxFileArg = *params.MaxFileBytes
 	}
 	result, err := tx.ExecContext(ctx,
-		`INSERT INTO repositories (project_id, slug, name, description, default_branch, visibility, visibility_follows_project, max_file_bytes, delete_merged_branch, forked_from_repo_id, forked_from_label, forked_from_sha, is_config_repo, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+		`INSERT INTO repositories (project_id, slug, name, description, default_branch, visibility, visibility_follows_project, max_file_bytes, delete_merged_branch, forked_from_repo_id, forked_from_label, forked_from_sha, is_config_repo, size_measure_mark, created_at, last_change_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)`,
 		projectID, params.Slug, params.Slug, "", params.DefaultBranch, string(params.Visibility),
 		followsProject, maxFileArg, deleteMerged,
-		params.SourceRepoID, params.SourceLabel, params.SourceSHA, createdAt,
+		params.SourceRepoID, params.SourceLabel, params.SourceSHA, createdAt, createdAt,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -177,6 +177,9 @@ func (s *Store) CreateForkRepository(ctx context.Context, params CreateForkRepos
 		_ = tx.Rollback()
 		s.recordQuotaRejection(ctx, quotaInfo, params.ActorID, "", params.Origin, params.IPAddress, now)
 		return model.Repository{}, quotaInfo.err()
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE projects SET last_change_at = ? WHERE id = ?`, createdAt, projectID); err != nil {
+		return model.Repository{}, fmt.Errorf("update project last change: %w", err)
 	}
 	if beforeCommit != nil {
 		if err := beforeCommit(repoID); err != nil {
@@ -235,6 +238,7 @@ func (s *Store) CreateForkRepository(ctx context.Context, params CreateForkRepos
 		ForkedFromLabel:          params.SourceLabel,
 		ForkedFromSHA:            params.SourceSHA,
 		CreatedAt:                createdAt,
+		LastChangeAt:             createdAt,
 	}, nil
 }
 
@@ -921,6 +925,10 @@ func (s *Store) ApplyRepoSyncPlan(ctx context.Context, params ApplyRepoSyncPlanP
 	stats, err := copyRepoDurableDataTx(ctx, tx, params.SourceRepoID, params.RepoID, projectID, params.Commits, false, now)
 	if err != nil {
 		return model.RepoSyncPlan{}, err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE repositories SET size_measure_mark = size_measure_mark + 1 WHERE id = ?`, params.RepoID); err != nil {
+		return model.RepoSyncPlan{}, fmt.Errorf("mark fork for size measurement after sync: %w", err)
 	}
 	if err := audit.Record(ctx, tx, audit.Event{
 		Action:    "repo.synced",

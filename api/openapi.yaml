@@ -787,6 +787,195 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/projects:
+    get:
+      operationId: listAdminProjects
+      summary: Admin project inventory with owner, limits, storage, and blocked repositories
+      description: |-
+        Admin only. Sorted by project name ascending with total; archived projects
+        are included. storage_used_bytes is project deduplicated durable
+        file-storage usage (without .parametron and deleted repositories);
+        blocked_repositories counts repositories with active locks held by a
+        deactivated user. Lists use stored/aggregated data with no Git or object
+        storage call per row.
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Admin project list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminProjectList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden, including project owners)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/projects/{project}:
+    parameters:
+      - name: project
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: getAdminProject
+      summary: Admin project detail with approvals, repository list, and checked-out users
+      description: |-
+        Admin only. Same project summary fields plus effective approvals and
+        ask_again as currently counted, and repository_list. size_bytes combines
+        stored Git disk usage (git rev-list --disk-usage --objects --all, measured
+        by a background worker after check-in/merge/fork/branch-deletion marks)
+        with the repository's deduplicated durable file-storage bytes summed with
+        SQL for this project's repositories only (attachments, job results,
+        records, and other files are reflected immediately). A file shared by two
+        repositories counts in both, so the sum of repository sizes can be larger
+        than the project.
+      responses:
+        "200":
+          description: Admin project detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminProjectDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project not found (not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    patch:
+      operationId: updateAdminProject
+      summary: Atomically update project name, visibility, owner, and limits
+      description: |-
+        Admin only. Each field is optional; storage_limit_bytes and
+        max_repositories accept null for no limit. All fields apply in one
+        transaction (all or nothing). Approvals/ask_again are not accepted and
+        remain config-repository pull requests. owner_id may be any active user
+        (member or manager at limit included); missing is 404 user_not_found,
+        deactivated is 409 user_disabled, and the built-in server account is 409
+        server_account. The new owner is checked inside the writing transaction.
+        Visibility keeps existing ceiling and follower sync semantics. Records
+        project.updated audit for the acting admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminProjectUpdateRequest"
+      responses:
+        "200":
+          description: Updated admin project detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminProjectDetail"
+        "400":
+          description: Invalid field or visibility ceiling violation (invalid_request, invalid_name, invalid_visibility, visibility_exceeds_project)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project or user not found (not_found, user_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Owner account guard failure (user_disabled, server_account)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/projects/{project}/repositories/{repo}/release:
+    parameters:
+      - name: project
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: repo
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: releaseAdminProjectRepositoryLocks
+      summary: Release all active locks of one user in one repository
+      description: |-
+        Admin only. Deletes every active lock owned by user_id in the repository
+        in one transaction with repo.lock_released audit attributed to the
+        acting admin. Missing checked-out locks return 404 not_checked_out;
+        stored files and local copies are untouched, and the released user's next
+        check-in fails with the existing lock_not_held error.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminProjectReleaseRequest"
+      responses:
+        "200":
+          description: Locks released
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [released]
+                properties:
+                  released:
+                    type: boolean
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project/repository not found or nothing checked out (not_found, not_checked_out)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/admin/settings:
     get:
       operationId: getAdminSettings
@@ -6740,6 +6929,166 @@ components:
               type: array
               items:
                 $ref: "#/components/schemas/AdminUserCheckedOut"
+    AdminProjectOwner:
+      type: object
+      required: [id, username, disabled]
+      properties:
+        id:
+          type: integer
+        username:
+          type: string
+        disabled:
+          type: boolean
+    AdminProjectSummary:
+      type: object
+      required: [id, slug, name, owner, visibility, archived, repositories, max_repositories, storage_used_bytes, storage_limit_bytes, last_change_at, blocked_repositories]
+      properties:
+        id:
+          type: integer
+        slug:
+          type: string
+        name:
+          type: string
+        owner:
+          $ref: "#/components/schemas/AdminProjectOwner"
+        visibility:
+          type: string
+          enum: [private, internal, public]
+        archived:
+          type: boolean
+        repositories:
+          type: integer
+          minimum: 0
+          description: Repository count without .parametron
+        max_repositories:
+          type: integer
+          minimum: 1
+          nullable: true
+        storage_used_bytes:
+          type: integer
+          minimum: 0
+          description: Deduplicated durable file-storage usage excluding .parametron and deleted repositories
+        storage_limit_bytes:
+          type: integer
+          minimum: 0
+          nullable: true
+        last_change_at:
+          type: string
+          nullable: true
+        blocked_repositories:
+          type: integer
+          minimum: 0
+          description: Repositories with active locks held by a deactivated user
+    AdminProjectList:
+      type: object
+      required: [projects, total]
+      properties:
+        projects:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminProjectSummary"
+        total:
+          type: integer
+          minimum: 0
+    AdminProjectCheckedOut:
+      type: object
+      required: [user_id, user, since, disabled]
+      properties:
+        user_id:
+          type: integer
+          description: User id accepted by the repository lock release endpoint
+        user:
+          type: string
+          description: Username of the lock owner
+        since:
+          type: string
+          format: date-time
+          description: Earliest active lock creation time for this user and repository
+        disabled:
+          type: boolean
+    AdminProjectRepository:
+      type: object
+      required: [id, slug, name, size_bytes, visibility, visibility_follows_project, max_file_bytes, delete_merged_branch, archived, last_change_at, checked_out]
+      properties:
+        id:
+          type: integer
+        slug:
+          type: string
+        name:
+          type: string
+        size_bytes:
+          type: integer
+          minimum: 0
+          description: |-
+            Repository size: stored Git disk usage (git rev-list --disk-usage
+            --objects --all) plus deduplicated durable file storage computed with
+            SQL for this project's repositories. A file shared by two repositories
+            counts in both, so the sum can be larger than the project.
+        visibility:
+          type: string
+          enum: [private, internal, public]
+        visibility_follows_project:
+          type: boolean
+        max_file_bytes:
+          type: integer
+          minimum: 1
+          nullable: true
+        delete_merged_branch:
+          type: boolean
+        archived:
+          type: boolean
+        last_change_at:
+          type: string
+          nullable: true
+        checked_out:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminProjectCheckedOut"
+    AdminProjectDetail:
+      allOf:
+        - $ref: "#/components/schemas/AdminProjectSummary"
+        - type: object
+          required: [approvals, ask_again, repository_list]
+          properties:
+            approvals:
+              type: integer
+              minimum: 0
+              maximum: 3
+              description: Effective approval requirement currently counted
+            ask_again:
+              type: boolean
+            repository_list:
+              type: array
+              items:
+                $ref: "#/components/schemas/AdminProjectRepository"
+    AdminProjectUpdateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        visibility:
+          type: string
+          enum: [private, internal, public]
+        owner_id:
+          type: integer
+          minimum: 1
+        storage_limit_bytes:
+          type: integer
+          minimum: 0
+          nullable: true
+        max_repositories:
+          type: integer
+          minimum: 1
+          nullable: true
+    AdminProjectReleaseRequest:
+      type: object
+      additionalProperties: false
+      required: [user_id]
+      properties:
+        user_id:
+          type: integer
+          minimum: 1
     AdminServerStatus:
       type: object
       required: [version, commit, built_at, started_at, disk, memory, database, storage, email]
