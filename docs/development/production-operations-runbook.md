@@ -665,11 +665,13 @@ curl -fsS -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: applicati
 
 Quota counts distinct digests referenced by non-config repositories (LFS
 objects, artifacts, accepted record packages) plus active reservations; config
-repos are exempt. Over-quota uploads/check-ins/jobs fail deterministically with
+repos are exempt. The PATCH endpoint requires the server `admin` role; project
+owners can read the quota but cannot change it. Over-quota uploads/check-ins/jobs fail deterministically with
 `quota_exceeded` and `project.quota_rejected` audit. Soft-deleting repositories
 releases quota accounting but does not delete retained bytes; orphan GC only
 removes unreferenced objects older than the 24-hour grace. See
-[ADR 0018](../decisions/0018-storage-quota-enforcement.md).
+[ADR 0018](../decisions/0018-storage-quota-enforcement.md) and
+[ADR 0064](../decisions/0064-server-roles-and-limits.md).
 
 ## Monitoring, logging, and alerting
 

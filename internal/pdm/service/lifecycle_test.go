@@ -381,7 +381,7 @@ func TestRepositoryDeleteLifecycleChecksForceForkProvenanceAndRetention(t *testi
 		t.Fatalf("fork provenance delete without force code = %q", model.Code(err))
 	}
 	quota := int64(1024 * 1024)
-	if _, err := fx.service.UpdateProjectStorageQuota(ctx, owner, "work", &quota, apiMeta()); err != nil {
+	if _, err := fx.service.UpdateProjectStorageQuota(ctx, fx.user, "work", &quota, apiMeta()); err != nil {
 		t.Fatalf("set quota: %v", err)
 	}
 	usageBefore, err := fx.service.GetProjectStorageQuota(ctx, owner, "work")

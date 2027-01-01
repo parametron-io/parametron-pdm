@@ -175,6 +175,8 @@ type CreateProjectInput struct {
 	Name              string
 	Visibility        string
 	StorageQuotaBytes *int64
+	StorageQuotaSet   bool
+	OwnerID           *int64
 }
 
 // CreateRepositoryInput is the raw API input for repository creation.
@@ -203,17 +205,46 @@ func (s *Service) CreateProject(
 	if err != nil {
 		return model.Project{}, err
 	}
-	if input.StorageQuotaBytes != nil && *input.StorageQuotaBytes < 0 {
-		return model.Project{}, model.NewError("invalid_request", "storage_quota_bytes must be null or non-negative")
+	ownerID := actor.ID
+	if input.OwnerID != nil {
+		if !actor.IsInstanceAdmin {
+			return model.Project{}, model.ErrForbidden
+		}
+		if *input.OwnerID <= 0 {
+			return model.Project{}, model.NewError("invalid_request", "owner_id must be a positive user id")
+		}
+		ownerID = *input.OwnerID
 	}
+	quotaProvided := input.StorageQuotaSet || input.StorageQuotaBytes != nil
+	if quotaProvided && !actor.IsInstanceAdmin {
+		return model.Project{}, model.ErrForbidden
+	}
+	var quota *int64
+	if quotaProvided {
+		if input.StorageQuotaBytes != nil {
+			if *input.StorageQuotaBytes < 0 {
+				return model.Project{}, model.NewError("invalid_request", "storage_quota_bytes must be null or non-negative")
+			}
+			value := *input.StorageQuotaBytes
+			quota = &value
+		}
+	} else {
+		quota = s.defaultProjectStorageQuotaBytes()
+	}
+	defaults := s.serverDefaults()
+	maxRepositories := cloneInt64Pointer(defaults.Project.MaxRepositories.Value)
+	defaultMaxProjects := cloneInt64Pointer(defaults.User.MaxProjects.Value)
 	created, err := s.store.CreateProject(ctx, store.CreateProjectParams{
-		Slug:              input.Slug,
-		Name:              strings.TrimSpace(input.Name),
-		Visibility:        visibility,
-		OwnerID:           actor.ID,
-		StorageQuotaBytes: input.StorageQuotaBytes,
-		Origin:            meta.Origin,
-		IPAddress:         meta.IPAddress,
+		Slug:               input.Slug,
+		Name:               strings.TrimSpace(input.Name),
+		Visibility:         visibility,
+		OwnerID:            ownerID,
+		ActorID:            actor.ID,
+		StorageQuotaBytes:  quota,
+		MaxRepositories:    maxRepositories,
+		DefaultMaxProjects: defaultMaxProjects,
+		Origin:             meta.Origin,
+		IPAddress:          meta.IPAddress,
 	})
 	if err != nil {
 		return model.Project{}, err

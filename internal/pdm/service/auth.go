@@ -37,10 +37,11 @@ type LoginInput struct {
 
 // CreateUserInput is an instance-admin user creation request.
 type CreateUserInput struct {
-	Username        string `json:"username"`
-	Email           string `json:"email"`
-	Password        string `json:"password"`
-	IsInstanceAdmin bool   `json:"is_instance_admin,omitempty"`
+	Username        string  `json:"username"`
+	Email           string  `json:"email"`
+	Password        string  `json:"password"`
+	IsInstanceAdmin *bool   `json:"is_instance_admin,omitempty"`
+	Role            *string `json:"role,omitempty"`
 }
 
 // CreateAPITokenInput is a self-service API token issue request.
@@ -223,6 +224,26 @@ func (s *Service) CreateUser(ctx context.Context, actor model.User, input Create
 	if err := model.ValidatePassword(input.Password); err != nil {
 		return model.User{}, err
 	}
+	role := s.defaultUserRole()
+	roleProvided := false
+	if input.Role != nil {
+		parsed, err := model.ParseRole(strings.TrimSpace(*input.Role))
+		if err != nil {
+			return model.User{}, err
+		}
+		role = parsed
+		roleProvided = true
+	}
+	if input.IsInstanceAdmin != nil {
+		if roleProvided {
+			if *input.IsInstanceAdmin != (role == model.RoleAdmin) {
+				return model.User{}, model.NewError("invalid_request", "role and is_instance_admin must agree")
+			}
+		} else if *input.IsInstanceAdmin {
+			role = model.RoleAdmin
+		}
+	}
+	isInstanceAdmin := role == model.RoleAdmin
 	passwordHash, err := auth.HashPassword(input.Password)
 	if err != nil {
 		return model.User{}, model.NewError("storage_failed", "password hashing failed")
@@ -230,7 +251,7 @@ func (s *Service) CreateUser(ctx context.Context, actor model.User, input Create
 	now := time.Now().UTC()
 	user, err := s.store.CreateUserAccount(ctx, store.CreateUserAccountParams{
 		Username: username, Email: email, PasswordHash: passwordHash,
-		IsInstanceAdmin: input.IsInstanceAdmin, ActorID: actor.ID,
+		IsInstanceAdmin: isInstanceAdmin, Role: role, ActorID: actor.ID,
 		Origin: meta.Origin, IPAddress: meta.IPAddress, Now: now,
 	})
 	if err != nil {

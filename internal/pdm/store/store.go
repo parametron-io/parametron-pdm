@@ -57,8 +57,8 @@ func (s *Store) EnsureBootstrapUser(ctx context.Context, username, email string)
 
 	createdAt := formatTimestamp(timeNow())
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO users (username, email, password_hash, is_instance_admin, created_at)
-		 VALUES (?, ?, '', 1, ?)`, username, email, createdAt,
+		`INSERT INTO users (username, email, password_hash, is_instance_admin, role, created_at)
+		 VALUES (?, ?, '', 1, ?, ?)`, username, email, string(model.RoleAdmin), createdAt,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -92,22 +92,25 @@ func (s *Store) GetUserByUsername(ctx context.Context, username string) (model.U
 	return user, nil
 }
 
-const projectColumns = `id, slug, name, description, owner_id, visibility, config_repo_id, degraded_policy, storage_quota_bytes, archived_at, deleted_at, created_at`
+const projectColumns = `id, slug, name, description, owner_id, visibility, config_repo_id, degraded_policy, storage_quota_bytes, max_repositories, archived_at, deleted_at, created_at`
 const repositoryColumns = `id, project_id, slug, name, description, default_branch, visibility, is_config_repo, forked_from_repo_id, forked_from_label, forked_from_sha, forked_from_source_deleted_at, archived_at, deleted_at, created_at`
 
 // CreateProjectParams carries the validated inputs for one project.
 type CreateProjectParams struct {
-	Slug              string
-	Name              string
-	Visibility        model.Visibility
-	OwnerID           int64
-	StorageQuotaBytes *int64
-	Origin            audit.Origin
-	IPAddress         string
+	Slug               string
+	Name               string
+	Visibility         model.Visibility
+	OwnerID            int64
+	ActorID            int64
+	StorageQuotaBytes  *int64
+	MaxRepositories    *int64
+	DefaultMaxProjects *int64
+	Origin             audit.Origin
+	IPAddress          string
 }
 
 // CreateProject inserts a project and its project.created audit event in one
-// transaction.
+// transaction. Role and project-limit checks run in the same transaction.
 func (s *Store) CreateProject(ctx context.Context, params CreateProjectParams) (model.Project, error) {
 	if err := model.ValidateSlug(params.Slug); err != nil {
 		return model.Project{}, err
@@ -124,6 +127,13 @@ func (s *Store) CreateProject(ctx context.Context, params CreateProjectParams) (
 	if params.StorageQuotaBytes != nil && *params.StorageQuotaBytes < 0 {
 		return model.Project{}, model.NewError("invalid_request", "storage_quota_bytes must be null or non-negative")
 	}
+	if params.MaxRepositories != nil && *params.MaxRepositories < 1 {
+		return model.Project{}, model.NewError("invalid_request", "max_repositories must be 1 or more, or null for no limit")
+	}
+	actorID := params.ActorID
+	if actorID <= 0 {
+		actorID = params.OwnerID
+	}
 	name := strings.TrimSpace(params.Name)
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -131,6 +141,70 @@ func (s *Store) CreateProject(ctx context.Context, params CreateProjectParams) (
 		return model.Project{}, fmt.Errorf("begin project transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	// Load owner and enforce role/limit atomically with creation.
+	var ownerRole string
+	var ownerLimit sql.NullInt64
+	var ownerLimitOwn int
+	var ownerDisabled sql.NullString
+	if err := tx.QueryRowContext(ctx,
+		`SELECT role, project_limit, project_limit_own, disabled_at FROM users WHERE id = ?`, params.OwnerID,
+	).Scan(&ownerRole, &ownerLimit, &ownerLimitOwn, &ownerDisabled); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.Project{}, model.ErrUserNotFound
+		}
+		return model.Project{}, fmt.Errorf("load project owner: %w", err)
+	}
+	if ownerDisabled.Valid {
+		return model.Project{}, model.ErrUserDisabled
+	}
+	actorRole := ownerRole
+	if actorID != params.OwnerID {
+		var actorRoleValue sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT role FROM users WHERE id = ?`, actorID).Scan(&actorRoleValue); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return model.Project{}, model.ErrUserNotFound
+			}
+			return model.Project{}, fmt.Errorf("load project actor: %w", err)
+		}
+		actorRole = actorRoleValue.String
+		if model.Role(actorRole) != model.RoleAdmin {
+			return model.Project{}, model.ErrForbidden
+		}
+	} else {
+		switch model.Role(actorRole) {
+		case model.RoleMember:
+			return model.Project{}, model.ErrProjectCreateForbidden
+		case model.RoleManager:
+			var limit *int64
+			if ownerLimitOwn != 0 {
+				if ownerLimit.Valid {
+					value := ownerLimit.Int64
+					limit = &value
+				}
+			} else if params.DefaultMaxProjects != nil {
+				value := *params.DefaultMaxProjects
+				limit = &value
+			}
+			if limit != nil {
+				var owned int64
+				if err := tx.QueryRowContext(ctx,
+					`SELECT COUNT(*) FROM projects WHERE owner_id = ? AND deleted_at IS NULL`, params.OwnerID,
+				).Scan(&owned); err != nil {
+					return model.Project{}, fmt.Errorf("count owned projects: %w", err)
+				}
+				if owned >= *limit {
+					return model.Project{}, model.NewErrorWithDetails(
+						"project_limit_reached", "project creation limit reached",
+						map[string]any{"limit": *limit, "owned": owned},
+					)
+				}
+			}
+		case model.RoleAdmin:
+		default:
+			return model.Project{}, model.NewError("invalid_request", "project owner role is invalid")
+		}
+	}
 
 	exists, err := slugExists(ctx, tx, `SELECT 1 FROM projects WHERE slug = ?`, params.Slug)
 	if err != nil {
@@ -146,9 +220,13 @@ func (s *Store) CreateProject(ctx context.Context, params CreateProjectParams) (
 	if params.StorageQuotaBytes != nil {
 		quotaArg = *params.StorageQuotaBytes
 	}
+	var maxRepoArg any
+	if params.MaxRepositories != nil {
+		maxRepoArg = *params.MaxRepositories
+	}
 	result, err := tx.ExecContext(ctx,
-		`INSERT INTO projects (slug, name, owner_id, visibility, storage_quota_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		params.Slug, name, params.OwnerID, string(params.Visibility), quotaArg, createdAt,
+		`INSERT INTO projects (slug, name, owner_id, visibility, storage_quota_bytes, max_repositories, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		params.Slug, name, params.OwnerID, string(params.Visibility), quotaArg, maxRepoArg, createdAt,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -163,7 +241,7 @@ func (s *Store) CreateProject(ctx context.Context, params CreateProjectParams) (
 
 	if err := audit.Record(ctx, tx, audit.Event{
 		Action:    "project.created",
-		ActorID:   audit.Ptr(params.OwnerID),
+		ActorID:   audit.Ptr(actorID),
 		ScopeType: audit.ScopeProject,
 		ScopeID:   audit.Ptr(id),
 		Origin:    params.Origin,
@@ -171,6 +249,7 @@ func (s *Store) CreateProject(ctx context.Context, params CreateProjectParams) (
 		Metadata: map[string]any{
 			"slug":       params.Slug,
 			"visibility": string(params.Visibility),
+			"ownerId":    params.OwnerID,
 		},
 		CreatedAt: now,
 	}); err != nil {
@@ -187,6 +266,7 @@ func (s *Store) CreateProject(ctx context.Context, params CreateProjectParams) (
 		OwnerID:           params.OwnerID,
 		Visibility:        params.Visibility,
 		StorageQuotaBytes: params.StorageQuotaBytes,
+		MaxRepositories:   params.MaxRepositories,
 		CreatedAt:         createdAt,
 	}, nil
 }
@@ -281,8 +361,10 @@ func (s *Store) CreateRepository(
 
 	var projectID int64
 	var projectVisibility string
-	err = tx.QueryRowContext(ctx, `SELECT id, visibility FROM projects WHERE slug = ? AND deleted_at IS NULL`, params.ProjectSlug).
-		Scan(&projectID, &projectVisibility)
+	var maxRepositories sql.NullInt64
+	err = tx.QueryRowContext(ctx,
+		`SELECT id, visibility, max_repositories FROM projects WHERE slug = ? AND deleted_at IS NULL`, params.ProjectSlug,
+	).Scan(&projectID, &projectVisibility, &maxRepositories)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return model.Repository{}, model.ErrNotFound
@@ -291,6 +373,21 @@ func (s *Store) CreateRepository(
 	}
 	if err := model.ValidateVisibilityCeiling(model.Visibility(projectVisibility), params.Visibility); err != nil {
 		return model.Repository{}, err
+	}
+	if !params.IsConfigRepo && maxRepositories.Valid {
+		var count int64
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM repositories
+			 WHERE project_id = ? AND is_config_repo = 0 AND deleted_at IS NULL`, projectID,
+		).Scan(&count); err != nil {
+			return model.Repository{}, fmt.Errorf("count project repositories: %w", err)
+		}
+		if count >= maxRepositories.Int64 {
+			return model.Repository{}, model.NewErrorWithDetails(
+				"repository_limit_reached", "project repository creation limit reached",
+				map[string]any{"limit": maxRepositories.Int64},
+			)
+		}
 	}
 
 	exists, err := repositorySlugExists(ctx, tx, projectID, params.Slug)
@@ -439,10 +536,11 @@ func scanProject(row scanner) (model.Project, error) {
 	var configRepoID sql.NullInt64
 	var degradedPolicy int
 	var storageQuota sql.NullInt64
+	var maxRepositories sql.NullInt64
 	var archivedAt, deletedAt sql.NullString
 	if err := row.Scan(
 		&project.ID, &project.Slug, &project.Name, &project.Description, &project.OwnerID, &visibility,
-		&configRepoID, &degradedPolicy, &storageQuota, &archivedAt, &deletedAt, &project.CreatedAt,
+		&configRepoID, &degradedPolicy, &storageQuota, &maxRepositories, &archivedAt, &deletedAt, &project.CreatedAt,
 	); err != nil {
 		return model.Project{}, err
 	}
@@ -454,6 +552,10 @@ func scanProject(row scanner) (model.Project, error) {
 	if storageQuota.Valid {
 		value := storageQuota.Int64
 		project.StorageQuotaBytes = &value
+	}
+	if maxRepositories.Valid {
+		value := maxRepositories.Int64
+		project.MaxRepositories = &value
 	}
 	if archivedAt.Valid {
 		value := archivedAt.String

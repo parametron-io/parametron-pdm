@@ -17,7 +17,7 @@ func TestStorageQuotaHTTPValidateReserveAndRBAC(t *testing.T) {
 		return user, ok
 	})
 	ctx := context.Background()
-	owner, err := env.st.CreateUser(ctx, "owner", "owner@example.test", false)
+	owner, err := env.st.CreateUserWithRole(ctx, "owner", "owner@example.test", model.RoleManager)
 	if err != nil {
 		t.Fatalf("CreateUser owner: %v", err)
 	}
@@ -28,9 +28,9 @@ func TestStorageQuotaHTTPValidateReserveAndRBAC(t *testing.T) {
 	tokens["owner-token"] = owner
 	tokens["dave-token"] = dave
 
-	// Create project with initial quota.
-	rec := env.request(t, http.MethodPost, "/api/v1/projects", "owner-token", map[string]any{
-		"slug": "work", "name": "Work", "storage_quota_bytes": 10,
+	// Create project with initial quota as admin for the manager owner.
+	rec := env.request(t, http.MethodPost, "/api/v1/projects", env.token, map[string]any{
+		"slug": "work", "name": "Work", "owner_id": owner.ID, "storage_quota_bytes": 10,
 	})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create project status=%d body=%s", rec.Code, rec.Body.String())
@@ -95,24 +95,28 @@ func TestStorageQuotaHTTPValidateReserveAndRBAC(t *testing.T) {
 		t.Fatalf("usage after reservation = %+v err=%v", usage, err)
 	}
 
-	// PATCH quota validation and update/unlimited semantics.
-	if rec = env.request(t, http.MethodPatch, "/api/v1/projects/work/storage-quota", "owner-token", map[string]any{"storage_quota_bytes": -1}); rec.Code != http.StatusBadRequest {
+	// Project owners cannot change their project's quota; only admins can.
+	if rec = env.request(t, http.MethodPatch, "/api/v1/projects/work/storage-quota", "owner-token", map[string]any{"storage_quota_bytes": 100}); rec.Code != http.StatusForbidden || decodeErrorCode(t, rec) != "forbidden" {
+		t.Fatalf("owner quota update status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// PATCH quota validation and update/unlimited semantics (admin only).
+	if rec = env.request(t, http.MethodPatch, "/api/v1/projects/work/storage-quota", env.token, map[string]any{"storage_quota_bytes": -1}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("negative quota status=%d", rec.Code)
 	}
-	if rec = env.request(t, http.MethodPatch, "/api/v1/projects/work/storage-quota", "owner-token", map[string]any{"storage_quota_bytes": "x"}); rec.Code != http.StatusBadRequest {
+	if rec = env.request(t, http.MethodPatch, "/api/v1/projects/work/storage-quota", env.token, map[string]any{"storage_quota_bytes": "x"}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid type quota status=%d", rec.Code)
 	}
-	if rec = env.request(t, http.MethodPatch, "/api/v1/projects/work/storage-quota", "owner-token", map[string]any{"other": 1}); rec.Code != http.StatusBadRequest {
+	if rec = env.request(t, http.MethodPatch, "/api/v1/projects/work/storage-quota", env.token, map[string]any{"other": 1}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("unknown quota key status=%d", rec.Code)
 	}
-	rec = env.request(t, http.MethodPatch, "/api/v1/projects/work/storage-quota", "owner-token", map[string]any{"storage_quota_bytes": 0})
+	rec = env.request(t, http.MethodPatch, "/api/v1/projects/work/storage-quota", env.token, map[string]any{"storage_quota_bytes": 0})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("patch zero quota status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &usage); err != nil || usage.StorageQuotaBytes == nil || *usage.StorageQuotaBytes != 0 {
 		t.Fatalf("zero quota response = %+v err=%v", usage, err)
 	}
-	rec = env.request(t, http.MethodPatch, "/api/v1/projects/work/storage-quota", "owner-token", map[string]any{"storage_quota_bytes": nil})
+	rec = env.request(t, http.MethodPatch, "/api/v1/projects/work/storage-quota", env.token, map[string]any{"storage_quota_bytes": nil})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("patch unlimited quota status=%d body=%s", rec.Code, rec.Body.String())
 	}

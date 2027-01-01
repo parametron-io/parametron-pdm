@@ -16,7 +16,7 @@ func TestForkAndTwoStageSyncHTTPFlow(t *testing.T) {
 		user, ok := tokens[token]
 		return user, ok
 	})
-	owner, err := env.st.CreateUser(t.Context(), "owner", "owner@example.test", false)
+	owner, err := env.st.CreateUserWithRole(t.Context(), "owner", "owner@example.test", model.RoleManager)
 	if err != nil {
 		t.Fatalf("CreateUser owner: %v", err)
 	}

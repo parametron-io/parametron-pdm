@@ -25,8 +25,7 @@ func (s *Service) GetProjectStorageQuota(ctx context.Context, actor model.User, 
 }
 
 // UpdateProjectStorageQuota updates storage_quota_bytes (nil = unlimited) and
-// returns resulting authoritative usage. Requires project owner/admin
-// (repo:admin ceiling).
+// returns resulting authoritative usage. Admin only.
 func (s *Service) UpdateProjectStorageQuota(
 	ctx context.Context,
 	actor model.User,
@@ -38,11 +37,11 @@ func (s *Service) UpdateProjectStorageQuota(
 	if err != nil {
 		return model.ProjectStorageUsage{}, err
 	}
+	if !actor.IsInstanceAdmin || !access.Visible {
+		return model.ProjectStorageUsage{}, model.ErrForbidden
+	}
 	if access.Archived {
 		return model.ProjectStorageUsage{}, model.ErrProjectArchived
-	}
-	if !access.Visible || !access.allows(PermissionRepoAdmin) {
-		return model.ProjectStorageUsage{}, model.ErrForbidden
 	}
 	if quota != nil && *quota < 0 {
 		return model.ProjectStorageUsage{}, model.NewError("invalid_request", "storage_quota_bytes must be null or non-negative")

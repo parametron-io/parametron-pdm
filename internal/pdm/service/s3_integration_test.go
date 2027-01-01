@@ -98,7 +98,7 @@ func TestServiceS3UploadDownloadQuotaAndGCContracts(t *testing.T) {
 
 	// Quota enforcement and presigned PUT upload work through the same adapter.
 	quota := int64(8)
-	if _, err := s3Service.UpdateProjectStorageQuota(ctx, owner, "work", &quota, apiMeta()); err != nil {
+	if _, err := s3Service.UpdateProjectStorageQuota(ctx, fx.user, "work", &quota, apiMeta()); err != nil {
 		t.Fatalf("set quota: %v", err)
 	}
 	content := []byte("direct s3 upload content")
@@ -107,7 +107,7 @@ func TestServiceS3UploadDownloadQuotaAndGCContracts(t *testing.T) {
 		t.Fatalf("quota upload target code = %q err=%v", model.Code(err), err)
 	}
 	larger := int64(1024)
-	if _, err := s3Service.UpdateProjectStorageQuota(ctx, owner, "work", &larger, apiMeta()); err != nil {
+	if _, err := s3Service.UpdateProjectStorageQuota(ctx, fx.user, "work", &larger, apiMeta()); err != nil {
 		t.Fatalf("raise quota: %v", err)
 	}
 	target, err := s3Service.CreateUploadTarget(ctx, owner, repo.ID, digest, int64(len(content)))

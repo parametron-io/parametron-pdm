@@ -122,6 +122,9 @@ var (
 	ErrJoinKeyExpired              = NewError("join_key_expired", "join key has expired")
 	ErrRunnerNotOnline             = NewError("runner_not_online", "runner must be online; send a heartbeat first")
 	ErrRunnerCredentialNotFound    = NewError("runner_credential_not_found", "runner credential not found")
+	ErrServerAccount               = NewError("server_account", "built-in server account cannot be modified")
+	ErrUserDisabled                = NewError("user_disabled", "user account is disabled")
+	ErrProjectCreateForbidden      = NewError("project_create_forbidden", "project creation is not allowed for this account")
 )
 
 // ConfigRepoSlug is the reserved repository slug for a project's .parametron
@@ -1014,14 +1017,63 @@ type AuditEvent struct {
 	CreatedAt       string          `json:"created_at"`
 }
 
+// Role is a server-wide user role governing project creation ability.
+type Role string
+
+const (
+	RoleAdmin   Role = "admin"
+	RoleManager Role = "manager"
+	RoleMember  Role = "member"
+)
+
+// ValidateRole accepts only admin, manager, or member.
+func ValidateRole(role Role) error {
+	switch role {
+	case RoleAdmin, RoleManager, RoleMember:
+		return nil
+	default:
+		return NewError("invalid_request", "role must be one of admin, manager, member")
+	}
+}
+
+// ParseRole validates a requested role value.
+func ParseRole(value string) (Role, error) {
+	role := Role(value)
+	if err := ValidateRole(role); err != nil {
+		return "", err
+	}
+	return role, nil
+}
+
 // User is the persisted PDM user identity.
 type User struct {
 	ID              int64  `json:"id"`
 	Username        string `json:"username"`
 	Email           string `json:"email"`
 	IsInstanceAdmin bool   `json:"isInstanceAdmin"`
+	Role            Role   `json:"role"`
 	Disabled        bool   `json:"disabled,omitempty"`
 	CreatedAt       string `json:"createdAt"`
+
+	ProjectLimit    *int64 `json:"-"`
+	ProjectLimitOwn bool   `json:"-"`
+}
+
+// AuthMe is the authenticated-user response with project creation limits.
+type AuthMe struct {
+	User
+	CanCreateProjects bool   `json:"can_create_projects"`
+	ProjectsOwned     int64  `json:"projects_owned"`
+	ProjectLimit      *int64 `json:"project_limit"`
+}
+
+// AdminUserUpdateResult is the PATCH /api/v1/admin/users/{id} response.
+type AdminUserUpdateResult struct {
+	ID                 int64  `json:"id"`
+	Role               Role   `json:"role"`
+	ProjectLimit       *int64 `json:"project_limit"`
+	ProjectLimitSource string `json:"project_limit_source"`
+	ProjectsOwned      int64  `json:"projects_owned"`
 }
 
 // UserSession is the login response containing a short-lived bearer token;
@@ -1118,6 +1170,8 @@ type Project struct {
 	ArchivedAt        *string    `json:"archivedAt,omitempty"`
 	DeletedAt         *string    `json:"deletedAt,omitempty"`
 	CreatedAt         string     `json:"createdAt"`
+
+	MaxRepositories *int64 `json:"-"`
 }
 
 // ProjectStorageUsage reports authoritative project storage accounting.

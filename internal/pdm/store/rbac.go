@@ -14,22 +14,36 @@ import (
 	"parametron/internal/pdm/model"
 )
 
-// CreateUser inserts a non-login user record. Basic user management (password
-// login, sessions, tokens) remains outside the current task scope.
+// CreateUser inserts a non-login user record with the default member/admin
+// role mapping used by legacy fixtures; new API users use CreateUserAccount or
+// CreateUserWithRole.
 func (s *Store) CreateUser(ctx context.Context, username, email string, isInstanceAdmin bool) (model.User, error) {
+	role := model.RoleMember
+	if isInstanceAdmin {
+		role = model.RoleAdmin
+	}
+	return s.CreateUserWithRole(ctx, username, email, role)
+}
+
+// CreateUserWithRole inserts a non-login user record with an explicit role.
+func (s *Store) CreateUserWithRole(ctx context.Context, username, email string, role model.Role) (model.User, error) {
 	username = strings.TrimSpace(username)
 	email = strings.TrimSpace(email)
 	if username == "" || email == "" {
 		return model.User{}, model.NewError("invalid_request", "username and email are required")
 	}
+	if err := model.ValidateRole(role); err != nil {
+		return model.User{}, err
+	}
+	isInstanceAdmin := role == model.RoleAdmin
 	admin := 0
 	if isInstanceAdmin {
 		admin = 1
 	}
 	createdAt := formatTimestamp(timeNow())
 	result, err := s.db.ExecContext(ctx,
-		`INSERT INTO users (username, email, password_hash, is_instance_admin, created_at)
-		 VALUES (?, ?, '', ?, ?)`, username, email, admin, createdAt,
+		`INSERT INTO users (username, email, password_hash, is_instance_admin, role, created_at)
+		 VALUES (?, ?, '', ?, ?, ?)`, username, email, admin, string(role), createdAt,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -42,7 +56,7 @@ func (s *Store) CreateUser(ctx context.Context, username, email string, isInstan
 		return model.User{}, fmt.Errorf("resolve user id: %w", err)
 	}
 	return model.User{
-		ID: id, Username: username, Email: email, IsInstanceAdmin: isInstanceAdmin, CreatedAt: createdAt,
+		ID: id, Username: username, Email: email, IsInstanceAdmin: isInstanceAdmin, Role: role, CreatedAt: createdAt,
 	}, nil
 }
 

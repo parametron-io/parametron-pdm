@@ -93,11 +93,32 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   `repositories` row. Saves are validated before Git, serialized, and create one
   commit authored by the saving user; startup falls back to built-in values on
   missing/invalid `server.yaml` or drops only an invalid logo. New projects
-  copy `defaults.project.approvals` into `.parametron` approval `needed`;
-  existing projects never change. Hybrid backups include it through an optional
-  `server_config` manifest field while `format_version` stays `"1"`. See
-  [ADR 0056](../decisions/0056-server-settings-server-yaml.md) and
+  copy `defaults.project.approvals` into `.parametron` approval `needed`, plus
+  `storage_limit_gb` (default 20, null none) and `max_repositories` (default
+  50, null none) at creation; new users copy `defaults.user.role` (default
+  member) and use `defaults.user.max_projects` (default 5, null none). Existing
+  projects/users never change on later default updates. Hybrid backups include
+  it through an optional `server_config` manifest field while `format_version`
+  stays `"1"`. See
+  [ADR 0056](../decisions/0056-server-settings-server-yaml.md),
+  [ADR 0064](../decisions/0064-server-roles-and-limits.md) and
   [Server-Wide Settings](server-settings.md).
+- **Server role and creation limit boundary:** migration 0025 adds `users.role`
+  (`admin`/`manager`/`member`, existing admins -> admin, other existing users
+  -> manager), per-user own `project_limit`, and `projects.max_repositories`.
+  Roles govern only project creation (`admin` unlimited, `manager` bounded,
+  `member` forbidden -> `403 project_create_forbidden`); team RBAC inside
+  projects is unchanged. Project/repository limits are checked and created in
+  one store transaction (`409 project_limit_reached` with `limit`/`owned`,
+  `409 repository_limit_reached` with `limit`); project counts include archived
+  and admin-assigned projects but not deleted ones, and repository counts
+  include forks/archived but not `.parametron`/deleted. `PATCH
+  /api/v1/admin/users/{id}` is admin-only for role/own-limit updates with
+  `self_lockout`/`user_disabled`/`server_account` guards; the passwordless
+  built-in bootstrap account is excluded from last-admin protection. Project
+  quota creation fields and `PATCH /api/v1/projects/{project}/storage-quota` are
+  admin-only while `GET` stays reader-visible. See
+  [ADR 0064](../decisions/0064-server-roles-and-limits.md).
 - **Storage quota boundary:** project `storage_quota_bytes` (`NULL` unlimited,
   `0` zero bytes, positive limit) bounds distinct content digests referenced by
   non-config repositories across lfs objects, artifacts, and accepted record

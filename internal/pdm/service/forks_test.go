@@ -55,7 +55,7 @@ func TestHardForkProvenanceIndependenceQuotaAndVisibility(t *testing.T) {
 	}
 
 	// Target quota failure prevents creating fork repository/Git path.
-	if _, err := fx.service.UpdateProjectStorageQuota(ctx, owner, "customer", int64Ptr(0), apiMeta()); err != nil {
+	if _, err := fx.service.UpdateProjectStorageQuota(ctx, fx.user, "customer", int64Ptr(0), apiMeta()); err != nil {
 		t.Fatalf("set customer quota: %v", err)
 	}
 	if _, err := fx.service.ForkRepository(ctx, owner, sourceRepo.ID, service.ForkRepositoryInput{
@@ -72,7 +72,7 @@ func TestHardForkProvenanceIndependenceQuotaAndVisibility(t *testing.T) {
 			t.Fatalf("rejected fork repository was created: %+v", repo)
 		}
 	}
-	if _, err := fx.service.UpdateProjectStorageQuota(ctx, owner, "customer", nil, apiMeta()); err != nil {
+	if _, err := fx.service.UpdateProjectStorageQuota(ctx, fx.user, "customer", nil, apiMeta()); err != nil {
 		t.Fatalf("unlimited customer quota: %v", err)
 	}
 	// Visibility rule: internal/public fork from private source rejected.

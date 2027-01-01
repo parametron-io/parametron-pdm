@@ -15,6 +15,7 @@ import (
 	_ "image/png"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -48,7 +49,43 @@ const (
 	CurrentVersion = 1
 	// DefaultApprovals is the built-in project approval default.
 	DefaultApprovals = 1
+	// DefaultStorageLimitGB is the built-in new-project storage limit in GiB.
+	DefaultStorageLimitGB int64 = 20
+	// DefaultMaxRepositories is the built-in new-project repository limit.
+	DefaultMaxRepositories int64 = 50
+	// DefaultUserRole is the built-in new-user server role.
+	DefaultUserRole = model.RoleMember
+	// DefaultMaxProjects is the built-in per-manager project limit.
+	DefaultMaxProjects int64 = 5
+	// BytesPerGB is the canonical GiB byte conversion (1024^3).
+	BytesPerGB int64 = 1 << 30
 )
+
+// Limit is an optional positive integer limit. Set=false means the key was
+// omitted (use the built-in default); Set=true with Value=nil means explicit
+// "none" (no limit).
+type Limit struct {
+	Set   bool
+	Value *int64
+}
+
+func int64Pointer(value int64) *int64 {
+	return &value
+}
+
+func parseYAMLLimit(node *yaml.Node) (Limit, error) {
+	if node == nil || node.Kind == 0 {
+		return Limit{}, nil
+	}
+	if node.Kind == yaml.ScalarNode && node.Tag == "!!null" {
+		return Limit{Set: true, Value: nil}, nil
+	}
+	var value int64
+	if err := node.Decode(&value); err != nil {
+		return Limit{}, err
+	}
+	return Limit{Set: true, Value: &value}, nil
+}
 
 // Company is the optional server-wide company identity.
 type Company struct {
@@ -58,12 +95,21 @@ type Company struct {
 
 // ProjectDefaults holds project creation defaults.
 type ProjectDefaults struct {
-	Approvals int
+	Approvals       int
+	StorageLimitGB  Limit
+	MaxRepositories Limit
+}
+
+// UserDefaults holds new-user creation defaults.
+type UserDefaults struct {
+	Role        model.Role
+	MaxProjects Limit
 }
 
 // Defaults holds server-wide defaults.
 type Defaults struct {
 	Project ProjectDefaults
+	User    UserDefaults
 }
 
 // Settings is the complete validated server-wide settings model.
@@ -75,7 +121,17 @@ type Settings struct {
 // BuiltinSettings returns the built-in settings used before any save and when
 // server.yaml cannot be read.
 func BuiltinSettings() Settings {
-	return Settings{Defaults: Defaults{Project: ProjectDefaults{Approvals: DefaultApprovals}}}
+	return Settings{Defaults: Defaults{
+		Project: ProjectDefaults{
+			Approvals:       DefaultApprovals,
+			StorageLimitGB:  Limit{Set: true, Value: int64Pointer(DefaultStorageLimitGB)},
+			MaxRepositories: Limit{Set: true, Value: int64Pointer(DefaultMaxRepositories)},
+		},
+		User: UserDefaults{
+			Role:        DefaultUserRole,
+			MaxProjects: Limit{Set: true, Value: int64Pointer(DefaultMaxProjects)},
+		},
+	}}
 }
 
 // Snapshot is the in-memory settings state including the current logo.
@@ -207,24 +263,70 @@ func (m *Manager) Snapshot() Snapshot {
 	return copied
 }
 
+func cloneLimit(limit Limit) Limit {
+	if limit.Value == nil {
+		return Limit{Set: limit.Set}
+	}
+	value := *limit.Value
+	return Limit{Set: limit.Set, Value: &value}
+}
+
 func cloneSettings(settings Settings) Settings {
 	cloned := settings
 	if settings.Company != nil {
 		company := *settings.Company
 		cloned.Company = &company
 	}
+	cloned.Defaults.Project.StorageLimitGB = cloneLimit(settings.Defaults.Project.StorageLimitGB)
+	cloned.Defaults.Project.MaxRepositories = cloneLimit(settings.Defaults.Project.MaxRepositories)
+	cloned.Defaults.User.MaxProjects = cloneLimit(settings.Defaults.User.MaxProjects)
 	return cloned
 }
 
 // ValidateSettings validates and normalizes settings without touching storage.
 func ValidateSettings(settings Settings) (Settings, error) {
 	normalized := Settings{
-		Defaults: Defaults{Project: ProjectDefaults{Approvals: settings.Defaults.Project.Approvals}},
+		Defaults: Defaults{
+			Project: ProjectDefaults{Approvals: settings.Defaults.Project.Approvals},
+			User:    UserDefaults{Role: settings.Defaults.User.Role},
+		},
 	}
 	approvals := normalized.Defaults.Project.Approvals
 	if approvals < 0 || approvals > 3 {
 		return Settings{}, validationError("defaults.project.approvals", "defaults.project.approvals must be between 0 and 3")
 	}
+	storageLimit, err := validateLimit(
+		"defaults.project.storage_limit_gb", settings.Defaults.Project.StorageLimitGB, DefaultStorageLimitGB,
+	)
+	if err != nil {
+		return Settings{}, err
+	}
+	if storageLimit.Value != nil && *storageLimit.Value > math.MaxInt64/BytesPerGB {
+		return Settings{}, validationError("defaults.project.storage_limit_gb", "defaults.project.storage_limit_gb is too large")
+	}
+	normalized.Defaults.Project.StorageLimitGB = storageLimit
+	maxRepositories, err := validateLimit(
+		"defaults.project.max_repositories", settings.Defaults.Project.MaxRepositories, DefaultMaxRepositories,
+	)
+	if err != nil {
+		return Settings{}, err
+	}
+	normalized.Defaults.Project.MaxRepositories = maxRepositories
+	role := settings.Defaults.User.Role
+	if role == "" {
+		role = DefaultUserRole
+	}
+	if role != model.RoleMember && role != model.RoleManager {
+		return Settings{}, validationError("defaults.user.role", "defaults.user.role must be member or manager")
+	}
+	normalized.Defaults.User.Role = role
+	maxProjects, err := validateLimit(
+		"defaults.user.max_projects", settings.Defaults.User.MaxProjects, DefaultMaxProjects,
+	)
+	if err != nil {
+		return Settings{}, err
+	}
+	normalized.Defaults.User.MaxProjects = maxProjects
 	if settings.Company != nil {
 		name := strings.TrimSpace(settings.Company.Name)
 		if !validCompanyName(name) {
@@ -236,6 +338,20 @@ func ValidateSettings(settings Settings) (Settings, error) {
 		normalized.Company = &Company{Name: name, TimeZone: settings.Company.TimeZone}
 	}
 	return normalized, nil
+}
+
+func validateLimit(field string, limit Limit, defaultValue int64) (Limit, error) {
+	if !limit.Set {
+		return Limit{Set: true, Value: int64Pointer(defaultValue)}, nil
+	}
+	if limit.Value == nil {
+		return Limit{Set: true, Value: nil}, nil
+	}
+	if *limit.Value < 1 {
+		return Limit{}, validationError(field, field+" must be 1 or more, or null for no limit")
+	}
+	value := *limit.Value
+	return Limit{Set: true, Value: &value}, nil
 }
 
 const LogoValidationMessage = "logo must be a PNG or JPEG image of at most 1 MiB and 4096 x 4096 pixels"
@@ -498,16 +614,42 @@ type yamlCompany struct {
 
 type yamlDefaults struct {
 	Project yamlProject `yaml:"project"`
+	User    yamlUser    `yaml:"user"`
 }
 
 type yamlProject struct {
-	Approvals int `yaml:"approvals"`
+	Approvals       int    `yaml:"approvals"`
+	StorageLimitGB  *int64 `yaml:"storage_limit_gb"`
+	MaxRepositories *int64 `yaml:"max_repositories"`
+}
+
+type yamlUser struct {
+	Role        model.Role `yaml:"role"`
+	MaxProjects *int64     `yaml:"max_projects"`
+}
+
+func limitYAMLValue(limit Limit) *int64 {
+	if limit.Value == nil {
+		return nil
+	}
+	value := *limit.Value
+	return &value
 }
 
 func serializeServerYAML(settings Settings, logoFilename string) ([]byte, error) {
 	file := yamlFile{
-		Version:  CurrentVersion,
-		Defaults: yamlDefaults{Project: yamlProject{Approvals: settings.Defaults.Project.Approvals}},
+		Version: CurrentVersion,
+		Defaults: yamlDefaults{
+			Project: yamlProject{
+				Approvals:       settings.Defaults.Project.Approvals,
+				StorageLimitGB:  limitYAMLValue(settings.Defaults.Project.StorageLimitGB),
+				MaxRepositories: limitYAMLValue(settings.Defaults.Project.MaxRepositories),
+			},
+			User: yamlUser{
+				Role:        settings.Defaults.User.Role,
+				MaxProjects: limitYAMLValue(settings.Defaults.User.MaxProjects),
+			},
+		},
 	}
 	if settings.Company != nil {
 		file.Company = &yamlCompany{
@@ -539,8 +681,14 @@ func parseServerYAML(data []byte) (Settings, string, error) {
 		} `yaml:"company"`
 		Defaults *struct {
 			Project *struct {
-				Approvals *int `yaml:"approvals"`
+				Approvals       *int      `yaml:"approvals"`
+				StorageLimitGB  yaml.Node `yaml:"storage_limit_gb"`
+				MaxRepositories yaml.Node `yaml:"max_repositories"`
 			} `yaml:"project"`
+			User *struct {
+				Role        *string   `yaml:"role"`
+				MaxProjects yaml.Node `yaml:"max_projects"`
+			} `yaml:"user"`
 		} `yaml:"defaults"`
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
@@ -561,9 +709,36 @@ func parseServerYAML(data []byte) (Settings, string, error) {
 	if raw.Defaults == nil || raw.Defaults.Project == nil || raw.Defaults.Project.Approvals == nil {
 		return Settings{}, "", errors.New("defaults.project.approvals is required")
 	}
-	settings := Settings{Defaults: Defaults{Project: ProjectDefaults{Approvals: *raw.Defaults.Project.Approvals}}}
+	storageLimit, err := parseYAMLLimit(&raw.Defaults.Project.StorageLimitGB)
+	if err != nil {
+		return Settings{}, "", errors.New("defaults.project.storage_limit_gb must be an integer or null")
+	}
+	maxRepositories, err := parseYAMLLimit(&raw.Defaults.Project.MaxRepositories)
+	if err != nil {
+		return Settings{}, "", errors.New("defaults.project.max_repositories must be an integer or null")
+	}
+	settings := Settings{Defaults: Defaults{
+		Project: ProjectDefaults{
+			Approvals:       *raw.Defaults.Project.Approvals,
+			StorageLimitGB:  storageLimit,
+			MaxRepositories: maxRepositories,
+		},
+	}}
 	if settings.Defaults.Project.Approvals < 0 || settings.Defaults.Project.Approvals > 3 {
 		return Settings{}, "", errors.New("defaults.project.approvals must be between 0 and 3")
+	}
+	if raw.Defaults.User != nil {
+		if raw.Defaults.User.Role != nil {
+			if *raw.Defaults.User.Role == "" {
+				return Settings{}, "", errors.New("defaults.user.role must be member or manager")
+			}
+			settings.Defaults.User.Role = model.Role(*raw.Defaults.User.Role)
+		}
+		maxProjects, limitErr := parseYAMLLimit(&raw.Defaults.User.MaxProjects)
+		if limitErr != nil {
+			return Settings{}, "", errors.New("defaults.user.max_projects must be an integer or null")
+		}
+		settings.Defaults.User.MaxProjects = maxProjects
 	}
 	logoFilename := ""
 	if raw.Company != nil {

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -214,7 +215,7 @@ func TestCreateProjectDefaultsToPrivateAndPersists(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get status = %d, want 200", rec.Code)
 	}
-	if got := decodeProject(t, rec); got != project {
+	if got := decodeProject(t, rec); !reflect.DeepEqual(got, project) {
 		t.Fatalf("get project %+v != created %+v", got, project)
 	}
 
@@ -226,7 +227,7 @@ func TestCreateProjectDefaultsToPrivateAndPersists(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		t.Fatalf("decode list: %v", err)
 	}
-	if len(list.Projects) != 1 || list.Projects[0] != project {
+	if len(list.Projects) != 1 || !reflect.DeepEqual(list.Projects[0], project) {
 		t.Fatalf("unexpected projects list: %+v", list.Projects)
 	}
 
