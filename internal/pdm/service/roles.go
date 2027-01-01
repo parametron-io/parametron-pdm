@@ -38,6 +38,21 @@ func (s *Service) defaultUserRole() model.Role {
 	return s.serverDefaults().User.Role
 }
 
+func (s *Service) defaultMinPasswordLength() int {
+	if value := s.serverDefaults().User.MinPasswordLength; value != nil {
+		return *value
+	}
+	return serverconfig.DefaultMinPasswordLength
+}
+
+func (s *Service) sessionTTL() time.Duration {
+	hours := serverconfig.DefaultSessionHours
+	if value := s.serverDefaults().User.SessionHours; value != nil {
+		hours = *value
+	}
+	return time.Duration(hours) * time.Hour
+}
+
 func effectiveProjectLimit(role model.Role, own bool, ownLimit *int64, defaultLimit *int64) (*int64, string) {
 	source := "default"
 	if own {

@@ -93,17 +93,25 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   `repositories` row. Saves are validated before Git, serialized, and create one
   commit authored by the saving user; startup falls back to built-in values on
   missing/invalid `server.yaml` or drops only an invalid logo. New projects
-  copy `defaults.project.approvals` into `.parametron` approval `needed`, plus
-  `storage_limit_gb` (default 20, `none` for no limit) and `max_repositories`
-  (default 50, `none` for no limit) at creation; new users copy
-  `defaults.user.role` (default member) and use `defaults.user.max_projects`
-  (default 5, `none` for no limit). Existing projects/users never change on
-  later default updates. Empty limit values and `null` are rejected in
-  `server.yaml`; JSON APIs keep `null` for no limit. Hybrid backups include it
-  through an optional `server_config` manifest field while `format_version`
-  stays `"1"`. See
+  copy `defaults.project.approvals`, `ask_again`, `storage_limit_gb` (default
+  20, `none` for no limit), `max_repositories` (default 50, `none` for no
+  limit), and omitted visibility from `defaults.project.visibility` (default
+  private); new users copy `defaults.user.role` (default member), use
+  `defaults.user.max_projects` (default 5, `none` for no limit), and new
+  passwords/sign-ins use `min_password_length` (8–64, default 8) and
+  `session_hours` (12/168/720, default 12). Existing projects/users/sessions
+  never change on later default updates. Number settings require whole numbers
+  in YAML and JSON; empty limit values and YAML `null` are rejected (`none` in
+  YAML, `null` in JSON APIs). Admin-only `GET/PUT /api/v1/admin/settings` and
+  `PUT/DELETE /api/v1/admin/settings/logo` use optimistic revision checks
+  (`409 settings_changed`), `400 invalid_settings` with field/reason, same
+  commit/no-op/logo/audit change rules, and a 5-second settings lock wait
+  (`409 settings_busy`) while `backup create` holds the lock for the whole
+  backup. Hybrid backups include it through an optional `server_config`
+  manifest field while `format_version` stays `"1"`. See
   [ADR 0056](../decisions/0056-server-settings-server-yaml.md),
-  [ADR 0064](../decisions/0064-server-roles-and-limits.md) and
+  [ADR 0064](../decisions/0064-server-roles-and-limits.md),
+  [ADR 0065](../decisions/0065-server-settings-http.md) and
   [Server-Wide Settings](server-settings.md).
 - **Server role and creation limit boundary:** migration 0025 adds `users.role`
   (`admin`/`manager`/`member`, existing admins -> admin, other existing users

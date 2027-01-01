@@ -329,6 +329,13 @@ func DefaultTemplateFiles() (map[string][]byte, error) {
 // template tree with workflows/repo-lifecycle.yaml approval.needed set to
 // approvals. The approval value 1 returns the byte-identical default tree.
 func DefaultTemplateFilesWithApprovals(approvals int) (map[string][]byte, error) {
+	return DefaultTemplateFilesWithApprovalSettings(approvals, true)
+}
+
+// DefaultTemplateFilesWithApprovalSettings returns the embedded default
+// .parametron template tree with approval.needed and approval.ask_again set.
+// approvals 1 with askAgain true returns the byte-identical default tree.
+func DefaultTemplateFilesWithApprovalSettings(approvals int, askAgain bool) (map[string][]byte, error) {
 	if approvals < 0 || approvals > 3 {
 		return nil, fmt.Errorf("approvals must be between 0 and 3")
 	}
@@ -345,9 +352,9 @@ func DefaultTemplateFilesWithApprovals(approvals int) (map[string][]byte, error)
 			return err
 		}
 		relative := strings.TrimPrefix(path, "templates/")
-		if approvals != 1 && relative == "workflows/repo-lifecycle.yaml" {
+		if (approvals != 1 || !askAgain) && relative == "workflows/repo-lifecycle.yaml" {
 			const marker = "approval:\n  team: managers\n  needed: 1\n  ask_again: true\n"
-			replacement := fmt.Sprintf("approval:\n  team: managers\n  needed: %d\n  ask_again: true\n", approvals)
+			replacement := fmt.Sprintf("approval:\n  team: managers\n  needed: %d\n  ask_again: %t\n", approvals, askAgain)
 			if !bytes.Contains(data, []byte(marker)) {
 				return fmt.Errorf("default repo-lifecycle template missing approval block")
 			}

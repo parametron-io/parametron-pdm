@@ -43,6 +43,18 @@ func TestDefaultTemplateFilesWithApprovals(t *testing.T) {
 			}
 		}
 	}
+	filesFalse, err := DefaultTemplateFilesWithApprovalSettings(1, false)
+	if err != nil {
+		t.Fatalf("DefaultTemplateFilesWithApprovalSettings(1,false): %v", err)
+	}
+	compiledFalse, resultFalse := Compile(filesFalse)
+	if !resultFalse.Valid || compiledFalse.Workflows.Approval == nil ||
+		compiledFalse.Workflows.Approval.AskAgain == nil || *compiledFalse.Workflows.Approval.AskAgain {
+		t.Fatalf("ask_again false compiled approval = %+v diagnostics=%+v", compiledFalse.Workflows.Approval, resultFalse.Diagnostics)
+	}
+	if !bytes.Contains(filesFalse["workflows/repo-lifecycle.yaml"], []byte("  ask_again: false\n")) {
+		t.Fatal("ask_again false template missing false line")
+	}
 	for _, invalid := range []int{-1, 4} {
 		if _, err := DefaultTemplateFilesWithApprovals(invalid); err == nil {
 			t.Fatalf("expected error for approvals %d", invalid)

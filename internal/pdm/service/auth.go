@@ -169,7 +169,7 @@ func (s *Service) Login(ctx context.Context, input LoginInput, meta RequestMeta)
 	if err != nil {
 		return model.UserSession{}, model.NewError("storage_failed", "session token generation failed")
 	}
-	expiresAt := now.Add(SessionTokenTTL)
+	expiresAt := now.Add(s.sessionTTL())
 	origin := meta.Origin
 	if origin == "" {
 		origin = audit.OriginAPI
@@ -221,7 +221,7 @@ func (s *Service) CreateUser(ctx context.Context, actor model.User, input Create
 	if err := model.ValidateEmail(email); err != nil {
 		return model.User{}, err
 	}
-	if err := model.ValidatePassword(input.Password); err != nil {
+	if err := model.ValidatePasswordWithMinLength(input.Password, s.defaultMinPasswordLength()); err != nil {
 		return model.User{}, err
 	}
 	role := s.defaultUserRole()
