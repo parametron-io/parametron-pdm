@@ -240,7 +240,11 @@ func (s *Store) CreateCheckinIntent(ctx context.Context, params CreateCheckinInt
 	createdAt := formatTimestamp(now)
 	branch := strings.TrimSpace(params.Branch)
 	if branch == "" {
-		branch = "main"
+		defaultBranch, err := repositoryDefaultBranch(ctx, tx, params.RepoID)
+		if err != nil {
+			return model.NewError("storage_failed", "load repository default branch failed")
+		}
+		branch = defaultBranch
 	}
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO checkin_intents
@@ -554,6 +558,18 @@ func optionalActorID(actorID int64) *int64 {
 	return audit.Ptr(actorID)
 }
 
+func repositoryDefaultBranch(ctx context.Context, queryer rowQueryer, repoID int64) (string, error) {
+	var branch string
+	if err := queryer.QueryRowContext(ctx, `SELECT default_branch FROM repositories WHERE id = ? AND deleted_at IS NULL`, repoID).Scan(&branch); err != nil {
+		return "", err
+	}
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		branch = "main"
+	}
+	return branch, nil
+}
+
 // LastCheckinActorID returns the actor id recorded by PDM for the most recent
 // committed check-in on one repository branch. It intentionally reads the
 // check-in intent record (not Git author metadata) and returns ok=false when
@@ -564,7 +580,11 @@ func (s *Store) LastCheckinActorID(ctx context.Context, repoID int64, branch str
 	}
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
-		branch = "main"
+		defaultBranch, err := repositoryDefaultBranch(ctx, s.db, repoID)
+		if err != nil {
+			return 0, false, model.NewError("storage_failed", "load repository default branch failed")
+		}
+		branch = defaultBranch
 	}
 	err = s.db.QueryRowContext(ctx,
 		`SELECT actor_id FROM checkin_intents
@@ -708,8 +728,13 @@ func (s *Store) ListReferencedObjectSHAs(ctx context.Context) (map[string]struct
 // HasPreparedCheckinIntentForBranch reports whether a prepared check-in intent
 // exists for the repository and branch.
 func (s *Store) HasPreparedCheckinIntentForBranch(ctx context.Context, repoID int64, branch string) (bool, error) {
-	if strings.TrimSpace(branch) == "" {
-		branch = "main"
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		defaultBranch, err := repositoryDefaultBranch(ctx, s.db, repoID)
+		if err != nil {
+			return false, model.NewError("storage_failed", "load repository default branch failed")
+		}
+		branch = defaultBranch
 	}
 	var count int
 	if err := s.db.QueryRowContext(ctx,

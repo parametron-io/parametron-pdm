@@ -55,8 +55,8 @@ func mapAdminSettingsValidationError(err error) error {
 }
 
 func (s *Service) recordAdminSettingsAudit(ctx context.Context, actor model.User, action string, changes map[string]serverconfig.KeyChange, meta RequestMeta) error {
-	if len(changes) == 0 {
-		return nil
+	if changes == nil {
+		changes = map[string]serverconfig.KeyChange{}
 	}
 	origin := meta.Origin
 	if origin == "" {

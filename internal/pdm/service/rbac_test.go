@@ -267,7 +267,7 @@ func TestRBACPermissionMatrixAndProjectVisibility(t *testing.T) {
 	if err != nil {
 		t.Fatalf("internal repo create: %v", err)
 	}
-	privateRepo, err := fx.service.CreateRepository(ctx, owner2, "shared", service.CreateRepositoryInput{Slug: "secret-repo"}, apiMeta())
+	privateRepo, err := fx.service.CreateRepository(ctx, owner2, "shared", service.CreateRepositoryInput{Slug: "secret-repo", Visibility: "private"}, apiMeta())
 	if err != nil {
 		t.Fatalf("private repo create: %v", err)
 	}

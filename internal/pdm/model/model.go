@@ -1213,6 +1213,9 @@ type Repository struct {
 	Description               string     `json:"description,omitempty"`
 	DefaultBranch             string     `json:"defaultBranch"`
 	Visibility                Visibility `json:"visibility"`
+	VisibilityFollowsProject  bool       `json:"visibility_follows_project"`
+	MaxFileBytes              *int64     `json:"max_file_bytes"`
+	DeleteMergedBranch        bool       `json:"delete_merged_branch"`
 	IsConfigRepo              bool       `json:"isConfigRepo"`
 	ForkedFromRepoID          *int64     `json:"forkedFromRepoId,omitempty"`
 	ForkedFromLabel           string     `json:"forkedFromLabel,omitempty"`

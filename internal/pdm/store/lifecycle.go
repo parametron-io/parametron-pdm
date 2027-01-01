@@ -15,6 +15,20 @@ import (
 
 const maxLifecycleDescriptionLength = 2048
 
+func int64PtrValuesEqual(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func limitChangeValue(value *int64) any {
+	if value == nil {
+		return nil
+	}
+	return *value
+}
+
 func validateLifecycleDescription(value string) (string, error) {
 	trimmed := strings.TrimSpace(value)
 	if len(trimmed) > maxLifecycleDescriptionLength {
@@ -137,19 +151,31 @@ func (s *Store) UpdateProjectLifecycle(ctx context.Context, params UpdateProject
 			return model.Project{}, err
 		}
 		newVisibility = *params.Visibility
-		rows, err := tx.QueryContext(ctx, `SELECT slug, visibility, is_config_repo FROM repositories WHERE project_id = ? AND deleted_at IS NULL ORDER BY slug ASC`, project.ID)
+		rows, err := tx.QueryContext(ctx, `SELECT id, slug, visibility, is_config_repo, visibility_follows_project FROM repositories WHERE project_id = ? AND deleted_at IS NULL ORDER BY slug ASC`, project.ID)
 		if err != nil {
 			return model.Project{}, fmt.Errorf("check project visibility ceiling: %w", err)
 		}
 		violating := []string{}
+		type repoVisibilityChange struct {
+			id            int64
+			oldVisibility string
+			newVisibility string
+		}
+		visibilityChanges := []repoVisibilityChange{}
 		for rows.Next() {
+			var repoID int64
 			var repoSlug, repoVisibility string
-			var isConfig int
-			if err := rows.Scan(&repoSlug, &repoVisibility, &isConfig); err != nil {
+			var isConfig, followsProject int
+			if err := rows.Scan(&repoID, &repoSlug, &repoVisibility, &isConfig, &followsProject); err != nil {
 				rows.Close()
 				return model.Project{}, fmt.Errorf("scan project repository visibility: %w", err)
 			}
-			if isConfig != 0 {
+			if isConfig != 0 || followsProject != 0 {
+				if repoVisibility != string(newVisibility) {
+					visibilityChanges = append(visibilityChanges, repoVisibilityChange{
+						id: repoID, oldVisibility: repoVisibility, newVisibility: string(newVisibility),
+					})
+				}
 				continue
 			}
 			if err := model.ValidateVisibilityCeiling(newVisibility, model.Visibility(repoVisibility)); err != nil {
@@ -162,9 +188,24 @@ func (s *Store) UpdateProjectLifecycle(ctx context.Context, params UpdateProject
 				"repositories": violating,
 			})
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE repositories SET visibility = ? WHERE project_id = ? AND is_config_repo = 1 AND deleted_at IS NULL`,
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE repositories SET visibility = ? WHERE project_id = ? AND deleted_at IS NULL AND (is_config_repo = 1 OR visibility_follows_project = 1)`,
 			string(newVisibility), project.ID); err != nil {
-			return model.Project{}, fmt.Errorf("sync config repository visibility: %w", err)
+			return model.Project{}, fmt.Errorf("sync following repository visibility: %w", err)
+		}
+		for _, changed := range visibilityChanges {
+			if err := audit.Record(ctx, tx, audit.Event{
+				Action: "repo.updated", ActorID: optionalActorID(params.ActorID),
+				ScopeType: audit.ScopeRepo, ScopeID: audit.Ptr(changed.id),
+				Origin: normalizedOrigin(params.Origin), IPAddress: params.IPAddress,
+				Metadata: map[string]any{
+					"repoId": changed.id, "projectId": project.ID,
+					"changes": map[string]any{"visibility": map[string]any{"old": changed.oldVisibility, "new": changed.newVisibility}},
+				},
+				CreatedAt: now,
+			}); err != nil {
+				return model.Project{}, err
+			}
 		}
 		changes["visibility"] = map[string]any{"old": string(project.Visibility), "new": string(newVisibility)}
 	}
@@ -199,17 +240,22 @@ func (s *Store) UpdateProjectLifecycle(ctx context.Context, params UpdateProject
 }
 
 // UpdateRepositoryLifecycleParams carries repository display/rename/visibility
-// updates. Nil fields are left unchanged.
+// and repository-default setting updates. Nil/Set=false fields are left
+// unchanged.
 type UpdateRepositoryLifecycleParams struct {
-	RepoID      int64
-	Slug        *string
-	Name        *string
-	Description *string
-	Visibility  *model.Visibility
-	ActorID     int64
-	Origin      audit.Origin
-	IPAddress   string
-	Now         time.Time
+	RepoID                   int64
+	Slug                     *string
+	Name                     *string
+	Description              *string
+	Visibility               *model.Visibility
+	VisibilityFollowsProject *bool
+	MaxFileBytesSet          bool
+	MaxFileBytes             *int64
+	DeleteMergedBranch       *bool
+	ActorID                  int64
+	Origin                   audit.Origin
+	IPAddress                string
+	Now                      time.Time
 }
 
 // UpdateRepositoryLifecycle applies active repository metadata/visibility
@@ -241,6 +287,9 @@ func (s *Store) UpdateRepositoryLifecycle(ctx context.Context, params UpdateRepo
 	changes := map[string]any{}
 	newSlug, newName, newDescription := repository.Slug, repository.Name, repository.Description
 	newVisibility := repository.Visibility
+	newVisibilityFollowsProject := repository.VisibilityFollowsProject
+	newMaxFileBytes := cloneInt64PtrValue(repository.MaxFileBytes)
+	newDeleteMergedBranch := repository.DeleteMergedBranch
 	if params.Slug != nil && *params.Slug != repository.Slug {
 		if err := model.ValidateSlug(*params.Slug); err != nil {
 			return model.Repository{}, err
@@ -282,6 +331,12 @@ func (s *Store) UpdateRepositoryLifecycle(ctx context.Context, params UpdateRepo
 			changes["description"] = map[string]any{"old": repository.Description, "new": newDescription}
 		}
 	}
+	if params.VisibilityFollowsProject != nil && *params.VisibilityFollowsProject && params.Visibility != nil {
+		return model.Repository{}, model.NewError("invalid_request", "visibility and visibility_follows_project cannot be combined when visibility_follows_project is true")
+	}
+	if repository.IsConfigRepo && (params.VisibilityFollowsProject != nil || params.MaxFileBytesSet || params.DeleteMergedBranch != nil) {
+		return model.Repository{}, model.ErrConfigRepoProtected
+	}
 	if params.Visibility != nil && *params.Visibility != repository.Visibility {
 		if err := model.ValidateVisibility(*params.Visibility); err != nil {
 			return model.Repository{}, err
@@ -292,12 +347,56 @@ func (s *Store) UpdateRepositoryLifecycle(ctx context.Context, params UpdateRepo
 		newVisibility = *params.Visibility
 		changes["visibility"] = map[string]any{"old": string(repository.Visibility), "new": string(newVisibility)}
 	}
+	if params.Visibility != nil && repository.VisibilityFollowsProject {
+		newVisibilityFollowsProject = false
+		changes["visibility_follows_project"] = map[string]any{"old": true, "new": false}
+	}
+	if params.VisibilityFollowsProject != nil {
+		desired := *params.VisibilityFollowsProject
+		if desired {
+			if project.Visibility != newVisibility {
+				changes["visibility"] = map[string]any{"old": string(newVisibility), "new": string(project.Visibility)}
+				newVisibility = project.Visibility
+			}
+		}
+		if desired != newVisibilityFollowsProject {
+			changes["visibility_follows_project"] = map[string]any{"old": newVisibilityFollowsProject, "new": desired}
+			newVisibilityFollowsProject = desired
+		}
+	}
+	if params.MaxFileBytesSet {
+		if params.MaxFileBytes != nil && *params.MaxFileBytes < 1 {
+			return model.Repository{}, model.NewError("invalid_request", "max_file_bytes must be 1 or more, or null for no limit")
+		}
+		if !int64PtrValuesEqual(repository.MaxFileBytes, params.MaxFileBytes) {
+			oldValue := limitChangeValue(repository.MaxFileBytes)
+			newValue := limitChangeValue(params.MaxFileBytes)
+			changes["max_file_bytes"] = map[string]any{"old": oldValue, "new": newValue}
+		}
+		newMaxFileBytes = cloneInt64PtrValue(params.MaxFileBytes)
+	}
+	if params.DeleteMergedBranch != nil && *params.DeleteMergedBranch != repository.DeleteMergedBranch {
+		newDeleteMergedBranch = *params.DeleteMergedBranch
+		changes["delete_merged_branch"] = map[string]any{"old": repository.DeleteMergedBranch, "new": newDeleteMergedBranch}
+	}
 	if len(changes) == 0 {
 		return repository, nil
 	}
+	followsArg := 0
+	if newVisibilityFollowsProject {
+		followsArg = 1
+	}
+	deleteMergedArg := 0
+	if newDeleteMergedBranch {
+		deleteMergedArg = 1
+	}
+	var maxFileArg any
+	if newMaxFileBytes != nil {
+		maxFileArg = *newMaxFileBytes
+	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE repositories SET slug = ?, name = ?, description = ?, visibility = ? WHERE id = ? AND deleted_at IS NULL`,
-		newSlug, newName, newDescription, string(newVisibility), repository.ID,
+		`UPDATE repositories SET slug = ?, name = ?, description = ?, visibility = ?, visibility_follows_project = ?, max_file_bytes = ?, delete_merged_branch = ? WHERE id = ? AND deleted_at IS NULL`,
+		newSlug, newName, newDescription, string(newVisibility), followsArg, maxFileArg, deleteMergedArg, repository.ID,
 	); err != nil {
 		if isUniqueConstraint(err) {
 			return model.Repository{}, model.ErrRepositoryExists

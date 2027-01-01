@@ -93,7 +93,7 @@ func (s *Store) GetUserByUsername(ctx context.Context, username string) (model.U
 }
 
 const projectColumns = `id, slug, name, description, owner_id, visibility, config_repo_id, degraded_policy, storage_quota_bytes, max_repositories, archived_at, deleted_at, created_at`
-const repositoryColumns = `id, project_id, slug, name, description, default_branch, visibility, is_config_repo, forked_from_repo_id, forked_from_label, forked_from_sha, forked_from_source_deleted_at, archived_at, deleted_at, created_at`
+const repositoryColumns = `id, project_id, slug, name, description, default_branch, visibility, visibility_follows_project, max_file_bytes, delete_merged_branch, is_config_repo, forked_from_repo_id, forked_from_label, forked_from_sha, forked_from_source_deleted_at, archived_at, deleted_at, created_at`
 
 // CreateProjectParams carries the validated inputs for one project.
 type CreateProjectParams struct {
@@ -312,16 +312,19 @@ func (s *Store) ListProjects(ctx context.Context) ([]model.Project, error) {
 
 // CreateRepositoryParams carries the validated inputs for one repository.
 type CreateRepositoryParams struct {
-	ProjectSlug   string
-	Slug          string
-	Name          string
-	Description   string
-	DefaultBranch string
-	Visibility    model.Visibility
-	IsConfigRepo  bool
-	ActorID       int64
-	Origin        audit.Origin
-	IPAddress     string
+	ProjectSlug              string
+	Slug                     string
+	Name                     string
+	Description              string
+	DefaultBranch            string
+	Visibility               model.Visibility
+	VisibilityFollowsProject bool
+	MaxFileBytes             *int64
+	DeleteMergedBranch       bool
+	IsConfigRepo             bool
+	ActorID                  int64
+	Origin                   audit.Origin
+	IPAddress                string
 }
 
 // CreateRepository inserts a repository row, runs beforeCommit (used to create
@@ -348,6 +351,9 @@ func (s *Store) CreateRepository(
 	}
 	if strings.TrimSpace(params.DefaultBranch) == "" {
 		return model.Repository{}, model.NewError("invalid_request", "default branch is required")
+	}
+	if params.MaxFileBytes != nil && *params.MaxFileBytes < 1 {
+		return model.Repository{}, model.NewError("invalid_request", "max_file_bytes must be 1 or more, or null for no limit")
 	}
 	if params.ActorID <= 0 {
 		return model.Repository{}, model.NewError("invalid_request", "actor is required")
@@ -409,10 +415,22 @@ func (s *Store) CreateRepository(
 		repoName = params.Slug
 	}
 	repoDescription := strings.TrimSpace(params.Description)
+	followsProject := 0
+	if params.VisibilityFollowsProject {
+		followsProject = 1
+	}
+	deleteMerged := 0
+	if params.DeleteMergedBranch {
+		deleteMerged = 1
+	}
+	var maxFileArg any
+	if params.MaxFileBytes != nil {
+		maxFileArg = *params.MaxFileBytes
+	}
 	result, err := tx.ExecContext(ctx,
-		`INSERT INTO repositories (project_id, slug, name, description, default_branch, visibility, is_config_repo, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		projectID, params.Slug, repoName, repoDescription, params.DefaultBranch, string(params.Visibility), isConfigRepo, createdAt,
+		`INSERT INTO repositories (project_id, slug, name, description, default_branch, visibility, visibility_follows_project, max_file_bytes, delete_merged_branch, is_config_repo, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		projectID, params.Slug, repoName, repoDescription, params.DefaultBranch, string(params.Visibility), followsProject, maxFileArg, deleteMerged, isConfigRepo, createdAt,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -460,22 +478,26 @@ func (s *Store) CreateRepository(
 	}
 
 	return model.Repository{
-		ID:            id,
-		ProjectID:     projectID,
-		Slug:          params.Slug,
-		Name:          repoName,
-		Description:   repoDescription,
-		DefaultBranch: params.DefaultBranch,
-		Visibility:    params.Visibility,
-		IsConfigRepo:  params.IsConfigRepo,
-		CreatedAt:     createdAt,
+		ID:                       id,
+		ProjectID:                projectID,
+		Slug:                     params.Slug,
+		Name:                     repoName,
+		Description:              repoDescription,
+		DefaultBranch:            params.DefaultBranch,
+		Visibility:               params.Visibility,
+		VisibilityFollowsProject: params.VisibilityFollowsProject,
+		MaxFileBytes:             cloneInt64PtrValue(params.MaxFileBytes),
+		DeleteMergedBranch:       params.DeleteMergedBranch,
+		IsConfigRepo:             params.IsConfigRepo,
+		CreatedAt:                createdAt,
 	}, nil
 }
 
 // GetRepositoryBySlug loads one repository by project slug and repository slug.
 func (s *Store) GetRepositoryBySlug(ctx context.Context, projectSlug, repoSlug string) (model.Repository, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT r.id, r.project_id, r.slug, r.name, r.description, r.default_branch, r.visibility, r.is_config_repo,
+		`SELECT r.id, r.project_id, r.slug, r.name, r.description, r.default_branch, r.visibility,
+		        r.visibility_follows_project, r.max_file_bytes, r.delete_merged_branch, r.is_config_repo,
 		        r.forked_from_repo_id, r.forked_from_label, r.forked_from_sha, r.forked_from_source_deleted_at,
 		        r.archived_at, r.deleted_at, r.created_at
 		 FROM repositories r
@@ -499,7 +521,8 @@ func (s *Store) ListRepositories(ctx context.Context, projectSlug string) ([]mod
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT r.id, r.project_id, r.slug, r.name, r.description, r.default_branch, r.visibility, r.is_config_repo,
+		`SELECT r.id, r.project_id, r.slug, r.name, r.description, r.default_branch, r.visibility,
+		        r.visibility_follows_project, r.max_file_bytes, r.delete_merged_branch, r.is_config_repo,
 		        r.forked_from_repo_id, r.forked_from_label, r.forked_from_sha, r.forked_from_source_deleted_at,
 		        r.archived_at, r.deleted_at, r.created_at
 		 FROM repositories r
@@ -568,10 +591,19 @@ func scanProject(row scanner) (model.Project, error) {
 	return project, nil
 }
 
+func cloneInt64PtrValue(value *int64) *int64 {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
+
 func scanRepository(row scanner) (model.Repository, error) {
 	var repository model.Repository
 	var visibility string
-	var isConfigRepo int
+	var followsProject, deleteMerged, isConfigRepo int
+	var maxFileBytes sql.NullInt64
 	var forkedFromRepoID sql.NullInt64
 	var forkedFromLabel, forkedFromSHA, forkedSourceDeletedAt sql.NullString
 	var archivedAt, deletedAt sql.NullString
@@ -583,6 +615,9 @@ func scanRepository(row scanner) (model.Repository, error) {
 		&repository.Description,
 		&repository.DefaultBranch,
 		&visibility,
+		&followsProject,
+		&maxFileBytes,
+		&deleteMerged,
 		&isConfigRepo,
 		&forkedFromRepoID,
 		&forkedFromLabel,
@@ -595,6 +630,12 @@ func scanRepository(row scanner) (model.Repository, error) {
 		return model.Repository{}, err
 	}
 	repository.Visibility = model.Visibility(visibility)
+	repository.VisibilityFollowsProject = followsProject != 0
+	if maxFileBytes.Valid {
+		value := maxFileBytes.Int64
+		repository.MaxFileBytes = &value
+	}
+	repository.DeleteMergedBranch = deleteMerged != 0
 	repository.IsConfigRepo = isConfigRepo != 0
 	if forkedFromRepoID.Valid {
 		value := forkedFromRepoID.Int64

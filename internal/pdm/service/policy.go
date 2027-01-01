@@ -273,14 +273,17 @@ func (s *Service) bootstrapProjectConfiguration(
 	meta RequestMeta,
 ) (model.Project, error) {
 	repository, err := s.store.CreateRepository(ctx, store.CreateRepositoryParams{
-		ProjectSlug:   project.Slug,
-		Slug:          model.ConfigRepoSlug,
-		DefaultBranch: "main",
-		Visibility:    project.Visibility,
-		IsConfigRepo:  true,
-		ActorID:       actor.ID,
-		Origin:        meta.Origin,
-		IPAddress:     meta.IPAddress,
+		ProjectSlug:              project.Slug,
+		Slug:                     model.ConfigRepoSlug,
+		DefaultBranch:            "main",
+		Visibility:               project.Visibility,
+		VisibilityFollowsProject: false,
+		MaxFileBytes:             nil,
+		DeleteMergedBranch:       true,
+		IsConfigRepo:             true,
+		ActorID:                  actor.ID,
+		Origin:                   meta.Origin,
+		IPAddress:                meta.IPAddress,
 	}, func(repoID int64) error {
 		if _, initErr := gitstore.InitBare(ctx, s.gitRoot, repoID, "main"); initErr != nil {
 			return model.NewError("storage_failed", "bare git repository initialization failed")

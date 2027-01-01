@@ -99,8 +99,21 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   private); new users copy `defaults.user.role` (default member), use
   `defaults.user.max_projects` (default 5, `none` for no limit), and new
   passwords/sign-ins use `min_password_length` (8–64, default 8) and
-  `session_hours` (12/168/720, default 12). Existing projects/users/sessions
-  never change on later default updates. Number settings require whole numbers
+  `session_hours` (12/168/720, default 12). New non-config repositories copy
+  `defaults.repository.visibility` (`project` default or `private`),
+  `main_branch` (default `main`), `max_file_mb` (default 500, `none` for no
+  limit, 1024^2 bytes), and `delete_merged_branch` (default true); `.parametron`
+  always uses `main`, has no file limit, and is not affected. Existing
+  projects/users/sessions/repositories never change on later default updates;
+  existing repositories have no file limit, delete merged branches, and follow
+  project visibility only if non-private visibility already matched the project
+  (migration 0026; private repositories stay private). Admin-only repository
+  PATCH settings `visibility_follows_project`, `max_file_bytes`, and
+  `delete_merged_branch` are exposed on repository objects; check-ins/upload
+  targets above `max_file_bytes` return `413 file_too_large` with `path`,
+  `size_bytes`, `limit_bytes` while existing files and merges keep working.
+  Code paths use each repository's `default_branch` rather than assuming
+  `main`. Number settings require whole numbers
   in YAML and JSON; empty limit values and YAML `null` are rejected (`none` in
   YAML, `null` in JSON APIs). Admin-only `GET/PUT /api/v1/admin/settings` and
   `PUT/DELETE /api/v1/admin/settings/logo` use optimistic revision checks
@@ -110,12 +123,14 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   total settings wait covering in-process serialization plus the data-directory
   lock (`409 settings_busy`) while `backup create` holds the lock for the whole
   backup; once a commit starts, commit/snapshot update/audit finish under a
-  bounded request-detached context even if the client disconnects. Hybrid
-  backups include it through an optional `server_config`
+  bounded request-detached context even if the client disconnects. An invalid
+  `server.yaml` is always rewritten by the next save even when desired values
+  equal the built-in fallback. Hybrid backups include it through an optional `server_config`
   manifest field while `format_version` stays `"1"`. See
   [ADR 0056](../decisions/0056-server-settings-server-yaml.md),
   [ADR 0064](../decisions/0064-server-roles-and-limits.md),
-  [ADR 0065](../decisions/0065-server-settings-http.md) and
+  [ADR 0065](../decisions/0065-server-settings-http.md),
+  [ADR 0066](../decisions/0066-repository-defaults-and-settings.md) and
   [Server-Wide Settings](server-settings.md).
 - **Server role and creation limit boundary:** migration 0025 adds `users.role`
   (`admin`/`manager`/`member`, existing admins -> admin, other existing users

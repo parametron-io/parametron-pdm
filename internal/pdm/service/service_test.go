@@ -12,6 +12,7 @@ import (
 	"parametron/internal/pdm/audit"
 	"parametron/internal/pdm/model"
 	"parametron/internal/pdm/objstore"
+	"parametron/internal/pdm/serverconfig"
 	"parametron/internal/pdm/service"
 	"parametron/internal/pdm/storage"
 	"parametron/internal/pdm/store"
@@ -96,6 +97,17 @@ func TestCreateProjectRejectsInvalidInput(t *testing.T) {
 	}
 }
 
+func serviceRepositoryValuesEqual(a, b model.Repository) bool {
+	if (a.MaxFileBytes == nil) != (b.MaxFileBytes == nil) {
+		return false
+	}
+	if a.MaxFileBytes != nil && *a.MaxFileBytes != *b.MaxFileBytes {
+		return false
+	}
+	a.MaxFileBytes, b.MaxFileBytes = nil, nil
+	return a == b
+}
+
 func TestCreateRepositoryInitializesBareGitAndDefaultsToPrivate(t *testing.T) {
 	fx := newFixture(t)
 	ctx := context.Background()
@@ -111,7 +123,10 @@ func TestCreateRepositoryInitializesBareGitAndDefaultsToPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateRepository: %v", err)
 	}
-	if repository.Visibility != model.VisibilityPrivate || repository.DefaultBranch != "main" {
+	if repository.Visibility != model.VisibilityInternal || !repository.VisibilityFollowsProject ||
+		repository.DefaultBranch != "main" || repository.MaxFileBytes == nil ||
+		*repository.MaxFileBytes != serverconfig.DefaultMaxFileMB*serverconfig.BytesPerMB ||
+		!repository.DeleteMergedBranch {
 		t.Fatalf("unexpected repository: %+v", repository)
 	}
 
@@ -128,7 +143,7 @@ func TestCreateRepositoryInitializesBareGitAndDefaultsToPrivate(t *testing.T) {
 	}
 
 	loaded, err := fx.service.GetRepository(ctx, fx.user, "customer-a", "part-x")
-	if err != nil || loaded != repository {
+	if err != nil || !serviceRepositoryValuesEqual(loaded, repository) {
 		t.Fatalf("GetRepository = %+v, %v", loaded, err)
 	}
 

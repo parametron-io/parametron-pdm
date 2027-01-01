@@ -620,6 +620,9 @@ func (s *Service) Checkin(
 			objectSizes[change.SHA256] = info.SizeBytes
 			objects = append(objects, store.CheckinObject{SHA256: change.SHA256, SizeBytes: info.SizeBytes})
 		}
+		if err := enforceRepositoryFileLimit(repo, change.Path, info.SizeBytes); err != nil {
+			return CheckinResult{}, err
+		}
 	}
 
 	changesJSON, err := canonicalChangesJSON(changes)

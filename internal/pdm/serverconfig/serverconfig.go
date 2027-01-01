@@ -64,6 +64,16 @@ const (
 	DefaultMinPasswordLength = 8
 	// DefaultSessionHours is the built-in login session lifetime in hours.
 	DefaultSessionHours = 12
+	// DefaultRepositoryVisibility is the built-in new-repository visibility default.
+	DefaultRepositoryVisibility = "project"
+	// DefaultMainBranch is the built-in new-repository main branch default.
+	DefaultMainBranch = "main"
+	// DefaultMaxFileMB is the built-in new-repository maximum file size in MiB.
+	DefaultMaxFileMB int64 = 500
+	// DefaultDeleteMergedBranch is the built-in merged source-branch deletion default.
+	DefaultDeleteMergedBranch = true
+	// BytesPerMB is the canonical MiB byte conversion (1024^2).
+	BytesPerMB int64 = 1 << 20
 	// BytesPerGB is the canonical GiB byte conversion (1024^3).
 	BytesPerGB int64 = 1 << 30
 	// SaveLockTimeout bounds how long a save waits for saveMu plus the settings lock.
@@ -174,10 +184,19 @@ type UserDefaults struct {
 	SessionHours      *int
 }
 
+// RepositoryDefaults holds new-repository defaults.
+type RepositoryDefaults struct {
+	Visibility         string
+	MainBranch         string
+	MaxFileMB          Limit
+	DeleteMergedBranch *bool
+}
+
 // Defaults holds server-wide defaults.
 type Defaults struct {
-	Project ProjectDefaults
-	User    UserDefaults
+	Project    ProjectDefaults
+	User       UserDefaults
+	Repository RepositoryDefaults
 }
 
 // Settings is the complete validated server-wide settings model.
@@ -202,6 +221,12 @@ func BuiltinSettings() Settings {
 			MaxProjects:       Limit{Set: true, Value: int64Pointer(DefaultMaxProjects)},
 			MinPasswordLength: intPointer(DefaultMinPasswordLength),
 			SessionHours:      intPointer(DefaultSessionHours),
+		},
+		Repository: RepositoryDefaults{
+			Visibility:         DefaultRepositoryVisibility,
+			MainBranch:         DefaultMainBranch,
+			MaxFileMB:          Limit{Set: true, Value: int64Pointer(DefaultMaxFileMB)},
+			DeleteMergedBranch: boolPointer(DefaultDeleteMergedBranch),
 		},
 	}}
 }
@@ -244,8 +269,9 @@ type Manager struct {
 	dataDir string
 	logger  *slog.Logger
 
-	mu       sync.RWMutex
-	snapshot Snapshot
+	mu           sync.RWMutex
+	snapshot     Snapshot
+	needsRewrite bool
 
 	saveCh      chan struct{}
 	lockTimeout time.Duration
@@ -312,11 +338,13 @@ func Load(ctx context.Context, dataDir string, logger *slog.Logger) *Manager {
 	content, err := gitstore.FileContentAtCommit(ctx, repoDir, head, SettingsFile)
 	if err != nil {
 		logger.Error("server.yaml could not be read; using built-in values", "error", err)
+		manager.needsRewrite = true
 		return manager
 	}
 	settings, logoFilename, err := parseServerYAML(content)
 	if err != nil {
 		logger.Error("server.yaml is invalid; using built-in values", "error", err)
+		manager.needsRewrite = true
 		return manager
 	}
 	revision := head
@@ -386,6 +414,10 @@ func cloneSettings(settings Settings) Settings {
 	}
 	if settings.Defaults.User.SessionHours != nil {
 		cloned.Defaults.User.SessionHours = intPointer(*settings.Defaults.User.SessionHours)
+	}
+	cloned.Defaults.Repository.MaxFileMB = cloneLimit(settings.Defaults.Repository.MaxFileMB)
+	if settings.Defaults.Repository.DeleteMergedBranch != nil {
+		cloned.Defaults.Repository.DeleteMergedBranch = boolPointer(*settings.Defaults.Repository.DeleteMergedBranch)
 	}
 	return cloned
 }
@@ -463,6 +495,37 @@ func ValidateSettings(settings Settings) (Settings, error) {
 		return Settings{}, validationError("defaults.user.session_hours", "defaults.user.session_hours must be 12, 168, or 720")
 	}
 	normalized.Defaults.User.SessionHours = intPointer(sessionHours)
+	repoVisibility := settings.Defaults.Repository.Visibility
+	if repoVisibility == "" {
+		repoVisibility = DefaultRepositoryVisibility
+	}
+	if repoVisibility != "project" && repoVisibility != "private" {
+		return Settings{}, validationError("defaults.repository.visibility", "defaults.repository.visibility must be project or private")
+	}
+	normalized.Defaults.Repository.Visibility = repoVisibility
+	mainBranch := settings.Defaults.Repository.MainBranch
+	if mainBranch == "" {
+		mainBranch = DefaultMainBranch
+	}
+	if err := model.ValidateBranchName(mainBranch); err != nil {
+		return Settings{}, validationError("defaults.repository.main_branch", "defaults.repository.main_branch must be a valid branch name")
+	}
+	normalized.Defaults.Repository.MainBranch = mainBranch
+	maxFileMB, err := validateLimit(
+		"defaults.repository.max_file_mb", settings.Defaults.Repository.MaxFileMB, DefaultMaxFileMB,
+	)
+	if err != nil {
+		return Settings{}, err
+	}
+	if maxFileMB.Value != nil && *maxFileMB.Value > math.MaxInt64/BytesPerMB {
+		return Settings{}, validationError("defaults.repository.max_file_mb", "defaults.repository.max_file_mb is too large")
+	}
+	normalized.Defaults.Repository.MaxFileMB = maxFileMB
+	deleteMerged := DefaultDeleteMergedBranch
+	if settings.Defaults.Repository.DeleteMergedBranch != nil {
+		deleteMerged = *settings.Defaults.Repository.DeleteMergedBranch
+	}
+	normalized.Defaults.Repository.DeleteMergedBranch = boolPointer(deleteMerged)
 	if settings.Company != nil {
 		name := strings.TrimSpace(settings.Company.Name)
 		if !validCompanyName(name) {
@@ -619,8 +682,16 @@ type yamlCompany struct {
 }
 
 type yamlDefaults struct {
-	Project yamlProject `yaml:"project"`
-	User    yamlUser    `yaml:"user"`
+	Project    yamlProject    `yaml:"project"`
+	User       yamlUser       `yaml:"user"`
+	Repository yamlRepository `yaml:"repository"`
+}
+
+type yamlRepository struct {
+	Visibility         string `yaml:"visibility"`
+	MainBranch         string `yaml:"main_branch"`
+	MaxFileMB          any    `yaml:"max_file_mb"`
+	DeleteMergedBranch bool   `yaml:"delete_merged_branch"`
 }
 
 type yamlProject struct {
@@ -669,6 +740,12 @@ func serializeServerYAML(settings Settings, logoFilename string) ([]byte, error)
 				MinPasswordLength: intValue(settings.Defaults.User.MinPasswordLength, DefaultMinPasswordLength),
 				SessionHours:      intValue(settings.Defaults.User.SessionHours, DefaultSessionHours),
 			},
+			Repository: yamlRepository{
+				Visibility:         settings.Defaults.Repository.Visibility,
+				MainBranch:         settings.Defaults.Repository.MainBranch,
+				MaxFileMB:          limitYAMLValue(settings.Defaults.Repository.MaxFileMB),
+				DeleteMergedBranch: settings.Defaults.Repository.DeleteMergedBranch != nil && *settings.Defaults.Repository.DeleteMergedBranch,
+			},
 		},
 	}
 	if settings.Company != nil {
@@ -713,6 +790,12 @@ func parseServerYAML(data []byte) (Settings, string, error) {
 				MinPasswordLength yaml.Node `yaml:"min_password_length"`
 				SessionHours      yaml.Node `yaml:"session_hours"`
 			} `yaml:"user"`
+			Repository *struct {
+				Visibility         yaml.Node `yaml:"visibility"`
+				MainBranch         yaml.Node `yaml:"main_branch"`
+				MaxFileMB          yaml.Node `yaml:"max_file_mb"`
+				DeleteMergedBranch yaml.Node `yaml:"delete_merged_branch"`
+			} `yaml:"repository"`
 		} `yaml:"defaults"`
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
@@ -789,6 +872,28 @@ func parseServerYAML(data []byte) (Settings, string, error) {
 			return Settings{}, "", errors.New("defaults.user.session_hours must be a whole number (12, 168, or 720)")
 		}
 		settings.Defaults.User.SessionHours = sessionHours
+	}
+	if raw.Defaults.Repository != nil {
+		if value, present, repoErr := parseOptionalYAMLString(&raw.Defaults.Repository.Visibility); repoErr != nil || (present && value == "") {
+			return Settings{}, "", errors.New("defaults.repository.visibility must be project or private")
+		} else if present {
+			settings.Defaults.Repository.Visibility = value
+		}
+		if value, present, repoErr := parseOptionalYAMLString(&raw.Defaults.Repository.MainBranch); repoErr != nil || (present && value == "") {
+			return Settings{}, "", errors.New("defaults.repository.main_branch must be a valid branch name")
+		} else if present {
+			settings.Defaults.Repository.MainBranch = value
+		}
+		maxFileMB, limitErr := parseYAMLLimit(&raw.Defaults.Repository.MaxFileMB)
+		if limitErr != nil {
+			return Settings{}, "", errors.New("defaults.repository.max_file_mb must be 1 or more, or none")
+		}
+		settings.Defaults.Repository.MaxFileMB = maxFileMB
+		deleteMerged, deleteErr := parseOptionalYAMLBool(&raw.Defaults.Repository.DeleteMergedBranch)
+		if deleteErr != nil {
+			return Settings{}, "", errors.New("defaults.repository.delete_merged_branch must be true or false")
+		}
+		settings.Defaults.Repository.DeleteMergedBranch = deleteMerged
 	}
 	logoFilename := ""
 	if raw.Company != nil {

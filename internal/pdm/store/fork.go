@@ -15,18 +15,21 @@ import (
 
 // CreateForkRepositoryParams carries the inputs for one independent hard fork.
 type CreateForkRepositoryParams struct {
-	ProjectSlug   string
-	Slug          string
-	DefaultBranch string
-	Visibility    model.Visibility
-	SourceRepoID  int64
-	SourceLabel   string
-	SourceSHA     string
-	ProvenanceTag string
-	ActorID       int64
-	Origin        audit.Origin
-	IPAddress     string
-	Now           time.Time
+	ProjectSlug              string
+	Slug                     string
+	DefaultBranch            string
+	Visibility               model.Visibility
+	VisibilityFollowsProject bool
+	MaxFileBytes             *int64
+	DeleteMergedBranch       bool
+	SourceRepoID             int64
+	SourceLabel              string
+	SourceSHA                string
+	ProvenanceTag            string
+	ActorID                  int64
+	Origin                   audit.Origin
+	IPAddress                string
+	Now                      time.Time
 }
 
 type repoCopyStats struct {
@@ -75,6 +78,9 @@ func (s *Store) CreateForkRepository(ctx context.Context, params CreateForkRepos
 	}
 	if strings.TrimSpace(params.SourceSHA) == "" {
 		return model.Repository{}, model.NewError("invalid_request", "source commit sha is required")
+	}
+	if params.MaxFileBytes != nil && *params.MaxFileBytes < 1 {
+		return model.Repository{}, model.NewError("invalid_request", "max_file_bytes must be 1 or more, or null for no limit")
 	}
 	now := params.Now
 	if now.IsZero() {
@@ -129,10 +135,23 @@ func (s *Store) CreateForkRepository(ctx context.Context, params CreateForkRepos
 		return model.Repository{}, err
 	}
 	createdAt := formatTimestamp(now)
+	followsProject := 0
+	if params.VisibilityFollowsProject {
+		followsProject = 1
+	}
+	deleteMerged := 0
+	if params.DeleteMergedBranch {
+		deleteMerged = 1
+	}
+	var maxFileArg any
+	if params.MaxFileBytes != nil {
+		maxFileArg = *params.MaxFileBytes
+	}
 	result, err := tx.ExecContext(ctx,
-		`INSERT INTO repositories (project_id, slug, name, description, default_branch, visibility, forked_from_repo_id, forked_from_label, forked_from_sha, is_config_repo, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+		`INSERT INTO repositories (project_id, slug, name, description, default_branch, visibility, visibility_follows_project, max_file_bytes, delete_merged_branch, forked_from_repo_id, forked_from_label, forked_from_sha, is_config_repo, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
 		projectID, params.Slug, params.Slug, "", params.DefaultBranch, string(params.Visibility),
+		followsProject, maxFileArg, deleteMerged,
 		params.SourceRepoID, params.SourceLabel, params.SourceSHA, createdAt,
 	)
 	if err != nil {
@@ -202,17 +221,20 @@ func (s *Store) CreateForkRepository(ctx context.Context, params CreateForkRepos
 	}
 	sourceID := params.SourceRepoID
 	return model.Repository{
-		ID:               repoID,
-		ProjectID:        projectID,
-		Slug:             params.Slug,
-		Name:             params.Slug,
-		DefaultBranch:    params.DefaultBranch,
-		Visibility:       params.Visibility,
-		IsConfigRepo:     false,
-		ForkedFromRepoID: &sourceID,
-		ForkedFromLabel:  params.SourceLabel,
-		ForkedFromSHA:    params.SourceSHA,
-		CreatedAt:        createdAt,
+		ID:                       repoID,
+		ProjectID:                projectID,
+		Slug:                     params.Slug,
+		Name:                     params.Slug,
+		DefaultBranch:            params.DefaultBranch,
+		Visibility:               params.Visibility,
+		VisibilityFollowsProject: params.VisibilityFollowsProject,
+		MaxFileBytes:             cloneInt64PtrValue(params.MaxFileBytes),
+		DeleteMergedBranch:       params.DeleteMergedBranch,
+		IsConfigRepo:             false,
+		ForkedFromRepoID:         &sourceID,
+		ForkedFromLabel:          params.SourceLabel,
+		ForkedFromSHA:            params.SourceSHA,
+		CreatedAt:                createdAt,
 	}, nil
 }
 

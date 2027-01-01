@@ -33,9 +33,17 @@ curl -X PATCH -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/js
   Studio/integration configs. Audit `project.updated`/`repo.updated` records
   old/new changed fields.
 - Project visibility narrowing fails `409 visibility_exceeds_project` with
-  `details.repositories` while any non-config repository is broader; narrow
-  repository visibility first. The `.parametron` config repository visibility is
-  synchronized automatically.
+  `details.repositories` while any non-following non-config repository is
+  broader; narrow repository visibility first. Repositories with
+  `visibility_follows_project: true` follow the project automatically, and the
+  `.parametron` config repository visibility is synchronized automatically.
+  `PATCH` also accepts admin-only `visibility_follows_project`,
+  `max_file_bytes` (number or `null`), and `delete_merged_branch`;
+  `visibility` together with `visibility_follows_project: true` returns
+  `400 invalid_request`, and `visibility` alone stops following.
+- Check-ins above `max_file_bytes` return `413 file_too_large` with `path`,
+  `size_bytes`, `limit_bytes`; upload targets reject oversize before upload
+  starts. Existing files and merges of existing files remain allowed.
 - Config repository `.parametron` cannot be renamed (slug or name); attempts
   return `409 config_repo_protected`. Config repository archive/delete are
   blocked as well; it is retained/tombstoned only as part of project deletion.

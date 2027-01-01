@@ -44,6 +44,9 @@ func (s *Service) CreateUploadTarget(ctx context.Context, actor model.User, repo
 	if sizeBytes < 0 {
 		return UploadTarget{}, model.NewError("invalid_request", "size_bytes must not be negative")
 	}
+	if err := enforceRepositoryFileLimit(repo, "", sizeBytes); err != nil {
+		return UploadTarget{}, err
+	}
 
 	now := time.Now().UTC()
 	alreadyPresent := false

@@ -208,8 +208,10 @@ func (s *Service) finalizeMergeIntent(
 
 	// 1. Source branch cleanup (idempotent; missing is fine on recovery).
 	repoDir := gitstore.BarePath(s.gitRoot, repo.ID)
-	if err := s.cleanupMergeSourceBranch(ctx, repoDir, intent.SourceBranch, intent.SourceHeadSHA, recovered); err != nil {
-		return model.WorkItem{}, err
+	if repo.DeleteMergedBranch {
+		if err := s.cleanupMergeSourceBranch(ctx, repoDir, intent.SourceBranch, intent.SourceHeadSHA, recovered); err != nil {
+			return model.WorkItem{}, err
+		}
 	}
 	if err := callHook("after_source_delete"); err != nil {
 		return model.WorkItem{}, err

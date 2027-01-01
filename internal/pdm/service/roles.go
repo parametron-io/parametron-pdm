@@ -45,6 +45,34 @@ func (s *Service) defaultMinPasswordLength() int {
 	return serverconfig.DefaultMinPasswordLength
 }
 
+func enforceRepositoryFileLimit(repo model.Repository, path string, sizeBytes int64) error {
+	if repo.IsConfigRepo || repo.MaxFileBytes == nil {
+		return nil
+	}
+	if sizeBytes > *repo.MaxFileBytes {
+		return model.NewErrorWithDetails("file_too_large", "file exceeds repository maximum file size", map[string]any{
+			"path": path, "size_bytes": sizeBytes, "limit_bytes": *repo.MaxFileBytes,
+		})
+	}
+	return nil
+}
+
+func (s *Service) defaultMaxFileBytes() *int64 {
+	limit := s.serverDefaults().Repository.MaxFileMB
+	if limit.Value == nil {
+		return nil
+	}
+	bytes := *limit.Value * serverconfig.BytesPerMB
+	return &bytes
+}
+
+func (s *Service) defaultDeleteMergedBranch() bool {
+	if value := s.serverDefaults().Repository.DeleteMergedBranch; value != nil {
+		return *value
+	}
+	return serverconfig.DefaultDeleteMergedBranch
+}
+
 func (s *Service) sessionTTL() time.Duration {
 	hours := serverconfig.DefaultSessionHours
 	if value := s.serverDefaults().User.SessionHours; value != nil {

@@ -151,7 +151,8 @@ curl -i -H "$AUTH" -H 'Content-Type: application/json' \
 # List projects (deterministic slug order)
 curl -i -H "$AUTH" http://127.0.0.1:8080/api/v1/projects
 
-# Create a repository; this initializes <data-dir>/git/<repo-id>.git on main
+# Create a repository; this initializes <data-dir>/git/<repo-id>.git on the
+# configured main branch (built-in default main)
 curl -i -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"slug":"part-x"}' \
   http://127.0.0.1:8080/api/v1/projects/customer-a/repos
@@ -167,8 +168,12 @@ Errors use a stable JSON envelope:
 {"error":{"code":"visibility_exceeds_project","message":"repository visibility cannot be broader than project visibility"}}
 ```
 
-Repository visibility defaults to `private` and cannot be broader than the
-owning project's visibility.
+Repository visibility follows `defaults.repository.visibility` (`project` by
+default, or `private`) and cannot be broader than the owning project's
+visibility. Repository-specific `visibility_follows_project`,
+`max_file_bytes`, and `delete_merged_branch` settings are admin-only PATCH
+fields; see [Server-Wide Settings](server-settings.md) and
+[ADR 0066](../decisions/0066-repository-defaults-and-settings.md).
 
 The default data directory layout is:
 

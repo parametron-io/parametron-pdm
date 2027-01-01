@@ -1166,7 +1166,7 @@ func statusForCode(code string) int {
 		return http.StatusBadRequest
 	case "forbidden", "invalid_presigned_url", "fork_visibility_exceeds_source", "cors_origin_not_allowed", "runner_revoked", "invalid_setup_code", "project_create_forbidden":
 		return http.StatusForbidden
-	case "request_too_large", "attachment_too_large":
+	case "request_too_large", "attachment_too_large", "file_too_large":
 		return http.StatusRequestEntityTooLarge
 	case "rate_limited", "setup_code_locked":
 		return http.StatusTooManyRequests

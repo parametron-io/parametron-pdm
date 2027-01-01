@@ -124,7 +124,10 @@ func (s *Service) ForkRepository(ctx context.Context, actor model.User, sourceRe
 	repository, err := s.store.CreateForkRepository(ctx, store.CreateForkRepositoryParams{
 		ProjectSlug: targetProject.Slug, Slug: strings.TrimSpace(input.Slug),
 		DefaultBranch: sourceRepo.DefaultBranch, Visibility: targetVisibility,
-		SourceRepoID: sourceRepo.ID, SourceLabel: label, SourceSHA: sourceHead,
+		VisibilityFollowsProject: false,
+		MaxFileBytes:             s.defaultMaxFileBytes(),
+		DeleteMergedBranch:       s.defaultDeleteMergedBranch(),
+		SourceRepoID:             sourceRepo.ID, SourceLabel: label, SourceSHA: sourceHead,
 		ProvenanceTag: provenanceTag, ActorID: actor.ID, Origin: meta.Origin, IPAddress: meta.IPAddress, Now: now,
 	}, func(targetRepoID int64) error {
 		targetDir, cloneErr := gitstore.CloneBare(ctx, s.gitRoot, targetRepoID, sourceDir)
