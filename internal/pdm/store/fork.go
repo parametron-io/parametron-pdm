@@ -148,11 +148,11 @@ func (s *Store) CreateForkRepository(ctx context.Context, params CreateForkRepos
 		maxFileArg = *params.MaxFileBytes
 	}
 	result, err := tx.ExecContext(ctx,
-		`INSERT INTO repositories (project_id, slug, name, description, default_branch, visibility, visibility_follows_project, max_file_bytes, delete_merged_branch, forked_from_repo_id, forked_from_label, forked_from_sha, is_config_repo, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+		`INSERT INTO repositories (project_id, slug, name, description, default_branch, visibility, visibility_follows_project, max_file_bytes, delete_merged_branch, forked_from_repo_id, forked_from_label, forked_from_sha, is_config_repo, size_git_bytes, created_at, last_change_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
 		projectID, params.Slug, params.Slug, "", params.DefaultBranch, string(params.Visibility),
 		followsProject, maxFileArg, deleteMerged,
-		params.SourceRepoID, params.SourceLabel, params.SourceSHA, createdAt,
+		params.SourceRepoID, params.SourceLabel, params.SourceSHA, createdAt, createdAt,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -235,6 +235,7 @@ func (s *Store) CreateForkRepository(ctx context.Context, params CreateForkRepos
 		ForkedFromLabel:          params.SourceLabel,
 		ForkedFromSHA:            params.SourceSHA,
 		CreatedAt:                createdAt,
+		LastChangeAt:             createdAt,
 	}, nil
 }
 

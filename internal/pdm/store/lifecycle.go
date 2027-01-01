@@ -22,6 +22,10 @@ func int64PtrValuesEqual(a, b *int64) bool {
 	return *a == *b
 }
 
+func stringPointer(value string) *string {
+	return &value
+}
+
 func limitChangeValue(value *int64) any {
 	if value == nil {
 		return nil
@@ -189,8 +193,8 @@ func (s *Store) UpdateProjectLifecycle(ctx context.Context, params UpdateProject
 			})
 		}
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE repositories SET visibility = ? WHERE project_id = ? AND deleted_at IS NULL AND (is_config_repo = 1 OR visibility_follows_project = 1)`,
-			string(newVisibility), project.ID); err != nil {
+			`UPDATE repositories SET visibility = ?, last_change_at = ? WHERE project_id = ? AND deleted_at IS NULL AND (is_config_repo = 1 OR visibility_follows_project = 1)`,
+			string(newVisibility), formatTimestamp(now), project.ID); err != nil {
 			return model.Project{}, fmt.Errorf("sync following repository visibility: %w", err)
 		}
 		for _, changed := range visibilityChanges {
@@ -213,8 +217,8 @@ func (s *Store) UpdateProjectLifecycle(ctx context.Context, params UpdateProject
 		return project, nil
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE projects SET slug = ?, name = ?, description = ?, visibility = ? WHERE id = ? AND deleted_at IS NULL`,
-		newSlug, newName, newDescription, string(newVisibility), project.ID,
+		`UPDATE projects SET slug = ?, name = ?, description = ?, visibility = ?, last_change_at = ? WHERE id = ? AND deleted_at IS NULL`,
+		newSlug, newName, newDescription, string(newVisibility), formatTimestamp(now), project.ID,
 	); err != nil {
 		if isUniqueConstraint(err) {
 			return model.Project{}, model.ErrProjectExists
@@ -394,14 +398,18 @@ func (s *Store) UpdateRepositoryLifecycle(ctx context.Context, params UpdateRepo
 	if newMaxFileBytes != nil {
 		maxFileArg = *newMaxFileBytes
 	}
+	timestamp := formatTimestamp(now)
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE repositories SET slug = ?, name = ?, description = ?, visibility = ?, visibility_follows_project = ?, max_file_bytes = ?, delete_merged_branch = ? WHERE id = ? AND deleted_at IS NULL`,
-		newSlug, newName, newDescription, string(newVisibility), followsArg, maxFileArg, deleteMergedArg, repository.ID,
+		`UPDATE repositories SET slug = ?, name = ?, description = ?, visibility = ?, visibility_follows_project = ?, max_file_bytes = ?, delete_merged_branch = ?, last_change_at = ? WHERE id = ? AND deleted_at IS NULL`,
+		newSlug, newName, newDescription, string(newVisibility), followsArg, maxFileArg, deleteMergedArg, timestamp, repository.ID,
 	); err != nil {
 		if isUniqueConstraint(err) {
 			return model.Repository{}, model.ErrRepositoryExists
 		}
 		return model.Repository{}, fmt.Errorf("update repository lifecycle: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE projects SET last_change_at = ? WHERE id = ?`, timestamp, repository.ProjectID); err != nil {
+		return model.Repository{}, fmt.Errorf("update project last change: %w", err)
 	}
 	if err := audit.Record(ctx, tx, audit.Event{
 		Action: "repo.updated", ActorID: optionalActorID(params.ActorID),
@@ -439,13 +447,14 @@ func (s *Store) SetProjectArchived(ctx context.Context, projectID, actorID int64
 		return project, false, nil
 	}
 	action := "project.unarchived"
+	timestamp := formatTimestamp(now)
 	if archived {
 		action = "project.archived"
-		if _, err := tx.ExecContext(ctx, `UPDATE projects SET archived_at = ? WHERE id = ?`, formatTimestamp(now), project.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE projects SET archived_at = ?, last_change_at = ? WHERE id = ?`, timestamp, timestamp, project.ID); err != nil {
 			return model.Project{}, false, fmt.Errorf("archive project: %w", err)
 		}
 	} else {
-		if _, err := tx.ExecContext(ctx, `UPDATE projects SET archived_at = NULL WHERE id = ?`, project.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE projects SET archived_at = NULL, last_change_at = ? WHERE id = ?`, timestamp, project.ID); err != nil {
 			return model.Project{}, false, fmt.Errorf("unarchive project: %w", err)
 		}
 	}
@@ -488,15 +497,19 @@ func (s *Store) SetRepositoryArchived(ctx context.Context, repoID, actorID int64
 		return repository, false, nil
 	}
 	action := "repo.unarchived"
+	timestamp := formatTimestamp(now)
 	if archived {
 		action = "repo.archived"
-		if _, err := tx.ExecContext(ctx, `UPDATE repositories SET archived_at = ? WHERE id = ?`, formatTimestamp(now), repository.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE repositories SET archived_at = ?, last_change_at = ? WHERE id = ?`, timestamp, timestamp, repository.ID); err != nil {
 			return model.Repository{}, false, fmt.Errorf("archive repository: %w", err)
 		}
 	} else {
-		if _, err := tx.ExecContext(ctx, `UPDATE repositories SET archived_at = NULL WHERE id = ?`, repository.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE repositories SET archived_at = NULL, last_change_at = ? WHERE id = ?`, timestamp, repository.ID); err != nil {
 			return model.Repository{}, false, fmt.Errorf("unarchive repository: %w", err)
 		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE projects SET last_change_at = ? WHERE id = ?`, timestamp, repository.ProjectID); err != nil {
+		return model.Repository{}, false, fmt.Errorf("update project last change: %w", err)
 	}
 	if err := audit.Record(ctx, tx, audit.Event{
 		Action: action, ActorID: optionalActorID(actorID),
@@ -662,6 +675,9 @@ func (s *Store) DeleteRepositoryLifecycle(ctx context.Context, params DeleteRepo
 		deletedAt, newSlug, repository.ID,
 	); err != nil {
 		return model.RepositoryDeleteResult{}, fmt.Errorf("soft delete repository: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE projects SET last_change_at = ? WHERE id = ?`, deletedAt, repository.ProjectID); err != nil {
+		return model.RepositoryDeleteResult{}, fmt.Errorf("update project last change: %w", err)
 	}
 	if err := audit.Record(ctx, tx, audit.Event{
 		Action: "repo.deleted", ActorID: optionalActorID(params.ActorID),

@@ -143,6 +143,13 @@ func (s *Service) ForkRepository(ctx context.Context, actor model.User, sourceRe
 	if err != nil {
 		return model.Repository{}, wrapQuotaStorageError(err)
 	}
+	gitSize, err := s.repositoryGitSize(ctx, repository.ID)
+	if err != nil {
+		return model.Repository{}, model.NewError("storage_failed", "measure repository size failed")
+	}
+	if err := s.syncRepositorySize(ctx, repository.ID, gitSize, false, now); err != nil {
+		return model.Repository{}, err
+	}
 	s.enqueueNotificationBestEffort(ctx, NotificationEvent{
 		ProjectID: repository.ProjectID, RepoID: repository.ID, ActorID: actor.ID,
 		EventType: "repo.created", TargetType: "repository", TargetID: fmt.Sprintf("%d", repository.ID),

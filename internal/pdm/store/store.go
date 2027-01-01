@@ -102,8 +102,8 @@ func (s *Store) GetUserByUsername(ctx context.Context, username string) (model.U
 	return user, nil
 }
 
-const projectColumns = `id, slug, name, description, owner_id, visibility, config_repo_id, degraded_policy, storage_quota_bytes, max_repositories, archived_at, deleted_at, created_at`
-const repositoryColumns = `id, project_id, slug, name, description, default_branch, visibility, visibility_follows_project, max_file_bytes, delete_merged_branch, is_config_repo, forked_from_repo_id, forked_from_label, forked_from_sha, forked_from_source_deleted_at, archived_at, deleted_at, created_at`
+const projectColumns = `id, slug, name, description, owner_id, visibility, config_repo_id, degraded_policy, storage_quota_bytes, max_repositories, archived_at, deleted_at, created_at, last_change_at`
+const repositoryColumns = `id, project_id, slug, name, description, default_branch, visibility, visibility_follows_project, max_file_bytes, delete_merged_branch, is_config_repo, forked_from_repo_id, forked_from_label, forked_from_sha, forked_from_source_deleted_at, archived_at, deleted_at, created_at, size_bytes, last_change_at`
 
 // CreateProjectParams carries the validated inputs for one project.
 type CreateProjectParams struct {
@@ -235,8 +235,8 @@ func (s *Store) CreateProject(ctx context.Context, params CreateProjectParams) (
 		maxRepoArg = *params.MaxRepositories
 	}
 	result, err := tx.ExecContext(ctx,
-		`INSERT INTO projects (slug, name, owner_id, visibility, storage_quota_bytes, max_repositories, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		params.Slug, name, params.OwnerID, string(params.Visibility), quotaArg, maxRepoArg, createdAt,
+		`INSERT INTO projects (slug, name, owner_id, visibility, storage_quota_bytes, max_repositories, created_at, last_change_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		params.Slug, name, params.OwnerID, string(params.Visibility), quotaArg, maxRepoArg, createdAt, createdAt,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -278,6 +278,7 @@ func (s *Store) CreateProject(ctx context.Context, params CreateProjectParams) (
 		StorageQuotaBytes: params.StorageQuotaBytes,
 		MaxRepositories:   params.MaxRepositories,
 		CreatedAt:         createdAt,
+		LastChangeAt:      createdAt,
 	}, nil
 }
 
@@ -438,9 +439,9 @@ func (s *Store) CreateRepository(
 		maxFileArg = *params.MaxFileBytes
 	}
 	result, err := tx.ExecContext(ctx,
-		`INSERT INTO repositories (project_id, slug, name, description, default_branch, visibility, visibility_follows_project, max_file_bytes, delete_merged_branch, is_config_repo, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		projectID, params.Slug, repoName, repoDescription, params.DefaultBranch, string(params.Visibility), followsProject, maxFileArg, deleteMerged, isConfigRepo, createdAt,
+		`INSERT INTO repositories (project_id, slug, name, description, default_branch, visibility, visibility_follows_project, max_file_bytes, delete_merged_branch, is_config_repo, size_git_bytes, created_at, last_change_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+		projectID, params.Slug, repoName, repoDescription, params.DefaultBranch, string(params.Visibility), followsProject, maxFileArg, deleteMerged, isConfigRepo, createdAt, createdAt,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -500,6 +501,7 @@ func (s *Store) CreateRepository(
 		DeleteMergedBranch:       params.DeleteMergedBranch,
 		IsConfigRepo:             params.IsConfigRepo,
 		CreatedAt:                createdAt,
+		LastChangeAt:             createdAt,
 	}, nil
 }
 
@@ -509,7 +511,7 @@ func (s *Store) GetRepositoryBySlug(ctx context.Context, projectSlug, repoSlug s
 		`SELECT r.id, r.project_id, r.slug, r.name, r.description, r.default_branch, r.visibility,
 		        r.visibility_follows_project, r.max_file_bytes, r.delete_merged_branch, r.is_config_repo,
 		        r.forked_from_repo_id, r.forked_from_label, r.forked_from_sha, r.forked_from_source_deleted_at,
-		        r.archived_at, r.deleted_at, r.created_at
+		        r.archived_at, r.deleted_at, r.created_at, r.size_bytes, r.last_change_at
 		 FROM repositories r
 		 JOIN projects p ON p.id = r.project_id
 		 WHERE p.slug = ? AND r.slug = ? AND p.deleted_at IS NULL AND r.deleted_at IS NULL`, projectSlug, repoSlug,
@@ -534,7 +536,7 @@ func (s *Store) ListRepositories(ctx context.Context, projectSlug string) ([]mod
 		`SELECT r.id, r.project_id, r.slug, r.name, r.description, r.default_branch, r.visibility,
 		        r.visibility_follows_project, r.max_file_bytes, r.delete_merged_branch, r.is_config_repo,
 		        r.forked_from_repo_id, r.forked_from_label, r.forked_from_sha, r.forked_from_source_deleted_at,
-		        r.archived_at, r.deleted_at, r.created_at
+		        r.archived_at, r.deleted_at, r.created_at, r.size_bytes, r.last_change_at
 		 FROM repositories r
 		 JOIN projects p ON p.id = r.project_id
 		 WHERE p.slug = ? AND p.deleted_at IS NULL AND r.deleted_at IS NULL
@@ -570,10 +572,10 @@ func scanProject(row scanner) (model.Project, error) {
 	var degradedPolicy int
 	var storageQuota sql.NullInt64
 	var maxRepositories sql.NullInt64
-	var archivedAt, deletedAt sql.NullString
+	var archivedAt, deletedAt, lastChangeAt sql.NullString
 	if err := row.Scan(
 		&project.ID, &project.Slug, &project.Name, &project.Description, &project.OwnerID, &visibility,
-		&configRepoID, &degradedPolicy, &storageQuota, &maxRepositories, &archivedAt, &deletedAt, &project.CreatedAt,
+		&configRepoID, &degradedPolicy, &storageQuota, &maxRepositories, &archivedAt, &deletedAt, &project.CreatedAt, &lastChangeAt,
 	); err != nil {
 		return model.Project{}, err
 	}
@@ -598,6 +600,9 @@ func scanProject(row scanner) (model.Project, error) {
 		value := deletedAt.String
 		project.DeletedAt = &value
 	}
+	if lastChangeAt.Valid && strings.TrimSpace(lastChangeAt.String) != "" {
+		project.LastChangeAt = lastChangeAt.String
+	}
 	return project, nil
 }
 
@@ -616,7 +621,7 @@ func scanRepository(row scanner) (model.Repository, error) {
 	var maxFileBytes sql.NullInt64
 	var forkedFromRepoID sql.NullInt64
 	var forkedFromLabel, forkedFromSHA, forkedSourceDeletedAt sql.NullString
-	var archivedAt, deletedAt sql.NullString
+	var archivedAt, deletedAt, lastChangeAt sql.NullString
 	if err := row.Scan(
 		&repository.ID,
 		&repository.ProjectID,
@@ -636,6 +641,8 @@ func scanRepository(row scanner) (model.Repository, error) {
 		&archivedAt,
 		&deletedAt,
 		&repository.CreatedAt,
+		&repository.SizeBytes,
+		&lastChangeAt,
 	); err != nil {
 		return model.Repository{}, err
 	}
@@ -668,6 +675,9 @@ func scanRepository(row scanner) (model.Repository, error) {
 	if deletedAt.Valid {
 		value := deletedAt.String
 		repository.DeletedAt = &value
+	}
+	if lastChangeAt.Valid && strings.TrimSpace(lastChangeAt.String) != "" {
+		repository.LastChangeAt = lastChangeAt.String
 	}
 	return repository, nil
 }

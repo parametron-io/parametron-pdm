@@ -715,6 +715,11 @@ func (s *Service) Checkin(
 		releaseQuota()
 		return CheckinResult{}, staleBaseError(headSHA, nil)
 	}
+	gitSize, err := gitstore.ReachableObjectSize(ctx, repoDir)
+	if err != nil {
+		releaseQuota()
+		return CheckinResult{}, model.NewError("storage_failed", "measure repository size failed")
+	}
 	if err := s.store.FinalizeCheckin(ctx, store.FinalizeCheckinParams{
 		IdempotencyKey: input.IdempotencyKey,
 		RepoID:         repo.ID,
@@ -722,6 +727,7 @@ func (s *Service) Checkin(
 		Branch:         branch,
 		Changes:        changes,
 		Objects:        objects,
+		GitSizeBytes:   gitSize,
 		ActorID:        actor.ID,
 		Origin:         meta.Origin,
 		IPAddress:      meta.IPAddress,
@@ -1083,6 +1089,10 @@ func (s *Service) finalizeFromCommit(
 	if branch == "" {
 		branch = repo.DefaultBranch
 	}
+	gitSize, err := gitstore.ReachableObjectSize(ctx, repoDir)
+	if err != nil {
+		return model.NewError("storage_failed", "measure repository size failed")
+	}
 	if err := s.store.FinalizeCheckin(ctx, store.FinalizeCheckinParams{
 		IdempotencyKey: intent.IdempotencyKey,
 		RepoID:         repo.ID,
@@ -1090,6 +1100,7 @@ func (s *Service) finalizeFromCommit(
 		Branch:         branch,
 		Changes:        changes,
 		Objects:        objects,
+		GitSizeBytes:   gitSize,
 		ActorID:        actorID,
 		Origin:         origin,
 		IPAddress:      ipAddress,

@@ -153,6 +153,7 @@ func NewWithObjectURLSignerAndNotificationKeyring(st *store.Store, gitRoot strin
 	}
 	svc.storageOpCh <- struct{}{}
 	svc.restoreEmailLastSentAt()
+	svc.backfillRepositorySizes()
 	return svc
 }
 

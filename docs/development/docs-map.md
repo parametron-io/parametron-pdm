@@ -99,6 +99,8 @@ are maintained in `parametron-docs`:
 | Admin server status and server-wide email | [Server Status and Server-Wide Email](server-status-and-server-email.md) |
 | User management, temporary passwords, and password change | [ADR 0068](../decisions/0068-user-management-and-password-change.md) |
 | User management and password change | [User Management and Password Change](user-management.md) |
+| Admin project inventory, ownership, limits, and storage sizes | [ADR 0069](../decisions/0069-admin-projects-inventory-and-management.md) |
+| Admin projects inventory and management | [Admin Projects](admin-projects.md) |
 | Server-wide settings file and behavior | [Server-Wide Settings](server-settings.md) |
 | Production validation targets and CI stages | [Production Validation](production-validation.md) |
 | Read-only repository browsing, commit history, and diffs | [ADR 0031](../decisions/0031-read-only-repository-browsing.md) |

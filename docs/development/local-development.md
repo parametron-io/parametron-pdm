@@ -701,7 +701,9 @@ active sessions/API tokens and blocks login; self/last-admin disable returns
 `GET/PATCH /api/v1/admin/users/{id}`, temporary password, sign-out, rename,
 `release_locks`, self-service `POST /api/v1/auth/password`, and the
 `must_change_password` route gate) is documented in
-[User Management and Password Change](user-management.md).
+[User Management and Password Change](user-management.md). Project inventory,
+ownership transfer, project limits, stored repository sizes, and admin lock
+release are documented in [Admin Projects](admin-projects.md).
 
 ### Hybrid Backup and Restore
 

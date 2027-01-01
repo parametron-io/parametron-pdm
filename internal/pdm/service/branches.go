@@ -307,6 +307,10 @@ func (s *Service) DeleteBranch(
 		}
 		return DeleteBranchResult{}, model.NewError("storage_failed", "delete branch failed")
 	}
+	now := time.Now().UTC()
+	if err := s.refreshRepositorySize(ctx, repo.ID, false, now); err != nil {
+		return DeleteBranchResult{}, err
+	}
 	if err := s.store.RecordAuditEvent(ctx, audit.Event{
 		Action:    "repo.branch_deleted",
 		ActorID:   audit.Ptr(actor.ID),
