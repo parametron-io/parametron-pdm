@@ -158,6 +158,46 @@ func (s *Store) StreamProjectAuditEvents(ctx context.Context, projectID int64, f
 	return nil
 }
 
+// LatestServerEmailTestSuccess returns the timestamp of the last successful
+// server email test audit event (metadata sent_at, falling back to the audit
+// event created_at). It returns nil when no successful server email test exists.
+func (s *Store) LatestServerEmailTestSuccess(ctx context.Context) (*string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT created_at, COALESCE(metadata_json, '') FROM audit_events
+		 WHERE action = 'server.email_tested' ORDER BY id DESC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("load last successful server email test: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var createdAt, metadataJSON string
+		if err := rows.Scan(&createdAt, &metadataJSON); err != nil {
+			return nil, fmt.Errorf("scan server email test audit: %w", err)
+		}
+		metadata := map[string]any{}
+		if metadataJSON != "" {
+			_ = json.Unmarshal([]byte(metadataJSON), &metadata)
+		}
+		ok, _ := metadata["ok"].(bool)
+		if !ok {
+			continue
+		}
+		value := createdAt
+		if sentAt, _ := metadata["sent_at"].(string); strings.TrimSpace(sentAt) != "" {
+			value = strings.TrimSpace(sentAt)
+		}
+		if strings.TrimSpace(value) == "" {
+			continue
+		}
+		return &value, nil
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate server email test audit: %w", err)
+	}
+	return nil, nil
+}
+
 // RecordAuditEvent writes one append-only audit event in its own transaction.
 func (s *Store) RecordAuditEvent(ctx context.Context, event audit.Event) error {
 	tx, err := s.db.BeginTx(ctx, nil)

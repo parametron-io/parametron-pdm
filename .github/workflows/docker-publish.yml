@@ -46,6 +46,8 @@ jobs:
       publish: ${{ steps.scope.outputs.publish }}
       version: ${{ steps.scope.outputs.version }}
       runner_version: ${{ steps.scope.outputs.runner_version }}
+      commit: ${{ steps.scope.outputs.commit }}
+      built_at: ${{ steps.scope.outputs.built_at }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -77,12 +79,16 @@ jobs:
                 Dockerfile.runner|.dockerignore|docker/*|go.mod|go.sum|LICENSE|cmd/parametron-runner/*|internal/pdm/runner/*|internal/pdm/model/*|scripts/test_runner_image.py|.github/workflows/docker-publish.yml) runner=true ;;
               esac
             done
+            PR_COMMIT=$(git rev-parse --short=7 "$PR_HEAD_SHA")
+            PR_BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
             {
               echo "server=$server"
               echo "runner=$runner"
               echo "publish=false"
               echo "version=0.1.0"
               echo "runner_version=0.2.0"
+              echo "commit=$PR_COMMIT"
+              echo "built_at=$PR_BUILT_AT"
             } >> "$GITHUB_OUTPUT"
             echo "Changed files:"
             printf '  %s\n' "${changed[@]}"
@@ -98,12 +104,16 @@ jobs:
           fi
           VERSION="${RAW#v}"
           if [ -z "$VERSION" ]; then VERSION="dev"; fi
+          BUILD_COMMIT=$(git rev-parse --short=7 HEAD)
+          BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           {
             echo "server=true"
             echo "runner=true"
             echo "publish=$PUBLISH"
             echo "version=$VERSION"
             echo "runner_version=$VERSION"
+            echo "commit=$BUILD_COMMIT"
+            echo "built_at=$BUILD_TIME"
           } >> "$GITHUB_OUTPUT"
           {
             echo "tags<<EOF"
@@ -147,6 +157,8 @@ jobs:
           tags: parametron-pdm:ci
           build-args: |
             PDM_VERSION=${{ steps.scope.outputs.version }}
+            PDM_COMMIT=${{ steps.scope.outputs.commit }}
+            PDM_BUILT_AT=${{ steps.scope.outputs.built_at }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.title=Parametron PDM
@@ -197,6 +209,8 @@ jobs:
         shell: bash
         env:
           SMOKE_VERSION: ${{ steps.scope.outputs.version }}
+          SMOKE_COMMIT: ${{ steps.scope.outputs.commit }}
+          SMOKE_BUILT_AT: ${{ steps.scope.outputs.built_at }}
         run: |
           set -euo pipefail
           image=parametron-pdm:ci
@@ -253,6 +267,10 @@ jobs:
           curl -fsS http://127.0.0.1:18080/healthz | grep -F "\"version\":\"${SMOKE_VERSION}\""
           curl -fsS http://127.0.0.1:18080/readyz | grep -F '"status":"ready"'
           auth="Authorization: Bearer smoke-bootstrap-token-value"
+          curl -fsS -H "$auth" http://127.0.0.1:18080/api/v1/admin/server > /tmp/pdm-admin-server.json
+          grep -F "\"version\":\"${SMOKE_VERSION}\"" /tmp/pdm-admin-server.json
+          grep -F "\"commit\":\"${SMOKE_COMMIT}\"" /tmp/pdm-admin-server.json
+          grep -F "\"built_at\":\"${SMOKE_BUILT_AT}\"" /tmp/pdm-admin-server.json
           curl -fsS -X POST -H "$auth" -H "Content-Type: application/json" \
             -d '{"slug":"smoke","name":"Smoke"}' \
             http://127.0.0.1:18080/api/v1/projects >/dev/null

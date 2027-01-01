@@ -96,53 +96,64 @@ type Config struct {
 	SMTPAllowInsecure          bool
 	SMTPCAFile                 string
 	SMTPTimeout                time.Duration
+	SMTPHost                   string
+	SMTPPort                   int
+	SMTPFrom                   string
+	SMTPUsername               string
+	SMTPPassword               string
+	SMTPPasswordFile           string
 	Help                       bool
 }
 
 type fileConfig struct {
-	Addr                       *string  `yaml:"addr"`
-	DataDir                    *string  `yaml:"data_dir"`
-	DeploymentMode             *string  `yaml:"deployment_mode"`
-	BootstrapToken             *string  `yaml:"bootstrap_token"`
-	BootstrapTokenFile         *string  `yaml:"bootstrap_token_file"`
-	RunnerToken                *string  `yaml:"runner_token"`
-	RunnerTokenFile            *string  `yaml:"runner_token_file"`
-	PresignKeyFile             *string  `yaml:"presign_key_file"`
-	NotificationKeyFile        *string  `yaml:"notification_key_file"`
-	ReadHeaderTimeout          *string  `yaml:"read_header_timeout"`
-	ReadTimeout                *string  `yaml:"read_timeout"`
-	WriteTimeout               *string  `yaml:"write_timeout"`
-	IdleTimeout                *string  `yaml:"idle_timeout"`
-	ShutdownTimeout            *string  `yaml:"shutdown_timeout"`
-	MaxRequestBodyBytes        *int64   `yaml:"max_request_body_bytes"`
-	RateLimitPerMinute         *int     `yaml:"rate_limit_per_minute"`
-	RateLimitBurst             *int     `yaml:"rate_limit_burst"`
-	CORSAllowedOrigins         []string `yaml:"cors_allowed_origins"`
-	ObjectStoreBackend         *string  `yaml:"object_store"`
-	S3Endpoint                 *string  `yaml:"s3_endpoint"`
-	S3Bucket                   *string  `yaml:"s3_bucket"`
-	S3Region                   *string  `yaml:"s3_region"`
-	S3AccessKeyID              *string  `yaml:"s3_access_key_id"`
-	S3SecretAccessKey          *string  `yaml:"s3_secret_access_key"`
-	S3SecretAccessKeyFile      *string  `yaml:"s3_secret_access_key_file"`
-	S3SessionToken             *string  `yaml:"s3_session_token"`
-	S3SessionTokenFile         *string  `yaml:"s3_session_token_file"`
-	S3PathStyle                *bool    `yaml:"s3_path_style"`
-	S3UseTLS                   *bool    `yaml:"s3_use_tls"`
-	S3Timeout                  *string  `yaml:"s3_timeout"`
-	S3Retries                  *int     `yaml:"s3_retries"`
-	S3PresignTTL               *string  `yaml:"s3_presign_ttl"`
-	RunnerLegacyTokenEnabled   *bool    `yaml:"runner_legacy_token_enabled"`
-	RunnerStaleAfter           *string  `yaml:"runner_stale_after"`
-	RunnerOfflineAfter         *string  `yaml:"runner_offline_after"`
-	JobLeaseDuration           *string  `yaml:"job_lease_duration"`
-	StaleJobPolicy             *string  `yaml:"stale_job_policy"`
-	WebhookAllowHTTP           *bool    `yaml:"webhook_allow_http"`
-	WebhookAllowPrivateTargets *bool    `yaml:"webhook_allow_private_targets"`
-	WebhookMaxRedirects        *int     `yaml:"webhook_max_redirects"`
-	SMTPAllowInsecure          *bool    `yaml:"smtp_allow_insecure"`
-	SMTPCAFile                 *string  `yaml:"smtp_ca_file"`
-	SMTPTimeout                *string  `yaml:"smtp_timeout"`
+	Addr                       *string   `yaml:"addr"`
+	DataDir                    *string   `yaml:"data_dir"`
+	DeploymentMode             *string   `yaml:"deployment_mode"`
+	BootstrapToken             *string   `yaml:"bootstrap_token"`
+	BootstrapTokenFile         *string   `yaml:"bootstrap_token_file"`
+	RunnerToken                *string   `yaml:"runner_token"`
+	RunnerTokenFile            *string   `yaml:"runner_token_file"`
+	PresignKeyFile             *string   `yaml:"presign_key_file"`
+	NotificationKeyFile        *string   `yaml:"notification_key_file"`
+	ReadHeaderTimeout          *string   `yaml:"read_header_timeout"`
+	ReadTimeout                *string   `yaml:"read_timeout"`
+	WriteTimeout               *string   `yaml:"write_timeout"`
+	IdleTimeout                *string   `yaml:"idle_timeout"`
+	ShutdownTimeout            *string   `yaml:"shutdown_timeout"`
+	MaxRequestBodyBytes        *int64    `yaml:"max_request_body_bytes"`
+	RateLimitPerMinute         *int      `yaml:"rate_limit_per_minute"`
+	RateLimitBurst             *int      `yaml:"rate_limit_burst"`
+	CORSAllowedOrigins         []string  `yaml:"cors_allowed_origins"`
+	ObjectStoreBackend         *string   `yaml:"object_store"`
+	S3Endpoint                 *string   `yaml:"s3_endpoint"`
+	S3Bucket                   *string   `yaml:"s3_bucket"`
+	S3Region                   *string   `yaml:"s3_region"`
+	S3AccessKeyID              *string   `yaml:"s3_access_key_id"`
+	S3SecretAccessKey          *string   `yaml:"s3_secret_access_key"`
+	S3SecretAccessKeyFile      *string   `yaml:"s3_secret_access_key_file"`
+	S3SessionToken             *string   `yaml:"s3_session_token"`
+	S3SessionTokenFile         *string   `yaml:"s3_session_token_file"`
+	S3PathStyle                *bool     `yaml:"s3_path_style"`
+	S3UseTLS                   *bool     `yaml:"s3_use_tls"`
+	S3Timeout                  *string   `yaml:"s3_timeout"`
+	S3Retries                  *int      `yaml:"s3_retries"`
+	S3PresignTTL               *string   `yaml:"s3_presign_ttl"`
+	RunnerLegacyTokenEnabled   *bool     `yaml:"runner_legacy_token_enabled"`
+	RunnerStaleAfter           *string   `yaml:"runner_stale_after"`
+	RunnerOfflineAfter         *string   `yaml:"runner_offline_after"`
+	JobLeaseDuration           *string   `yaml:"job_lease_duration"`
+	StaleJobPolicy             *string   `yaml:"stale_job_policy"`
+	WebhookAllowHTTP           *bool     `yaml:"webhook_allow_http"`
+	WebhookAllowPrivateTargets *bool     `yaml:"webhook_allow_private_targets"`
+	WebhookMaxRedirects        *int      `yaml:"webhook_max_redirects"`
+	SMTPAllowInsecure          *bool     `yaml:"smtp_allow_insecure"`
+	SMTPCAFile                 *string   `yaml:"smtp_ca_file"`
+	SMTPTimeout                *string   `yaml:"smtp_timeout"`
+	SMTPHost                   *string   `yaml:"smtp_host"`
+	SMTPPort                   yaml.Node `yaml:"smtp_port"`
+	SMTPFrom                   *string   `yaml:"smtp_from"`
+	SMTPUsername               *string   `yaml:"smtp_username"`
+	SMTPPasswordFile           *string   `yaml:"smtp_password_file"`
 }
 
 func defaultConfig() Config {
@@ -227,6 +238,11 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	flags.BoolVar(&flagCfg.SMTPAllowInsecure, "smtp-allow-insecure", flagCfg.SMTPAllowInsecure, "Allow explicit email use_tls=false (development only; insecure default is rejected)")
 	flags.StringVar(&flagCfg.SMTPCAFile, "smtp-ca-file", "", "Optional PEM CA bundle for SMTP TLS verification")
 	flags.DurationVar(&flagCfg.SMTPTimeout, "smtp-timeout", flagCfg.SMTPTimeout, "SMTP delivery timeout")
+	flags.StringVar(&flagCfg.SMTPHost, "smtp-host", "", "Server-wide SMTP host for admin email checks and tests")
+	flags.IntVar(&flagCfg.SMTPPort, "smtp-port", flagCfg.SMTPPort, "Server-wide SMTP port")
+	flags.StringVar(&flagCfg.SMTPFrom, "smtp-from", "", "Server-wide SMTP sender address")
+	flags.StringVar(&flagCfg.SMTPUsername, "smtp-username", "", "Server-wide SMTP username")
+	flags.StringVar(&flagCfg.SMTPPasswordFile, "smtp-password-file", "", "File containing the server-wide SMTP password")
 	flags.BoolVar(&flagCfg.Help, "help", false, "Print help and exit")
 
 	if err := flags.Parse(args); err != nil {
@@ -431,6 +447,25 @@ func applyFileConfig(cfg *Config, file fileConfig) {
 			cfg.SMTPTimeout = -1
 		}
 	}
+	if file.SMTPHost != nil {
+		cfg.SMTPHost = strings.TrimSpace(*file.SMTPHost)
+	}
+	if file.SMTPPort.Kind != 0 {
+		if parsed, err := strconv.Atoi(strings.TrimSpace(file.SMTPPort.Value)); err == nil {
+			cfg.SMTPPort = parsed
+		} else {
+			cfg.SMTPPort = -1
+		}
+	}
+	if file.SMTPFrom != nil {
+		cfg.SMTPFrom = strings.TrimSpace(*file.SMTPFrom)
+	}
+	if file.SMTPUsername != nil {
+		cfg.SMTPUsername = strings.TrimSpace(*file.SMTPUsername)
+	}
+	if file.SMTPPasswordFile != nil {
+		cfg.SMTPPasswordFile = strings.TrimSpace(*file.SMTPPasswordFile)
+	}
 }
 
 func envString(lookup func(string) (string, bool), key string) (string, bool) {
@@ -621,6 +656,26 @@ func applyEnvConfig(cfg *Config, lookup func(string) (string, bool)) error {
 		}
 		cfg.SMTPTimeout = parsed
 	}
+	for _, entry := range []struct {
+		env    string
+		target *string
+	}{
+		{"PDM_SMTP_HOST", &cfg.SMTPHost},
+		{"PDM_SMTP_FROM", &cfg.SMTPFrom},
+		{"PDM_SMTP_USERNAME", &cfg.SMTPUsername},
+		{"PDM_SMTP_PASSWORD_FILE", &cfg.SMTPPasswordFile},
+	} {
+		if value, ok := envString(lookup, entry.env); ok {
+			*entry.target = value
+		}
+	}
+	if value, ok := envString(lookup, "PDM_SMTP_PORT"); ok {
+		parsed, err := strconv.Atoi(value)
+		if err != nil {
+			return errors.New("PDM_SMTP_PORT must be an integer")
+		}
+		cfg.SMTPPort = parsed
+	}
 	return nil
 }
 
@@ -780,6 +835,13 @@ func applyFlagOverrides(cfg *Config, flagCfg Config, visited map[string]bool, co
 	if visited["smtp-timeout"] {
 		cfg.SMTPTimeout = flagCfg.SMTPTimeout
 	}
+	setString("smtp-host", &cfg.SMTPHost, flagCfg.SMTPHost)
+	if visited["smtp-port"] {
+		cfg.SMTPPort = flagCfg.SMTPPort
+	}
+	setString("smtp-from", &cfg.SMTPFrom, flagCfg.SMTPFrom)
+	setString("smtp-username", &cfg.SMTPUsername, flagCfg.SMTPUsername)
+	setString("smtp-password-file", &cfg.SMTPPasswordFile, flagCfg.SMTPPasswordFile)
 	return nil
 }
 
@@ -996,6 +1058,35 @@ func resolveConfig(cfg *Config) error {
 		return errors.New("smtp-timeout must be positive")
 	}
 	cfg.SMTPCAFile = strings.TrimSpace(cfg.SMTPCAFile)
+	cfg.SMTPHost = strings.TrimSpace(cfg.SMTPHost)
+	cfg.SMTPFrom = strings.TrimSpace(cfg.SMTPFrom)
+	cfg.SMTPUsername = strings.TrimSpace(cfg.SMTPUsername)
+	cfg.SMTPPasswordFile = strings.TrimSpace(cfg.SMTPPasswordFile)
+	cfg.SMTPPassword = ""
+	if cfg.SMTPHost != "" {
+		if strings.ContainsAny(cfg.SMTPHost, " 	\r\n") {
+			return errors.New("smtp-host must be a hostname without whitespace")
+		}
+		if cfg.SMTPPort < 1 || cfg.SMTPPort > 65535 {
+			return errors.New("smtp-port must be between 1 and 65535")
+		}
+		if cfg.SMTPFrom == "" || strings.ContainsAny(cfg.SMTPFrom, " 	\r\n") || !strings.Contains(cfg.SMTPFrom, "@") {
+			return errors.New("smtp-from must be a valid email address")
+		}
+		if cfg.SMTPUsername != "" && cfg.SMTPPasswordFile == "" {
+			return errors.New("smtp-password-file is required when smtp-username is set")
+		}
+		if cfg.SMTPUsername == "" && cfg.SMTPPasswordFile != "" {
+			return errors.New("smtp-username is required when smtp-password-file is set")
+		}
+		if cfg.SMTPPasswordFile != "" {
+			password, err := readSecretFile(cfg.SMTPPasswordFile, "smtp-password-file")
+			if err != nil {
+				return err
+			}
+			cfg.SMTPPassword = password
+		}
+	}
 	return nil
 }
 

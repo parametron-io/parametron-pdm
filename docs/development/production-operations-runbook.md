@@ -133,6 +133,13 @@ webhook_max_redirects: 0            # 0..5
 smtp_allow_insecure: false
 # smtp_ca_file: "/etc/ssl/certs/corporate-ca.pem"  # optional custom SMTP CA bundle
 smtp_timeout: "20s"
+
+# Optional server-wide email (omit smtp_host to keep email not set up):
+# smtp_host: "smtp.acme.example"
+# smtp_port: 587
+# smtp_from: "parametron@acme.example"
+# smtp_username: "parametron"
+# smtp_password_file: "/run/secrets/smtp_password"
 ```
 
 Environment variables use the `PDM_*` names for config keys, including:
@@ -148,7 +155,9 @@ Environment variables use the `PDM_*` names for config keys, including:
 `PDM_RUNNER_OFFLINE_AFTER`, `PDM_JOB_LEASE_DURATION`,
 `PDM_STALE_JOB_POLICY`, `PDM_WEBHOOK_ALLOW_HTTP`,
 `PDM_WEBHOOK_ALLOW_PRIVATE_TARGETS`, `PDM_WEBHOOK_MAX_REDIRECTS`,
-`PDM_SMTP_ALLOW_INSECURE`, `PDM_SMTP_CA_FILE`, `PDM_SMTP_TIMEOUT`.
+`PDM_SMTP_ALLOW_INSECURE`, `PDM_SMTP_CA_FILE`, `PDM_SMTP_TIMEOUT`,
+`PDM_SMTP_HOST`, `PDM_SMTP_PORT`, `PDM_SMTP_FROM`, `PDM_SMTP_USERNAME`,
+`PDM_SMTP_PASSWORD_FILE`.
 CLI flags use the matching kebab-case names (`--config`, `--addr`,
 `--data-dir`, `--bootstrap-token-file`, `--presign-key-file`,
 `--notification-key-file`, `--runner-legacy-token-enabled`, `--s3-endpoint`,
@@ -178,6 +187,9 @@ Secret rules:
 - Delivery policy fields are server-level: `webhook_allow_http` and
   `webhook_allow_private_targets` are explicit local-development escape hatches
   and should stay `false` in production; metadata targets remain denied;
+  server-wide SMTP (`smtp_host`, `smtp_port`, `smtp_from`, `smtp_username`,
+  `smtp_password_file`) is optional and uses `smtp_allow_insecure: false` by
+  default. See [Server Status and Server-Wide Email](server-status-and-server-email.md).
   `smtp_allow_insecure` must stay `false`; `smtp_ca_file` must point to a
   readable PEM bundle.
 

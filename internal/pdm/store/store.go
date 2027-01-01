@@ -24,6 +24,16 @@ func New(db *storage.DB) *Store {
 	return &Store{db: db}
 }
 
+// Ping reports database reachability.
+func (s *Store) Ping(ctx context.Context) error {
+	return s.db.PingContext(ctx)
+}
+
+// DatabasePath reports the database file path.
+func (s *Store) DatabasePath() string {
+	return s.db.Path()
+}
+
 func timeNow() time.Time {
 	return time.Now().UTC()
 }

@@ -218,7 +218,11 @@ smtp_timeout: "20s"                    # SMTP dial/TLS/send timeout (endpoint ti
 
 Env: `PDM_WEBHOOK_ALLOW_HTTP`, `PDM_WEBHOOK_ALLOW_PRIVATE_TARGETS`,
 `PDM_WEBHOOK_MAX_REDIRECTS`, `PDM_SMTP_ALLOW_INSECURE`, `PDM_SMTP_CA_FILE`,
-`PDM_SMTP_TIMEOUT`; flags use the matching `--webhook-*` / `--smtp-*` names.
+`PDM_SMTP_TIMEOUT`, `PDM_SMTP_HOST`, `PDM_SMTP_PORT`, `PDM_SMTP_FROM`,
+`PDM_SMTP_USERNAME`, `PDM_SMTP_PASSWORD_FILE`; flags use the matching
+`--webhook-*` / `--smtp-*` names. Server-wide SMTP configuration and the
+admin status/test endpoints are documented in
+[Server Status and Server-Wide Email](server-status-and-server-email.md).
 Webhook config allows `url` and `timeout_seconds` (1..300); email config allows
 `host`, `port`, `from`, `username`, `use_tls` (default true), `timeout_seconds`
 (1..300). Unsafe webhook targets/redirects fail deterministically with

@@ -109,14 +109,16 @@ server.
 
 ## Building locally
 
-Build an image from the repository with an explicit version (the version is
-injected into `/healthz`, `/readyz`, and
-`parametron_pdm_build_info` on `/metrics`):
+Build an image from the repository with an explicit version (the version,
+commit, and build time are injected into `/healthz`, `/readyz`,
+`/api/v1/admin/server`, and `parametron_pdm_build_info` on `/metrics`):
 
 ```bash
 docker build \
   --platform linux/amd64 \
   --build-arg PDM_VERSION=0.1.0 \
+  --build-arg PDM_COMMIT=28dec77 \
+  --build-arg PDM_BUILT_AT=2026-12-30T10:00:00Z \
   -t parametron-pdm:0.1.0 .
 
 docker run --rm --platform linux/amd64 parametron-pdm:0.1.0 --help
@@ -197,6 +199,15 @@ access key/session token files under `/run/secrets` (see the commented block in
 - Optional `PDM_S3_PATH_STYLE`, `PDM_S3_USE_TLS`, `PDM_S3_TIMEOUT`,
   `PDM_S3_RETRIES`, `PDM_S3_PRESIGN_TTL`
 
+Optional server-wide email uses the same pattern (see the commented block in
+`compose.yaml` and
+[Server Status and Server-Wide Email](server-status-and-server-email.md)):
+`PDM_SMTP_HOST`, `PDM_SMTP_PORT`, `PDM_SMTP_FROM`, `PDM_SMTP_USERNAME`, and
+`PDM_SMTP_PASSWORD_FILE` mounted under `/run/secrets`. Without
+`PDM_SMTP_HOST`, email remains not set up. Admin-only status and test routes
+are `GET /api/v1/admin/server`, `POST /api/v1/admin/server/storage/test`, and
+`POST /api/v1/admin/server/email/test`.
+
 The S3 secret/session token files mounted under `/run/secrets` follow the same
 non-Swarm Compose permission rule: make them owned/readable by UID/GID `10001`
 (for example `sudo chown 10001:10001 secrets/s3-secret-access-key && sudo chmod
@@ -208,11 +219,12 @@ for adapter behavior and migration steps.
 
 ## Secrets and environment notes
 
-- Never put S3 secret keys or session tokens directly in
+- Never put S3 secret keys, session tokens, or SMTP passwords directly in
   `compose.yaml` or the repository. Optional secrets use
   `PDM_BOOTSTRAP_TOKEN_FILE`, `PDM_RUNNER_TOKEN_FILE` (only if legacy runner
   tokens are enabled), `PDM_PRESIGN_KEY_FILE`, `PDM_NOTIFICATION_KEY_FILE`,
-  and `PDM_S3_SECRET_ACCESS_KEY_FILE` / `PDM_S3_SESSION_TOKEN_FILE`.
+  `PDM_S3_SECRET_ACCESS_KEY_FILE` / `PDM_S3_SESSION_TOKEN_FILE`, and
+  `PDM_SMTP_PASSWORD_FILE`.
 - Configure the image with `PDM_ADDR` (default `:8080`), `PDM_DATA_DIR`
   (default `/data`), and other existing `PDM_*` variables from the
   [Local Development](local-development.md) and

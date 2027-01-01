@@ -1,6 +1,7 @@
 package objstore
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -44,6 +45,88 @@ type S3 struct {
 	client         *http.Client
 	clock          func() time.Time
 	retryBaseDelay time.Duration
+}
+
+// Describe reports the safe S3 backend description without credentials.
+func (s *S3) Describe() StorageDescription {
+	return StorageDescription{
+		Type: "s3", Address: s.cfg.Endpoint, Bucket: s.cfg.Bucket,
+		AccessKeySet: strings.TrimSpace(s.cfg.AccessKeyID) != "",
+	}
+}
+
+func (s *S3) adminTestObjectURL() *url.URL {
+	u := &url.URL{Scheme: s.endpoint.Scheme}
+	if s.cfg.PathStyle {
+		u.Host = s.endpoint.Host
+		u.Path = "/" + s.cfg.Bucket + "/" + ServerStorageTestObjectName
+	} else {
+		u.Host = s.cfg.Bucket + "." + s.endpoint.Host
+		u.Path = "/" + ServerStorageTestObjectName
+	}
+	return u
+}
+
+// PutAdminStorageTestObject writes the reserved admin self-test object outside
+// the content-addressed hash namespace.
+func (s *S3) PutAdminStorageTestObject(ctx context.Context, data []byte) error {
+	sum := sha256.Sum256(data)
+	payloadHash := hex.EncodeToString(sum[:])
+	bodyFactory := func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(data)), nil
+	}
+	resp, err := s.doRequest(ctx, http.MethodPut, s.adminTestObjectURL(), bodyFactory, int64(len(data)), payloadHash, map[string]string{
+		"Content-Type": "application/octet-stream",
+	})
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return mapS3StatusError(resp)
+	}
+	return nil
+}
+
+// ReadAdminStorageTestObject reads the reserved admin self-test object.
+func (s *S3) ReadAdminStorageTestObject(ctx context.Context) ([]byte, error) {
+	resp, err := s.doRequest(ctx, http.MethodGet, s.adminTestObjectURL(), nil, 0, emptyPayloadSHA256, nil)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		resp.Body.Close()
+		return nil, ErrObjectNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		defer resp.Body.Close()
+		return nil, mapS3StatusError(resp)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return nil, fmt.Errorf("%w: read admin test object", ErrBackendUnavailable)
+	}
+	return data, nil
+}
+
+// DeleteAdminStorageTestObject removes the reserved admin self-test object.
+func (s *S3) DeleteAdminStorageTestObject(ctx context.Context) error {
+	resp, err := s.doRequest(ctx, http.MethodDelete, s.adminTestObjectURL(), nil, 0, emptyPayloadSHA256, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return ErrObjectNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return mapS3StatusError(resp)
+	}
+	return nil
 }
 
 type s3StatusError struct {
@@ -437,9 +520,9 @@ func mapS3StatusError(resp *http.Response) error {
 	}
 	statusErr := &s3StatusError{Status: resp.StatusCode, Code: code, Message: message}
 	if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-		return fmt.Errorf("%w: %v", ErrBackendUnavailable, statusErr)
+		return fmt.Errorf("%w: %w", ErrBackendUnavailable, statusErr)
 	}
-	return fmt.Errorf("%w: %v", ErrBackendFailure, statusErr)
+	return fmt.Errorf("%w: %w", ErrBackendFailure, statusErr)
 }
 
 func isRetryableStatus(status int) bool {

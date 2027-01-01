@@ -10,6 +10,34 @@ import (
 	"parametron/internal/pdm/model"
 )
 
+// TotalStorageUsedBytes returns the total durable object bytes referenced by
+// the database across all repositories and record/attachment data. It never
+// lists object storage.
+func (s *Store) TotalStorageUsedBytes(ctx context.Context) (int64, error) {
+	query := `SELECT COALESCE(SUM(size_bytes), 0) FROM (
+		SELECT sha256, MAX(size_bytes) AS size_bytes FROM (
+			SELECT sha256, size_bytes FROM lfs_objects
+			UNION ALL
+			SELECT sha256, size_bytes FROM artifacts
+			UNION ALL
+			SELECT manifest_sha256 AS sha256, length(CAST(manifest_json AS BLOB)) AS size_bytes FROM record_packages
+			UNION ALL
+			SELECT payload_sha256 AS sha256, length(CAST(payload_json AS BLOB)) AS size_bytes FROM normalized_records
+			UNION ALL
+			SELECT sha256, size_bytes FROM record_package_raw_evidence
+			UNION ALL
+			SELECT sha256, size_bytes FROM record_package_artifact_files
+			UNION ALL
+			SELECT sha256, size_bytes FROM work_item_attachments
+		) GROUP BY sha256
+	)`
+	var used int64
+	if err := s.db.QueryRowContext(ctx, query).Scan(&used); err != nil {
+		return 0, fmt.Errorf("sum durable storage usage: %w", err)
+	}
+	return used, nil
+}
+
 // GetOperationalMetrics returns bounded queue, lock, and storage counts for
 // operator observability without exposing row contents or secret data.
 func (s *Store) GetOperationalMetrics(ctx context.Context, now time.Time) (model.OperationalMetrics, error) {
