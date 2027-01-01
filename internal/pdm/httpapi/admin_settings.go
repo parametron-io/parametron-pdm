@@ -241,6 +241,18 @@ func invalidSettings(field, reason string) error {
 	})
 }
 
+func missingSetting(field string) error {
+	return invalidSettings(field, "is required")
+}
+
+func requireJSONKey(object map[string]json.RawMessage, key, field string) (json.RawMessage, error) {
+	raw, ok := object[key]
+	if !ok {
+		return nil, missingSetting(field)
+	}
+	return raw, nil
+}
+
 func joinField(prefix, key string) string {
 	if prefix == "" {
 		return key
@@ -346,11 +358,7 @@ func parseBoolRaw(raw json.RawMessage) (bool, error) {
 	return false, errors.New("must be true or false")
 }
 
-func parseJSONLimit(object map[string]json.RawMessage, key, field string) (serverconfig.Limit, error) {
-	raw, ok := object[key]
-	if !ok {
-		return serverconfig.Limit{}, nil
-	}
+func parseJSONLimitValue(raw json.RawMessage, field string) (serverconfig.Limit, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if string(trimmed) == "null" {
 		return serverconfig.Limit{Set: true, Value: nil}, nil
@@ -370,46 +378,49 @@ func parseAdminSettingsJSON(raw json.RawMessage) (serverconfig.Settings, error) 
 	if err := checkAllowedJSONKeys(root, "", map[string]struct{}{"version": {}, "company": {}, "defaults": {}}, nil); err != nil {
 		return serverconfig.Settings{}, err
 	}
-	if versionRaw, ok := root["version"]; ok {
-		version, err := parseWholeIntRaw(versionRaw)
-		if err != nil || version != serverconfig.CurrentVersion {
-			return serverconfig.Settings{}, invalidSettings("version", "version must be 1")
-		}
+	versionRaw, err := requireJSONKey(root, "version", "version")
+	if err != nil {
+		return serverconfig.Settings{}, err
+	}
+	if version, err := parseWholeIntRaw(versionRaw); err != nil || version != serverconfig.CurrentVersion {
+		return serverconfig.Settings{}, invalidSettings("version", "version must be 1")
+	}
+	companyRaw, err := requireJSONKey(root, "company", "company")
+	if err != nil {
+		return serverconfig.Settings{}, err
 	}
 	var company *serverconfig.Company
-	if companyRaw, ok := root["company"]; ok {
-		trimmed := bytes.TrimSpace(companyRaw)
-		if string(trimmed) != "null" {
-			companyObject, err := parseJSONObjectRaw(companyRaw, "company")
-			if err != nil {
-				return serverconfig.Settings{}, err
-			}
-			if err := checkAllowedJSONKeys(companyObject, "company", map[string]struct{}{"name": {}, "time_zone": {}}, map[string]string{
-				"logo": "logo is managed by the logo endpoint",
-			}); err != nil {
-				return serverconfig.Settings{}, err
-			}
-			name, timeZone := "", ""
-			if valueRaw, ok := companyObject["name"]; ok {
-				value, err := parseStringRaw(valueRaw)
-				if err != nil {
-					return serverconfig.Settings{}, invalidSettings("company.name", "must be a string")
-				}
-				name = value
-			}
-			if valueRaw, ok := companyObject["time_zone"]; ok {
-				value, err := parseStringRaw(valueRaw)
-				if err != nil {
-					return serverconfig.Settings{}, invalidSettings("company.time_zone", "must be a string")
-				}
-				timeZone = value
-			}
-			company = &serverconfig.Company{Name: name, TimeZone: timeZone}
+	if string(bytes.TrimSpace(companyRaw)) != "null" {
+		companyObject, err := parseJSONObjectRaw(companyRaw, "company")
+		if err != nil {
+			return serverconfig.Settings{}, err
 		}
+		if err := checkAllowedJSONKeys(companyObject, "company", map[string]struct{}{"name": {}, "time_zone": {}}, map[string]string{
+			"logo": "logo is managed by the logo endpoint",
+		}); err != nil {
+			return serverconfig.Settings{}, err
+		}
+		nameRaw, err := requireJSONKey(companyObject, "name", "company.name")
+		if err != nil {
+			return serverconfig.Settings{}, err
+		}
+		timeZoneRaw, err := requireJSONKey(companyObject, "time_zone", "company.time_zone")
+		if err != nil {
+			return serverconfig.Settings{}, err
+		}
+		name, err := parseStringRaw(nameRaw)
+		if err != nil {
+			return serverconfig.Settings{}, invalidSettings("company.name", "must be a string")
+		}
+		timeZone, err := parseStringRaw(timeZoneRaw)
+		if err != nil {
+			return serverconfig.Settings{}, invalidSettings("company.time_zone", "must be a string")
+		}
+		company = &serverconfig.Company{Name: name, TimeZone: timeZone}
 	}
-	defaultsRaw, ok := root["defaults"]
-	if !ok {
-		return serverconfig.Settings{}, invalidSettings("defaults", "defaults is required")
+	defaultsRaw, err := requireJSONKey(root, "defaults", "defaults")
+	if err != nil {
+		return serverconfig.Settings{}, err
 	}
 	defaultsObject, err := parseJSONObjectRaw(defaultsRaw, "defaults")
 	if err != nil {
@@ -418,9 +429,9 @@ func parseAdminSettingsJSON(raw json.RawMessage) (serverconfig.Settings, error) 
 	if err := checkAllowedJSONKeys(defaultsObject, "defaults", map[string]struct{}{"project": {}, "user": {}}, nil); err != nil {
 		return serverconfig.Settings{}, err
 	}
-	projectRaw, ok := defaultsObject["project"]
-	if !ok {
-		return serverconfig.Settings{}, invalidSettings("defaults.project", "defaults.project is required")
+	projectRaw, err := requireJSONKey(defaultsObject, "project", "defaults.project")
+	if err != nil {
+		return serverconfig.Settings{}, err
 	}
 	projectObject, err := parseJSONObjectRaw(projectRaw, "defaults.project")
 	if err != nil {
@@ -431,41 +442,51 @@ func parseAdminSettingsJSON(raw json.RawMessage) (serverconfig.Settings, error) 
 	}, nil); err != nil {
 		return serverconfig.Settings{}, err
 	}
-	approvalsRaw, ok := projectObject["approvals"]
-	if !ok {
-		return serverconfig.Settings{}, invalidSettings("defaults.project.approvals", "defaults.project.approvals is required")
+	approvalsRaw, err := requireJSONKey(projectObject, "approvals", "defaults.project.approvals")
+	if err != nil {
+		return serverconfig.Settings{}, err
 	}
 	approvalsValue, err := parseWholeIntValue(approvalsRaw)
 	if err != nil || approvalsValue < 0 || approvalsValue > 3 {
 		return serverconfig.Settings{}, invalidSettings("defaults.project.approvals", "must be a whole number between 0 and 3")
 	}
-	storageLimit, err := parseJSONLimit(projectObject, "storage_limit_gb", "defaults.project.storage_limit_gb")
+	storageLimitRaw, err := requireJSONKey(projectObject, "storage_limit_gb", "defaults.project.storage_limit_gb")
 	if err != nil {
 		return serverconfig.Settings{}, err
 	}
-	maxRepositories, err := parseJSONLimit(projectObject, "max_repositories", "defaults.project.max_repositories")
+	maxRepositoriesRaw, err := requireJSONKey(projectObject, "max_repositories", "defaults.project.max_repositories")
 	if err != nil {
 		return serverconfig.Settings{}, err
 	}
-	visibility := serverconfig.DefaultVisibility
-	if visibilityRaw, ok := projectObject["visibility"]; ok {
-		value, err := parseStringRaw(visibilityRaw)
-		if err != nil {
-			return serverconfig.Settings{}, invalidSettings("defaults.project.visibility", "must be a string")
-		}
-		if value == "" {
-			return serverconfig.Settings{}, invalidSettings("defaults.project.visibility", "must be private or internal")
-		}
-		visibility = model.Visibility(value)
+	storageLimit, err := parseJSONLimitValue(storageLimitRaw, "defaults.project.storage_limit_gb")
+	if err != nil {
+		return serverconfig.Settings{}, err
 	}
-	var askAgain *bool
-	if askAgainRaw, ok := projectObject["ask_again"]; ok {
-		value, err := parseBoolRaw(askAgainRaw)
-		if err != nil {
-			return serverconfig.Settings{}, invalidSettings("defaults.project.ask_again", "must be true or false")
-		}
-		askAgain = &value
+	maxRepositories, err := parseJSONLimitValue(maxRepositoriesRaw, "defaults.project.max_repositories")
+	if err != nil {
+		return serverconfig.Settings{}, err
 	}
+	visibilityRaw, err := requireJSONKey(projectObject, "visibility", "defaults.project.visibility")
+	if err != nil {
+		return serverconfig.Settings{}, err
+	}
+	visibilityValue, err := parseStringRaw(visibilityRaw)
+	if err != nil {
+		return serverconfig.Settings{}, invalidSettings("defaults.project.visibility", "must be a string")
+	}
+	if visibilityValue == "" {
+		return serverconfig.Settings{}, invalidSettings("defaults.project.visibility", "must be private or internal")
+	}
+	visibility := model.Visibility(visibilityValue)
+	askAgainRaw, err := requireJSONKey(projectObject, "ask_again", "defaults.project.ask_again")
+	if err != nil {
+		return serverconfig.Settings{}, err
+	}
+	askAgainValue, err := parseBoolRaw(askAgainRaw)
+	if err != nil {
+		return serverconfig.Settings{}, invalidSettings("defaults.project.ask_again", "must be true or false")
+	}
+	askAgain := &askAgainValue
 	project := serverconfig.ProjectDefaults{
 		Approvals:       approvalsValue,
 		StorageLimitGB:  storageLimit,
@@ -474,46 +495,58 @@ func parseAdminSettingsJSON(raw json.RawMessage) (serverconfig.Settings, error) 
 		AskAgain:        askAgain,
 	}
 	user := serverconfig.UserDefaults{}
-	if userRaw, ok := defaultsObject["user"]; ok {
-		userObject, err := parseJSONObjectRaw(userRaw, "defaults.user")
-		if err != nil {
-			return serverconfig.Settings{}, err
-		}
-		if err := checkAllowedJSONKeys(userObject, "defaults.user", map[string]struct{}{
-			"role": {}, "max_projects": {}, "min_password_length": {}, "session_hours": {},
-		}, nil); err != nil {
-			return serverconfig.Settings{}, err
-		}
-		if roleRaw, ok := userObject["role"]; ok {
-			value, err := parseStringRaw(roleRaw)
-			if err != nil {
-				return serverconfig.Settings{}, invalidSettings("defaults.user.role", "must be a string")
-			}
-			if value == "" {
-				return serverconfig.Settings{}, invalidSettings("defaults.user.role", "must be member or manager")
-			}
-			user.Role = model.Role(value)
-		}
-		maxProjects, err := parseJSONLimit(userObject, "max_projects", "defaults.user.max_projects")
-		if err != nil {
-			return serverconfig.Settings{}, err
-		}
-		user.MaxProjects = maxProjects
-		if minRaw, ok := userObject["min_password_length"]; ok {
-			value, err := parseWholeIntValue(minRaw)
-			if err != nil || value < 8 || value > 64 {
-				return serverconfig.Settings{}, invalidSettings("defaults.user.min_password_length", "must be a whole number between 8 and 64")
-			}
-			user.MinPasswordLength = &value
-		}
-		if sessionRaw, ok := userObject["session_hours"]; ok {
-			value, err := parseWholeIntValue(sessionRaw)
-			if err != nil || (value != 12 && value != 168 && value != 720) {
-				return serverconfig.Settings{}, invalidSettings("defaults.user.session_hours", "must be a whole number (12, 168, or 720)")
-			}
-			user.SessionHours = &value
-		}
+	userRaw, err := requireJSONKey(defaultsObject, "user", "defaults.user")
+	if err != nil {
+		return serverconfig.Settings{}, err
 	}
+	userObject, err := parseJSONObjectRaw(userRaw, "defaults.user")
+	if err != nil {
+		return serverconfig.Settings{}, err
+	}
+	if err := checkAllowedJSONKeys(userObject, "defaults.user", map[string]struct{}{
+		"role": {}, "max_projects": {}, "min_password_length": {}, "session_hours": {},
+	}, nil); err != nil {
+		return serverconfig.Settings{}, err
+	}
+	roleRaw, err := requireJSONKey(userObject, "role", "defaults.user.role")
+	if err != nil {
+		return serverconfig.Settings{}, err
+	}
+	roleValue, err := parseStringRaw(roleRaw)
+	if err != nil {
+		return serverconfig.Settings{}, invalidSettings("defaults.user.role", "must be a string")
+	}
+	if roleValue == "" {
+		return serverconfig.Settings{}, invalidSettings("defaults.user.role", "must be member or manager")
+	}
+	user.Role = model.Role(roleValue)
+	maxProjectsRaw, err := requireJSONKey(userObject, "max_projects", "defaults.user.max_projects")
+	if err != nil {
+		return serverconfig.Settings{}, err
+	}
+	maxProjects, err := parseJSONLimitValue(maxProjectsRaw, "defaults.user.max_projects")
+	if err != nil {
+		return serverconfig.Settings{}, err
+	}
+	user.MaxProjects = maxProjects
+	minRaw, err := requireJSONKey(userObject, "min_password_length", "defaults.user.min_password_length")
+	if err != nil {
+		return serverconfig.Settings{}, err
+	}
+	minValue, err := parseWholeIntValue(minRaw)
+	if err != nil || minValue < 8 || minValue > 64 {
+		return serverconfig.Settings{}, invalidSettings("defaults.user.min_password_length", "must be a whole number between 8 and 64")
+	}
+	user.MinPasswordLength = &minValue
+	sessionRaw, err := requireJSONKey(userObject, "session_hours", "defaults.user.session_hours")
+	if err != nil {
+		return serverconfig.Settings{}, err
+	}
+	sessionValue, err := parseWholeIntValue(sessionRaw)
+	if err != nil || (sessionValue != 12 && sessionValue != 168 && sessionValue != 720) {
+		return serverconfig.Settings{}, invalidSettings("defaults.user.session_hours", "must be a whole number (12, 168, or 720)")
+	}
+	user.SessionHours = &sessionValue
 	return serverconfig.Settings{
 		Company: company,
 		Defaults: serverconfig.Defaults{

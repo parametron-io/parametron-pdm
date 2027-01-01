@@ -104,10 +104,14 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   in YAML and JSON; empty limit values and YAML `null` are rejected (`none` in
   YAML, `null` in JSON APIs). Admin-only `GET/PUT /api/v1/admin/settings` and
   `PUT/DELETE /api/v1/admin/settings/logo` use optimistic revision checks
-  (`409 settings_changed`), `400 invalid_settings` with field/reason, same
-  commit/no-op/logo/audit change rules, and a 5-second settings lock wait
-  (`409 settings_busy`) while `backup create` holds the lock for the whole
-  backup. Hybrid backups include it through an optional `server_config`
+  (`409 settings_changed`), `400 invalid_settings` with field/reason (including
+  `is required` for any missing settings key in PUT, while `server.yaml` keys
+  stay optional), same commit/no-op/logo/audit change rules, and a 5-second
+  total settings wait covering in-process serialization plus the data-directory
+  lock (`409 settings_busy`) while `backup create` holds the lock for the whole
+  backup; once a commit starts, commit/snapshot update/audit finish under a
+  bounded request-detached context even if the client disconnects. Hybrid
+  backups include it through an optional `server_config`
   manifest field while `format_version` stays `"1"`. See
   [ADR 0056](../decisions/0056-server-settings-server-yaml.md),
   [ADR 0064](../decisions/0064-server-roles-and-limits.md),

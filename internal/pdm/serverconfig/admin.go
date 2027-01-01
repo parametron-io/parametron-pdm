@@ -82,8 +82,6 @@ func (m *Manager) write(ctx context.Context, params writeParams) (UpdateResult, 
 		return UpdateResult{}, model.NewError("invalid_request", "author username and email are required")
 	}
 
-	m.saveMu.Lock()
-	defer m.saveMu.Unlock()
 	if strings.TrimSpace(m.dataDir) == "" {
 		return UpdateResult{}, model.NewError("storage_failed", "server settings data directory is required")
 	}
@@ -94,9 +92,17 @@ func (m *Manager) write(ctx context.Context, params writeParams) (UpdateResult, 
 	if lockTimeout <= 0 {
 		lockTimeout = SaveLockTimeout
 	}
-	lockCtx, cancel := context.WithTimeout(ctx, lockTimeout)
-	release, err := AcquireLock(lockCtx, m.dataDir)
-	cancel()
+	waitCtx, cancelWait := context.WithTimeout(ctx, lockTimeout)
+	if err := m.acquireSaveSlot(waitCtx); err != nil {
+		cancelWait()
+		if errors.Is(err, context.DeadlineExceeded) {
+			return UpdateResult{}, model.NewError("settings_busy", "server settings are busy; try again")
+		}
+		return UpdateResult{}, model.NewError("storage_failed", "lock server settings failed")
+	}
+	defer m.releaseSaveSlot()
+	release, err := AcquireLock(waitCtx, m.dataDir)
+	cancelWait()
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return UpdateResult{}, model.NewError("settings_busy", "server settings are busy; try again")
@@ -135,6 +141,12 @@ func (m *Manager) write(ctx context.Context, params writeParams) (UpdateResult, 
 		return UpdateResult{Snapshot: current, Changed: false, Changes: map[string]KeyChange{}}, nil
 	}
 
+	commitCtx, cancelCommit := context.WithTimeout(context.WithoutCancel(ctx), SaveCommitTimeout)
+	defer cancelCommit()
+	if m.beforeCommitHook != nil {
+		m.beforeCommitHook()
+	}
+
 	repoDir := RepoPath(m.dataDir)
 	createFresh := false
 	if info, statErr := os.Stat(repoDir); statErr != nil {
@@ -160,7 +172,7 @@ func (m *Manager) write(ctx context.Context, params writeParams) (UpdateResult, 
 		if tempErr != nil {
 			return UpdateResult{}, model.NewError("storage_failed", "create temporary server settings repository path failed")
 		}
-		if _, err := gitstore.InitBareAt(ctx, tempPath, "main"); err != nil {
+		if _, err := gitstore.InitBareAt(commitCtx, tempPath, "main"); err != nil {
 			return UpdateResult{}, model.NewError("storage_failed", "initialize server settings repository failed")
 		}
 		tempRepoDir = tempPath
@@ -171,7 +183,7 @@ func (m *Manager) write(ctx context.Context, params writeParams) (UpdateResult, 
 			}
 		}()
 	}
-	parent, exists, err := gitstore.Head(ctx, workDir, "main")
+	parent, exists, err := gitstore.Head(commitCtx, workDir, "main")
 	if err != nil {
 		return UpdateResult{}, model.NewError("storage_failed", "read server settings repository failed")
 	}
@@ -198,7 +210,7 @@ func (m *Manager) write(ctx context.Context, params writeParams) (UpdateResult, 
 		})
 	}
 	if parent != "" {
-		existingPaths, err := gitstore.ListTreePaths(ctx, workDir, parent)
+		existingPaths, err := gitstore.ListTreePaths(commitCtx, workDir, parent)
 		if err != nil {
 			return UpdateResult{}, model.NewError("storage_failed", "read server settings tree failed")
 		}
@@ -209,7 +221,7 @@ func (m *Manager) write(ctx context.Context, params writeParams) (UpdateResult, 
 		}
 	}
 	now := time.Now().UTC()
-	commitSHA, _, err := gitstore.BuildCommit(ctx, gitstore.BuildCommitParams{
+	commitSHA, _, err := gitstore.BuildCommit(commitCtx, gitstore.BuildCommitParams{
 		RepoDir:             workDir,
 		Parent:              parent,
 		IdempotencyKey:      "server-settings",
@@ -224,7 +236,7 @@ func (m *Manager) write(ctx context.Context, params writeParams) (UpdateResult, 
 	if err != nil {
 		return UpdateResult{}, model.NewError("storage_failed", "construct server settings commit failed")
 	}
-	if err := gitstore.UpdateRefCAS(ctx, workDir, "main", commitSHA, parent); err != nil {
+	if err := gitstore.UpdateRefCAS(commitCtx, workDir, "main", commitSHA, parent); err != nil {
 		return UpdateResult{}, model.NewError("storage_failed", "update server settings branch failed")
 	}
 	if createFresh {
@@ -255,6 +267,27 @@ func (m *Manager) write(ctx context.Context, params writeParams) (UpdateResult, 
 	m.snapshot = snapshot
 	m.mu.Unlock()
 	return UpdateResult{Snapshot: m.Snapshot(), Changed: true, Changes: changes}, nil
+}
+
+func (m *Manager) acquireSaveSlot(ctx context.Context) error {
+	if m.saveCh == nil {
+		return errors.New("server settings save slot is not initialized")
+	}
+	select {
+	case <-m.saveCh:
+		return nil
+	default:
+	}
+	select {
+	case <-m.saveCh:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m *Manager) releaseSaveSlot() {
+	m.saveCh <- struct{}{}
 }
 
 func snapshotLogoInfo(snapshot Snapshot) *logoInfo {

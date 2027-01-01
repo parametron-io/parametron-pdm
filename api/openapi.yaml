@@ -538,10 +538,13 @@ paths:
       summary: Validate and save server-wide settings without the logo
       description: |-
         Admin only. Requires current revision (null before first save) and complete
-        settings without logo. Preserves the existing logo, creates one commit
-        authored by the caller, and makes no commit when values are unchanged.
-        Stale revision returns 409 settings_changed; invalid settings values return
-        400 invalid_settings with details field and reason. Number settings accept
+        settings without logo. Every settings key is required in the request
+        (`company` may be null but must be present); a missing key returns 400
+        invalid_settings with field and reason "is required" (server.yaml keys
+        remain optional). Preserves the existing logo, creates one commit authored
+        by the caller, and makes no commit when values are unchanged. Stale
+        revision returns 409 settings_changed; invalid settings values return 400
+        invalid_settings with details field and reason. Number settings accept
         whole numbers only; JSON null represents YAML none for limits.
       requestBody:
         required: true
@@ -571,7 +574,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: Revision changed or settings lock busy (settings_changed, settings_busy)
+          description: Revision changed or settings lock busy (settings_changed, settings_busy); the 5-second busy budget covers in-process save serialization plus the data-directory lock
           content:
             application/json:
               schema:

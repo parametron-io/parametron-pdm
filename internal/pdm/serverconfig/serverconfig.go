@@ -66,8 +66,10 @@ const (
 	DefaultSessionHours = 12
 	// BytesPerGB is the canonical GiB byte conversion (1024^3).
 	BytesPerGB int64 = 1 << 30
-	// SaveLockTimeout bounds how long a save waits for the settings lock.
+	// SaveLockTimeout bounds how long a save waits for saveMu plus the settings lock.
 	SaveLockTimeout = 5 * time.Second
+	// SaveCommitTimeout bounds commit, memory update, and audit after a commit starts.
+	SaveCommitTimeout = 30 * time.Second
 )
 
 // Limit is an optional positive integer limit. Set=false means the key was
@@ -245,8 +247,11 @@ type Manager struct {
 	mu       sync.RWMutex
 	snapshot Snapshot
 
-	saveMu      sync.Mutex
+	saveCh      chan struct{}
 	lockTimeout time.Duration
+
+	// beforeCommitHook is a test-only seam; production leaves it nil.
+	beforeCommitHook func()
 }
 
 // RepoPath returns the bare repository path for dataDir.
@@ -265,8 +270,10 @@ func Load(ctx context.Context, dataDir string, logger *slog.Logger) *Manager {
 		dataDir:     dataDir,
 		logger:      logger,
 		snapshot:    Snapshot{Settings: BuiltinSettings()},
+		saveCh:      make(chan struct{}, 1),
 		lockTimeout: SaveLockTimeout,
 	}
+	manager.saveCh <- struct{}{}
 	repoDir := RepoPath(dataDir)
 	if dataDir == "" {
 		logger.Error("server settings directory is not configured; using built-in values")

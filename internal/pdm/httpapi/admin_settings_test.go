@@ -520,6 +520,75 @@ func TestAdminSettingsHTTPLogoFlowAndErrors(t *testing.T) {
 	}
 }
 
+func TestAdminSettingsHTTPMissingKeysAreInvalid(t *testing.T) {
+	env := newTestEnv(t)
+	_, initialMap := getAdminSettingsHTTP(t, env, env.token)
+	baseMap := cloneSettingsMap(t, initialMap)
+	baseMap["company"] = map[string]any{"name": "Acme Machinery", "time_zone": "UTC"}
+	baseMap["defaults"].(map[string]any)["project"].(map[string]any)["approvals"] = 2
+	base := decodeAdminResponse(t, putAdminSettingsRecorder(t, env, env.token, nil, baseMap))
+	baseRev := *base.Revision
+	before, _ := getAdminSettingsHTTP(t, env, env.token)
+	headBefore, _, _ := gitstore.Head(context.Background(), serverconfig.RepoPath(env.dataDir), "main")
+
+	remove := func(root map[string]any, path ...string) {
+		current := root
+		for _, segment := range path[:len(path)-1] {
+			current = current[segment].(map[string]any)
+		}
+		delete(current, path[len(path)-1])
+	}
+	keys := []struct {
+		field string
+		path  []string
+	}{
+		{"version", []string{"version"}},
+		{"company", []string{"company"}},
+		{"company.name", []string{"company", "name"}},
+		{"company.time_zone", []string{"company", "time_zone"}},
+		{"defaults", []string{"defaults"}},
+		{"defaults.project", []string{"defaults", "project"}},
+		{"defaults.project.approvals", []string{"defaults", "project", "approvals"}},
+		{"defaults.project.storage_limit_gb", []string{"defaults", "project", "storage_limit_gb"}},
+		{"defaults.project.max_repositories", []string{"defaults", "project", "max_repositories"}},
+		{"defaults.project.visibility", []string{"defaults", "project", "visibility"}},
+		{"defaults.project.ask_again", []string{"defaults", "project", "ask_again"}},
+		{"defaults.user", []string{"defaults", "user"}},
+		{"defaults.user.role", []string{"defaults", "user", "role"}},
+		{"defaults.user.max_projects", []string{"defaults", "user", "max_projects"}},
+		{"defaults.user.min_password_length", []string{"defaults", "user", "min_password_length"}},
+		{"defaults.user.session_hours", []string{"defaults", "user", "session_hours"}},
+	}
+	for _, tc := range keys {
+		t.Run(tc.field, func(t *testing.T) {
+			settings := cloneSettingsMap(t, baseMap)
+			remove(settings, tc.path...)
+			rec := putAdminSettingsRecorder(t, env, env.token, &baseRev, settings)
+			if rec.code != http.StatusBadRequest || !strings.Contains(rec.body, `"invalid_settings"`) {
+				t.Fatalf("status=%d body=%s", rec.code, rec.body)
+			}
+			field, reason := decodeSettingsError(t, rec)
+			if field != tc.field || reason != "is required" {
+				t.Fatalf("details field=%q reason=%q, want %q / is required", field, reason, tc.field)
+			}
+		})
+	}
+	after, _ := getAdminSettingsHTTP(t, env, env.token)
+	if after.Revision == nil || *after.Revision != baseRev || after.Text != before.Text {
+		t.Fatalf("missing-key saves changed state: before=%+v after=%+v", before, after)
+	}
+	if head, _, _ := gitstore.Head(context.Background(), serverconfig.RepoPath(env.dataDir), "main"); head != headBefore {
+		t.Fatalf("missing-key saves changed head: %s != %s", head, headBefore)
+	}
+	// company may be null, but the key must be present.
+	nullCompany := cloneSettingsMap(t, baseMap)
+	nullCompany["company"] = nil
+	accepted := decodeAdminResponse(t, putAdminSettingsRecorder(t, env, env.token, &baseRev, nullCompany))
+	if accepted.Settings.Company != nil || accepted.Revision == nil || *accepted.Revision == baseRev {
+		t.Fatalf("company null save = %+v", accepted)
+	}
+}
+
 func TestAdminSettingsHTTPSaveDuringHeldBackupLockIsBusy(t *testing.T) {
 	env := newTestEnv(t)
 	_, initialMap := getAdminSettingsHTTP(t, env, env.token)
@@ -533,22 +602,42 @@ func TestAdminSettingsHTTPSaveDuringHeldBackupLockIsBusy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AcquireLock: %v", err)
 	}
-	defer release()
+	released := false
+	defer func() {
+		if !released {
+			release()
+		}
+	}()
+	const workers = 4
+	results := make([]*httpRecorderResult, workers)
+	var wg sync.WaitGroup
 	start := time.Now()
-	rec := putAdminSettingsRecorder(t, env, env.token, &baseRev, changed)
-	elapsed := time.Since(start)
-	if rec.code != http.StatusConflict || !strings.Contains(rec.body, `"settings_busy"`) {
-		t.Fatalf("busy status=%d body=%s", rec.code, rec.body)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(index int) {
+			defer wg.Done()
+			rec := env.request(t, http.MethodPut, "/api/v1/admin/settings", env.token, map[string]any{
+				"revision": baseRev, "settings": changed,
+			})
+			results[index] = &httpRecorderResult{code: rec.Code, body: rec.Body.String()}
+		}(i)
 	}
-	if elapsed < 4*time.Second || elapsed > 8*time.Second {
-		t.Fatalf("busy wait elapsed = %v, want about 5s", elapsed)
+	wg.Wait()
+	elapsed := time.Since(start)
+	for i, rec := range results {
+		if rec.code != http.StatusConflict || !strings.Contains(rec.body, `"settings_busy"`) {
+			t.Fatalf("busy worker %d status=%d body=%s", i, rec.code, rec.body)
+		}
+	}
+	if elapsed < 4*time.Second || elapsed > 7*time.Second {
+		t.Fatalf("concurrent busy wait elapsed = %v, want about 5s total", elapsed)
 	}
 	after, _ := getAdminSettingsHTTP(t, env, env.token)
 	if after.Revision == nil || *after.Revision != baseRev || after.Settings.Defaults.Project.Approvals != 2 || after.Text != base.Text {
 		t.Fatalf("busy save changed state: %+v", after)
 	}
 	release()
-	release = func() {}
+	released = true
 	final := decodeAdminResponse(t, putAdminSettingsRecorder(t, env, env.token, &baseRev, changed))
 	if final.Settings.Defaults.Project.Approvals != 3 {
 		t.Fatalf("save after lock release = %+v", final)

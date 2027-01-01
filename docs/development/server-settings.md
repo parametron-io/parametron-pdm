@@ -58,10 +58,15 @@ defaults:
   is the user who saved; the committer is always `Parametron PDM`.
 - Saves are serialized in-process and with a data-directory lock. `backup
   create` takes the same lock until the whole backup finishes, so it never
-  snapshots a save in progress. A save waits at most 5 seconds for the lock and
-  then returns `409 settings_busy` without changing the file, memory, or logo.
+  snapshots a save in progress. A save waits at most 5 seconds in total for the
+  in-process save serialization and the data-directory lock together (concurrent
+  saves share that same 5-second budget), then returns `409 settings_busy`
+  without changing the file, memory, or logo.
 - Failed saves (validation errors, revision conflicts, busy lock, Git errors)
   leave the file, in-memory snapshot, and logo unchanged.
+- Once a commit begins to be written, the commit, in-memory snapshot update,
+  and audit event finish even if the client disconnects, using a request-detached
+  context with its own bounded time limit.
 - The repository is created at the first save. First creation initializes and
   commits in a sibling temporary directory and atomically renames it to
   `server-config.git`; an empty `server-config.git` directory counts as "no
@@ -80,10 +85,14 @@ Admin-only endpoints read and change the settings without restarting:
   the `server.yaml` names/nesting without the logo; JSON `null` maps YAML
   `none`), `has_logo`, and `text` (the file exactly as it would be saved now).
 - `PUT /api/v1/admin/settings` takes `revision` and complete `settings`
-  (without logo), preserves the existing logo, and returns the GET shape. One
-  save creates one commit authored by the admin; saving identical values makes
-  no commit. Stale `revision` returns `409 settings_changed`; invalid values
-  return `400 invalid_settings` with `field` and `reason`.
+  (without logo), preserves the existing logo, and returns the GET shape. Every
+  settings key is required in this JSON request (`company` may be `null`, but
+  the key must be present); a missing key returns `400 invalid_settings` with
+  `field` and reason `is required`. The `server.yaml` file itself keeps all
+  optional keys optional. One save creates one commit authored by the admin;
+  saving identical values makes no commit. Stale `revision` returns
+  `409 settings_changed`; invalid values return `400 invalid_settings` with
+  `field` and `reason`.
 - `PUT /api/v1/admin/settings/logo` takes `revision` and `logo_base64`;
   `DELETE /api/v1/admin/settings/logo` takes `revision` in the query. Both
   preserve settings, return the GET shape, enforce the same logo checks/errors

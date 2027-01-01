@@ -37,22 +37,29 @@ and a save during a backup must fail deterministically instead of hanging.
     `server.yaml` names/nesting minus the logo, with JSON `null` for YAML
     `none`), `has_logo`, and `text` (the file as it would be saved now).
   - `PUT /api/v1/admin/settings` takes `revision` and complete `settings`
-    without logo, validates the complete settings, preserves the current logo,
-    and returns the updated GET shape. One save creates one commit authored by
-    the actor; saving identical values creates no commit. A stale revision
-    returns `409 settings_changed`; invalid values return
-    `400 invalid_settings` with `field` and `reason`; fractional/typed JSON
-    numbers return `invalid_settings`.
+    without logo; every key in the settings object is required (`company` may
+    be `null` but must be present, and a missing key returns
+    `400 invalid_settings` with `field` and reason `is required`), while the
+    `server.yaml` file keys stay optional. It validates the complete settings,
+    preserves the current logo, and returns the updated GET shape. One save
+    creates one commit authored by the actor; saving identical values creates
+    no commit. A stale revision returns `409 settings_changed`; invalid values
+    return `400 invalid_settings` with `field` and `reason`; fractional/typed
+    JSON numbers return `invalid_settings`.
   - `PUT /api/v1/admin/settings/logo` takes `revision` and `logo_base64`;
     `DELETE /api/v1/admin/settings/logo` takes `revision` in the query. Both
     return the updated GET shape and use the same logo validation, field
     (`company.logo_base64`), message, and 2 MiB body limit as first-server
     setup. Logo changes preserve settings.
   - Settings/logo writes serialize in-process and on the data-directory lock.
-    A save waits at most 5 seconds for the lock and then returns
-    `409 settings_busy`; `backup create` holds the same lock through the entire
-    backup. Failed/conflicted/busy saves leave file, in-memory settings, and
-    logo unchanged.
+    One 5-second budget covers both the in-process wait and the file-lock wait
+    together; after it expires the save returns `409 settings_busy` (concurrent
+    saves share the same budget instead of waiting sequentially). `backup
+    create` holds the same lock through the entire backup. Failed/conflicted/
+    busy saves leave file, in-memory settings, and logo unchanged.
+  - Once a commit begins to be written, the commit, in-memory snapshot update,
+    and audit event finish even if the client disconnects, using
+    `context.WithoutCancel` with its own bounded time limit.
 - Every settings/logo change records a system audit event attributed to the
   acting admin (`server.settings_updated`, `server.logo_updated`, or
   `server.logo_deleted`) whose metadata `changes` map names each changed key
@@ -74,15 +81,19 @@ and a save during a backup must fail deterministically instead of hanging.
 - `internal/pdm/serverconfig`: strict whole-number YAML parsing, new key
   defaults/validation/round-trip, revision tracking, no-op saves, stale
   revisions, logo updates/deletes, diff/audit change maps, failed-save state
-  preservation, and busy lock timeout.
+  preservation, and shared 5-second wait budget covering save serialization plus
+  the file lock under concurrent saves.
 - `internal/pdm/service`: visibility default for new projects, ask-again copied
   into new project config without changing existing projects, minimum password
-  length including real `minLength` and existing password login, and session
-  hours for new logins while running sessions keep expiry.
+  length including real `minLength` and existing password login, session hours
+  for new logins while running sessions keep expiry, and commit/snapshot/audit
+  completion after request-context cancellation.
 - `internal/pdm/httpapi`: admin-only authorization, GET/PUT settings contract,
-  revision conflicts, concurrent saves, every wrong value producing
-  `invalid_settings` with field/reason, logo upload/delete checks and body
-  limit, audit attribution/diff, and `settings_busy` during a held backup lock.
+  revision conflicts, concurrent saves, missing-key `is required` checks for
+  every settings key (`company` nullable but required), every wrong value
+  producing `invalid_settings` with field/reason, logo upload/delete checks and
+  body limit, audit attribution/diff, and concurrent `settings_busy` during a
+  held backup lock.
 - `internal/pdm/backup`: backup holds the settings lock through completion and a
   save during the backup returns `settings_busy`; backup/restore preserves all
   new keys and logo.

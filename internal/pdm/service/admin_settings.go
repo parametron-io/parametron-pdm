@@ -62,7 +62,9 @@ func (s *Service) recordAdminSettingsAudit(ctx context.Context, actor model.User
 	if origin == "" {
 		origin = audit.OriginAPI
 	}
-	if err := s.store.RecordAuditEvent(ctx, audit.Event{
+	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), serverconfig.SaveCommitTimeout)
+	defer cancel()
+	if err := s.store.RecordAuditEvent(auditCtx, audit.Event{
 		Action:    action,
 		ActorID:   audit.Ptr(actor.ID),
 		ScopeType: audit.ScopeSystem,

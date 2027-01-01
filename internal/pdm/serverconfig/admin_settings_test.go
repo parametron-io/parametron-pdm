@@ -229,6 +229,32 @@ func TestManagerAdminUpdatesRevisionNoCommitConflictLogoAndDiff(t *testing.T) {
 	_ = bytes.Equal
 }
 
+func TestManagerCommitAndMemorySurviveCanceledRequestContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	manager := Load(context.Background(), t.TempDir(), discardLogger())
+	manager.beforeCommitHook = cancel
+	settings := testSettings()
+	result, err := manager.UpdateSettings(ctx, testActor(), nil, settings)
+	if err != nil {
+		t.Fatalf("UpdateSettings after context cancel: %v", err)
+	}
+	if !result.Changed || result.Snapshot.Revision == nil {
+		t.Fatalf("UpdateSettings result = %+v", result)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("test canceller did not cancel request context")
+	}
+	snapshot := manager.Snapshot()
+	if snapshot.Revision == nil || *snapshot.Revision != *result.Snapshot.Revision || snapshot.Settings.Company == nil ||
+		snapshot.Settings.Company.Name != "Acme Machinery" {
+		t.Fatalf("memory snapshot not updated after canceled request: %+v", snapshot)
+	}
+	head, exists, err := gitstore.Head(context.Background(), RepoPath(manager.dataDir), "main")
+	if err != nil || !exists || head != *snapshot.Revision {
+		t.Fatalf("Head = %q exists=%v err=%v want %s", head, exists, err, *snapshot.Revision)
+	}
+}
+
 func TestManagerFailedSaveLeavesStateAndBusyTimeout(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()

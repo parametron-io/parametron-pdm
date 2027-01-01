@@ -19,6 +19,35 @@ func serverSettingsWith(defaultsMod func(*serverconfig.Settings)) serverconfig.S
 	return settings
 }
 
+func TestAdminSettingsCommitAndAuditSurviveCanceledContext(t *testing.T) {
+	fx := newFixture(t)
+	configureServerLimits(t, fx, serverconfig.BuiltinSettings())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	settings := serverconfig.BuiltinSettings()
+	settings.Company = &serverconfig.Company{Name: "Acme", TimeZone: "UTC"}
+	settings.Defaults.Project.Approvals = 2
+	view, err := fx.service.UpdateAdminSettings(ctx, fx.user, fx.service.ServerSettingsSnapshot().Revision, settings, apiMeta())
+	if err != nil {
+		t.Fatalf("UpdateAdminSettings with canceled context: %v", err)
+	}
+	if view.Revision == nil || view.Settings.Company == nil || view.Settings.Defaults.Project.Approvals != 2 {
+		t.Fatalf("UpdateAdminSettings view = %+v", view)
+	}
+	var auditActor int64
+	var auditCount int
+	if err := fx.db.QueryRowContext(context.Background(),
+		`SELECT COUNT(*) FROM audit_events WHERE action = 'server.settings_updated'`,
+	).Scan(&auditCount); err != nil || auditCount != 1 {
+		t.Fatalf("audit count = %d err=%v, want 1", auditCount, err)
+	}
+	if err := fx.db.QueryRowContext(context.Background(),
+		`SELECT actor_id FROM audit_events WHERE action = 'server.settings_updated'`,
+	).Scan(&auditActor); err != nil || auditActor != fx.user.ID {
+		t.Fatalf("audit actor = %d err=%v, want %d", auditActor, err, fx.user.ID)
+	}
+}
+
 func TestSettingsVisibilityAndAskAgainApplyOnlyToNewProjects(t *testing.T) {
 	fx := newFixture(t)
 	ctx := context.Background()
