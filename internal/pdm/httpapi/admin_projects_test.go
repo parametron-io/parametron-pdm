@@ -620,8 +620,15 @@ func TestAdminProjectsListPerformance500ProjectsWith10Repositories(t *testing.T)
 			t.Fatalf("page project storage_used_bytes=%d want %d", project.StorageUsedBytes, 100*10*1024)
 		}
 	}
-	if elapsed >= time.Second {
-		t.Fatalf("admin project list page 50 of 500x10x100 took %v, want under 1s", elapsed)
+	limit := time.Second
+	if raceDetectorEnabled {
+		// Race instrumentation slows SQL aggregation substantially; keep a
+		// generous bound while still catching accidental per-row Git/storage
+		// work in race runs.
+		limit = 15 * time.Second
+	}
+	if elapsed >= limit {
+		t.Fatalf("admin project list page 50 of 500x10x100 took %v, want under %s", elapsed, limit)
 	}
 	t.Logf("admin project list page 50 of 500 projects x 10 repos x 100 files took %v", elapsed)
 }
