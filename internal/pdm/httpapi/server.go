@@ -183,6 +183,8 @@ func newHandler(cfg Config) (*Handler, http.Handler) {
 	mux.Handle("POST /api/v1/admin/users/{id}/password", h.authenticate(http.HandlerFunc(h.setAdminUserPassword)))
 	mux.Handle("POST /api/v1/admin/users/{id}/sign-out", h.authenticate(http.HandlerFunc(h.signOutAdminUser)))
 	mux.Handle("GET /api/v1/admin/projects", h.authenticate(http.HandlerFunc(h.listAdminProjects)))
+	mux.Handle("GET /api/v1/admin/jobs", h.authenticate(http.HandlerFunc(h.listAdminJobs)))
+	mux.Handle("GET /api/v1/admin/activity", h.authenticate(http.HandlerFunc(h.listAdminActivity)))
 	mux.Handle("GET /api/v1/admin/projects/{project}", h.authenticate(http.HandlerFunc(h.getAdminProject)))
 	mux.Handle("PATCH /api/v1/admin/projects/{project}", h.authenticate(http.HandlerFunc(h.updateAdminProject)))
 	mux.Handle("POST /api/v1/admin/projects/{project}/repositories/{repo}/release", h.authenticate(http.HandlerFunc(h.releaseAdminProjectRepositoryLocks)))

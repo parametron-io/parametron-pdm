@@ -132,6 +132,14 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   [ADR 0065](../decisions/0065-server-settings-http.md),
   [ADR 0066](../decisions/0066-repository-defaults-and-settings.md) and
   [Server-Wide Settings](server-settings.md).
+- Migration 0029 adds jobs/audit activity pagination indexes. Admin-only
+  `/api/v1/admin/jobs` exposes newest-first all-project jobs with cursor
+  pagination, status filter/counts, project/repository/runner refs, failure
+  code/message, and cancel/retry affordances. Admin-only
+  `/api/v1/admin/activity` exposes immutable audit events with fixed group
+  mapping, per-action detail allowlists, literal search, group filters, cursor
+  pagination, technical-event exclusion, and retained deleted-scope identities.
+  See [Admin Jobs and Activity](admin-jobs-activity.md).
 - Migration 0028 adds stored Git disk usage (`git_size_bytes`), a pending
   measurement mark counter (`size_measure_mark`), and `last_change_at` on
   projects and repositories. Admin-only `/api/v1/admin/projects` endpoints

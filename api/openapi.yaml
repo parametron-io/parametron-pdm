@@ -976,6 +976,106 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/jobs:
+    get:
+      operationId: listAdminJobs
+      summary: All jobs across projects, newest first
+      description: |-
+        Admin only. Newest-first jobs across all projects (including retained
+        deleted project/repository rows), cursor paginated by before job id.
+        Per job exposes project and repository refs, runner ref or null,
+        workflow_name, commit_sha, timestamps, failure code/message or null
+        (never log tail), and can_cancel/can_retry based on status. Counts are
+        global per-status totals. Cancel/retry use existing job requests.
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: before
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [queued, running, passed, failed, canceled]
+      responses:
+        "200":
+          description: Admin jobs page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminJobList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/activity:
+    get:
+      operationId: listAdminActivity
+      summary: Immutable server activity feed, newest first
+      description: |-
+        Admin only. Newest-first append-only audit activity with cursor
+        pagination, group filter (users, projects, server), and literal
+        case-insensitive search q over actor username, project name/slug,
+        repository name/slug, and action. Technical repetition such as
+        notification deliveries, runner heartbeat online transitions, and lock
+        renewals is omitted. details is the existing metadata filtered to a
+        fixed key allowlist per action; unknown actions have empty details.
+        server.settings_updated, server.logo_updated, and server.logo_deleted
+        are in group server. Deleted project/repository events remain resolved.
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: before
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+        - name: group
+          in: query
+          schema:
+            type: string
+            enum: [users, projects, server]
+        - name: q
+          in: query
+          schema:
+            type: string
+            maxLength: 200
+      responses:
+        "200":
+          description: Admin activity page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminActivityList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/admin/settings:
     get:
       operationId: getAdminSettings
@@ -7089,6 +7189,154 @@ components:
         user_id:
           type: integer
           minimum: 1
+    AdminJobProjectRef:
+      type: object
+      required: [id, slug, name]
+      properties:
+        id:
+          type: integer
+        slug:
+          type: string
+        name:
+          type: string
+    AdminJobRepositoryRef:
+      type: object
+      required: [id, slug, name]
+      properties:
+        id:
+          type: integer
+        slug:
+          type: string
+        name:
+          type: string
+    AdminJobRunnerRef:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+    AdminJobFailure:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+    AdminJob:
+      type: object
+      required: [id, status, project, repository, runner, workflow_name, commit_sha, created_at, started_at, finished_at, failure, can_cancel, can_retry]
+      properties:
+        id:
+          type: integer
+        status:
+          type: string
+          enum: [queued, running, passed, failed, canceled]
+        project:
+          $ref: "#/components/schemas/AdminJobProjectRef"
+        repository:
+          $ref: "#/components/schemas/AdminJobRepositoryRef"
+        runner:
+          allOf:
+            - $ref: "#/components/schemas/AdminJobRunnerRef"
+          nullable: true
+        workflow_name:
+          type: string
+        commit_sha:
+          type: string
+        created_at:
+          type: string
+        started_at:
+          type: string
+          nullable: true
+        finished_at:
+          type: string
+          nullable: true
+        failure:
+          allOf:
+            - $ref: "#/components/schemas/AdminJobFailure"
+          nullable: true
+        can_cancel:
+          type: boolean
+        can_retry:
+          type: boolean
+    AdminJobStatusCounts:
+      type: object
+      required: [queued, running, passed, failed, canceled]
+      properties:
+        queued:
+          type: integer
+        running:
+          type: integer
+        passed:
+          type: integer
+        failed:
+          type: integer
+        canceled:
+          type: integer
+    AdminJobList:
+      type: object
+      required: [jobs, next_before, counts]
+      properties:
+        jobs:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminJob"
+        next_before:
+          type: integer
+          nullable: true
+        counts:
+          $ref: "#/components/schemas/AdminJobStatusCounts"
+    AdminActivityActor:
+      type: object
+      required: [id, username]
+      properties:
+        id:
+          type: integer
+        username:
+          type: string
+    AdminActivityEvent:
+      type: object
+      required: [id, at, action, group, actor, project, repository, details]
+      properties:
+        id:
+          type: integer
+        at:
+          type: string
+        action:
+          type: string
+        group:
+          type: string
+          enum: [users, projects, server]
+        actor:
+          allOf:
+            - $ref: "#/components/schemas/AdminActivityActor"
+          nullable: true
+        project:
+          allOf:
+            - $ref: "#/components/schemas/AdminJobProjectRef"
+          nullable: true
+        repository:
+          allOf:
+            - $ref: "#/components/schemas/AdminJobRepositoryRef"
+          nullable: true
+        details:
+          type: object
+          additionalProperties: true
+          description: Fixed allowlisted metadata keys for known actions; empty object for unknown actions
+    AdminActivityList:
+      type: object
+      required: [events, next_before]
+      properties:
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminActivityEvent"
+        next_before:
+          type: integer
+          nullable: true
     AdminServerStatus:
       type: object
       required: [version, commit, built_at, started_at, disk, memory, database, storage, email]
