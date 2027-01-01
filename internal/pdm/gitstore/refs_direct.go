@@ -56,6 +56,9 @@ func CaptureRefsDirect(ctx context.Context, repoDir string) ([]GitRef, error) {
 			if entry.IsDir() {
 				return nil
 			}
+			if strings.HasSuffix(entry.Name(), ".lock") || strings.HasPrefix(entry.Name(), "tmp_") {
+				return nil
+			}
 			if entry.Type()&os.ModeSymlink != 0 || !entry.Type().IsRegular() {
 				return fmt.Errorf("repository ref is not a regular file: %s", path)
 			}
@@ -66,6 +69,9 @@ func CaptureRefsDirect(ctx context.Context, repoDir string) ([]GitRef, error) {
 			name := filepath.ToSlash(relative)
 			content, err := os.ReadFile(path)
 			if err != nil {
+				if os.IsNotExist(err) {
+					return nil
+				}
 				return err
 			}
 			value := strings.TrimSpace(string(content))
@@ -100,21 +106,7 @@ func CaptureRefsDirect(ctx context.Context, repoDir string) ([]GitRef, error) {
 // captured Git object id (tag objects are peeled to commits). It does not look
 // up a live ref, so later ref changes cannot alter the captured tree.
 func TreeFilesAtObject(ctx context.Context, repoDir, object string) ([]TreeFile, error) {
-	if !gitObjectIDPattern.MatchString(object) {
-		return nil, fmt.Errorf("invalid object id %q", object)
-	}
-	result, err := runGit(ctx, repoDir, nil, nil, "rev-parse", "--verify", "--quiet", object+"^{commit}")
-	if err != nil {
-		if result.exitCode == 1 {
-			return []TreeFile{}, nil
-		}
-		return nil, err
-	}
-	commit := strings.TrimSpace(string(result.stdout))
-	if !gitObjectIDPattern.MatchString(commit) {
-		return nil, fmt.Errorf("unexpected commit id %q for object %s", commit, object)
-	}
-	return ListTreeFiles(ctx, repoDir, commit)
+	return ListTreeFilesAtObjects(ctx, repoDir, []string{object})
 }
 
 func resolveLooseRef(refsRoot, refName string, depth int) (string, bool) {

@@ -27,12 +27,28 @@ import (
 	"parametron/internal/pdm/serverconfig"
 )
 
+var onlineBeforeCopyFile func(sourcePath, relative string)
+
 const (
 	// OnlineMarkerFile marks a backup folder created by the online/task path.
 	// It is ignored by Verify and Restore.
 	OnlineMarkerFile    = ".parametron-backup.marker"
 	onlineMarkerContent = "parametron-pdm-online-backup-v1\n"
 )
+
+func isNotEnoughSpaceError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+		return true
+	}
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "no space left on device") ||
+		strings.Contains(text, "database or disk is full") ||
+		strings.Contains(text, "disk full") ||
+		strings.Contains(text, "enospc")
+}
 
 // OnlineCreateOptions carries online backup inputs. BackupDir is the final
 // timestamped folder name chosen by the caller/task layer.
@@ -77,9 +93,9 @@ func captureOnlinePoint(ctx context.Context, dataDir, gitRoot string) (*pinnedOn
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, backupError("backup_database_missing", "source database is missing", nil)
 	}
+	start := time.Now()
 	release := refbarrier.Lock(gitRoot)
 	defer release()
-	start := time.Now()
 	sqlDB, err := sql.Open("sqlite", sourceDB)
 	if err != nil {
 		return nil, backupError("backup_database_corrupt", "open source database failed", nil)
@@ -145,7 +161,7 @@ func captureOnlinePoint(ctx context.Context, dataDir, gitRoot string) (*pinnedOn
 
 func copyPinnedDatabase(ctx context.Context, conn *sql.Conn, destPath string) error {
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o700); err != nil {
-		return backupError("backup_write_failed", "create backup database directory failed", nil)
+		return writeBackupFailure(err, nil)
 	}
 	_ = os.Remove(destPath)
 	backupDone := false
@@ -181,7 +197,13 @@ func copyPinnedDatabase(ctx context.Context, conn *sql.Conn, destPath string) er
 		backupDone = true
 		return nil
 	})
-	if err != nil || !backupDone {
+	if err != nil {
+		if isNotEnoughSpaceError(err) {
+			return backupError("not_enough_space", "not enough free space to write backup", nil)
+		}
+		return backupError("backup_database_snapshot_failed", "consistent sqlite snapshot failed", nil)
+	}
+	if !backupDone {
 		return backupError("backup_database_snapshot_failed", "consistent sqlite snapshot failed", nil)
 	}
 	return nil
@@ -236,20 +258,22 @@ func onlineObjectNeedsFromSnapshot(ctx context.Context, snap *pinnedOnlineSnapsh
 	// Captured commit trees need their content-addressed file objects.
 	for _, row := range snap.repoRows {
 		repoDir := gitstore.BarePath(gitRoot, row.ID)
+		capturedObjects := make([]string, 0, len(snap.refsByID[row.ID]))
 		for _, ref := range snap.refsByID[row.ID] {
-			files, err := gitstore.TreeFilesAtObject(ctx, repoDir, ref.Object)
-			if err != nil {
-				return needs, backupError("backup_git_corrupt", "read captured ref tree failed", map[string]any{"repo_id": row.ID, "ref": ref.Name})
+			capturedObjects = append(capturedObjects, ref.Object)
+		}
+		files, err := gitstore.ListTreeFilesAtObjects(ctx, repoDir, capturedObjects)
+		if err != nil {
+			return needs, backupError("backup_git_corrupt", "read captured ref trees failed", map[string]any{"repo_id": row.ID})
+		}
+		for _, file := range files {
+			if !backupDigestPattern.MatchString(file.SHA256) || file.SizeBytes < 0 {
+				return needs, backupError("backup_integrity_failed", "captured commit file identity is invalid", map[string]any{"repo_id": row.ID, "path": file.Path})
 			}
-			for _, file := range files {
-				if !backupDigestPattern.MatchString(file.SHA256) || file.SizeBytes < 0 {
-					return needs, backupError("backup_integrity_failed", "captured commit file identity is invalid", map[string]any{"repo_id": row.ID, "path": file.Path})
-				}
-				if existing, ok := needs.required[file.SHA256]; ok && existing != file.SizeBytes {
-					return needs, backupError("backup_integrity_failed", "captured commit file size conflicts with database", map[string]any{"sha256": file.SHA256})
-				}
-				needs.required[file.SHA256] = file.SizeBytes
+			if existing, ok := needs.required[file.SHA256]; ok && existing != file.SizeBytes {
+				return needs, backupError("backup_integrity_failed", "captured commit file size conflicts with database", map[string]any{"sha256": file.SHA256})
 			}
+			needs.required[file.SHA256] = file.SizeBytes
 		}
 	}
 
@@ -361,12 +385,12 @@ func copyOnlineObjects(ctx context.Context, stagingDir string, objects objstore.
 		dest := filepath.Join(stagingDir, filepath.FromSlash(relativePath))
 		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
 			reader.Close()
-			return nil, backupError("backup_write_failed", "create object backup directory failed", nil)
+			return nil, writeBackupFailure(err, map[string]any{"sha256": sha})
 		}
 		target, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 		if err != nil {
 			reader.Close()
-			return nil, backupError("backup_write_failed", "create object backup file failed", nil)
+			return nil, writeBackupFailure(err, map[string]any{"sha256": sha})
 		}
 		hasher := sha256.New()
 		written, copyErr := io.Copy(io.MultiWriter(target, hasher), reader)
@@ -377,10 +401,13 @@ func copyOnlineObjects(ctx context.Context, stagingDir string, objects objstore.
 		closeErr := target.Close()
 		if copyErr != nil || closeErr != nil {
 			_ = os.Remove(dest)
-			if errors.Is(copyErr, syscall.ENOSPC) || errors.Is(closeErr, syscall.ENOSPC) {
+			if isNotEnoughSpaceError(copyErr) || isNotEnoughSpaceError(closeErr) {
 				return nil, backupError("not_enough_space", "not enough free space to write backup", nil)
 			}
-			return nil, backupError("backup_object_missing", "object content could not be read completely", map[string]any{"sha256": sha})
+			if copyErr != nil {
+				return nil, backupError("backup_object_missing", "object content could not be read completely", map[string]any{"sha256": sha})
+			}
+			return nil, backupError("backup_write_failed", "object backup file close failed", map[string]any{"sha256": sha})
 		}
 		actualSHA := hex.EncodeToString(hasher.Sum(nil))
 		sizeMismatch := actualSHA != sha || (requiredSize > 0 && written != requiredSize)
@@ -407,7 +434,7 @@ func syncDirPath(path string) {
 func createOnlineStaging(backupDir string, now time.Time) (string, error) {
 	parent := filepath.Dir(backupDir)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return "", backupError("backup_write_failed", "create backup parent directory failed", nil)
+		return "", writeBackupFailure(err, nil)
 	}
 	nonceBytes := make([]byte, 6)
 	if _, err := rand.Read(nonceBytes); err != nil {
@@ -416,15 +443,33 @@ func createOnlineStaging(backupDir string, now time.Time) (string, error) {
 	name := fmt.Sprintf(".parametron-backup-staging-%s-%s", now.UTC().Format("20060102T150405Z"), hex.EncodeToString(nonceBytes))
 	staging := filepath.Join(parent, name)
 	if err := os.Mkdir(staging, 0o700); err != nil {
-		return "", backupError("backup_write_failed", "create backup staging directory failed", nil)
+		return "", writeBackupFailure(err, nil)
 	}
 	markerPath := filepath.Join(staging, OnlineMarkerFile)
 	if err := os.WriteFile(markerPath, onlineMarkerBytes(), 0o600); err != nil {
 		_ = os.RemoveAll(staging)
-		return "", backupError("backup_write_failed", "write backup ownership marker failed", nil)
+		return "", writeBackupFailure(err, nil)
 	}
 	syncDirPath(staging)
 	return staging, nil
+}
+
+func shouldSkipRepoCopyName(name string) bool {
+	return strings.HasPrefix(name, "tmp_") || strings.HasSuffix(name, ".lock")
+}
+
+func writeBackupFailure(err error, details map[string]any) error {
+	if isNotEnoughSpaceError(err) {
+		return backupError("not_enough_space", "not enough free space to write backup", nil)
+	}
+	var domainErr *model.Error
+	if errors.As(err, &domainErr) {
+		return err
+	}
+	if details == nil {
+		details = map[string]any{}
+	}
+	return backupError("backup_write_failed", "write backup file failed", details)
 }
 
 func copyOnlineRepository(ctx context.Context, sourceDir, stagingDir, relativeRepoPath string, repoID int64, refs []gitstore.GitRef) (RepositoryInventory, error) {
@@ -435,7 +480,7 @@ func copyOnlineRepository(ctx context.Context, sourceDir, stagingDir, relativeRe
 	}
 	destRoot := filepath.Join(stagingDir, filepath.FromSlash(relativeRepoPath))
 	if err := os.MkdirAll(destRoot, 0o755); err != nil {
-		return RepositoryInventory{}, backupError("backup_write_failed", "create backup git directory failed", details)
+		return RepositoryInventory{}, writeBackupFailure(err, details)
 	}
 	dirs := map[string]struct{}{}
 	files := map[string]FileInventory{}
@@ -451,104 +496,137 @@ func copyOnlineRepository(ctx context.Context, sourceDir, stagingDir, relativeRe
 			return nil
 		}
 		if err := os.MkdirAll(filepath.Join(destRoot, filepath.FromSlash(rel)), 0o755); err != nil {
-			return err
+			return writeBackupFailure(err, map[string]any{"repo_id": repoID, "path": rel})
 		}
 		dirs[rel] = struct{}{}
 		return nil
 	}
-	copyFile := func(sourcePath, relative string) error {
+	// copyFile returns skipped=true when the source file disappeared while the
+	// repository was being copied; a vanished temporary file is not a failure.
+	copyFile := func(sourcePath, relative string) (bool, error) {
 		relative = filepath.ToSlash(relative)
 		if !validBackupRelativePath(relative, false) {
-			return backupError("backup_invalid_source", "git repository contains unsafe path", map[string]any{"repo_id": repoID, "path": relative})
+			return false, backupError("backup_invalid_source", "git repository contains unsafe path", map[string]any{"repo_id": repoID, "path": relative})
+		}
+		if onlineBeforeCopyFile != nil {
+			onlineBeforeCopyFile(sourcePath, relative)
 		}
 		fileInfo, err := os.Stat(sourcePath)
 		if err != nil {
-			return err
+			if os.IsNotExist(err) {
+				return true, nil
+			}
+			return false, err
 		}
 		if !fileInfo.Mode().IsRegular() {
-			return backupError("backup_invalid_source", "git repository contains unsupported file type", map[string]any{"repo_id": repoID, "path": relative})
+			return false, backupError("backup_invalid_source", "git repository contains unsupported file type", map[string]any{"repo_id": repoID, "path": relative})
 		}
 		if err := ensureDir(filepath.Dir(relative)); err != nil {
-			return err
+			return false, err
 		}
 		dest := filepath.Join(destRoot, filepath.FromSlash(relative))
 		source, err := os.Open(sourcePath)
 		if err != nil {
-			return err
+			if os.IsNotExist(err) {
+				return true, nil
+			}
+			return false, err
 		}
 		target, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 		if err != nil {
-			source.Close()
-			return err
+			_ = source.Close()
+			return false, writeBackupFailure(err, map[string]any{"repo_id": repoID, "path": relative})
 		}
 		hasher := sha256.New()
 		written, copyErr := io.Copy(io.MultiWriter(target, hasher), source)
-		source.Close()
+		_ = source.Close()
 		if copyErr == nil {
 			copyErr = target.Sync()
 		}
 		closeErr := target.Close()
-		if copyErr != nil || closeErr != nil {
+		if copyErr == nil {
+			copyErr = closeErr
+		}
+		if copyErr != nil {
 			_ = os.Remove(dest)
-			return copyErr
+			if os.IsNotExist(copyErr) {
+				return true, nil
+			}
+			return false, writeBackupFailure(copyErr, map[string]any{"repo_id": repoID, "path": relative})
 		}
 		files[relative] = FileInventory{Path: relative, SHA256: hex.EncodeToString(hasher.Sum(nil)), SizeBytes: written}
-		return nil
+		return false, nil
 	}
 
-	// Copy static repository metadata/directories; refs and objects are handled
-	// separately so the copied refs are exactly the captured point-in-time list.
-	entries, err := os.ReadDir(sourceDir)
-	if err != nil {
-		return RepositoryInventory{}, wrapBackupError(err)
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if name == "objects" || name == "refs" || name == "logs" || name == "packed-refs" ||
-			name == "FETCH_HEAD" || name == "ORIG_HEAD" || name == "COMMIT_EDITMSG" {
-			continue
-		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			return RepositoryInventory{}, backupError("backup_invalid_source", "git repository contains symlink", map[string]any{"repo_id": repoID, "path": name})
-		}
+	// Copy only the top-level files Git needs; hooks, logs, temporary and lock
+	// files are never copied. Refs and objects are handled separately.
+	for _, name := range []string{"HEAD", "config", "description"} {
 		sourcePath := filepath.Join(sourceDir, name)
-		if entry.IsDir() {
-			err := filepath.WalkDir(sourcePath, func(path string, child os.DirEntry, walkErr error) error {
-				if walkErr != nil {
-					return walkErr
-				}
-				if child.Type()&os.ModeSymlink != 0 {
-					return backupError("backup_invalid_source", "git repository contains symlink", details)
-				}
-				relative, err := filepath.Rel(sourceDir, path)
-				if err != nil {
-					return err
-				}
-				if child.IsDir() {
-					return ensureDir(relative)
-				}
-				if !child.Type().IsRegular() {
-					return backupError("backup_invalid_source", "git repository contains unsupported file type", details)
-				}
-				if strings.HasPrefix(child.Name(), "tmp_") {
+		entryInfo, lstatErr := os.Lstat(sourcePath)
+		if lstatErr != nil {
+			if os.IsNotExist(lstatErr) {
+				continue
+			}
+			return RepositoryInventory{}, wrapBackupError(lstatErr)
+		}
+		if entryInfo.Mode()&os.ModeSymlink != 0 || !entryInfo.Mode().IsRegular() {
+			return RepositoryInventory{}, backupError("backup_invalid_source", "git repository contains unsupported file type", map[string]any{"repo_id": repoID, "path": name})
+		}
+		_, copyErr := copyFile(sourcePath, name)
+		if copyErr != nil {
+			return RepositoryInventory{}, wrapBackupError(copyErr)
+		}
+	}
+
+	// info directory (exclude, attributes, etc.) is the only top-level
+	// subdirectory copied besides objects and the written refs.
+	infoSource := filepath.Join(sourceDir, "info")
+	if infoStat, lstatErr := os.Lstat(infoSource); lstatErr == nil {
+		if infoStat.Mode()&os.ModeSymlink != 0 || !infoStat.IsDir() {
+			return RepositoryInventory{}, backupError("backup_invalid_source", "git repository info path is unsafe", details)
+		}
+		walkErr := filepath.WalkDir(infoSource, func(path string, child os.DirEntry, childErr error) error {
+			if childErr != nil {
+				if os.IsNotExist(childErr) {
 					return nil
 				}
-				return copyFile(path, relative)
-			})
-			if err != nil {
-				return RepositoryInventory{}, wrapBackupError(err)
+				return childErr
 			}
-			continue
+			if child.Type()&os.ModeSymlink != 0 {
+				return backupError("backup_invalid_source", "git repository contains symlink", details)
+			}
+			relative, err := filepath.Rel(sourceDir, path)
+			if err != nil {
+				return err
+			}
+			if shouldSkipRepoCopyName(child.Name()) {
+				if child.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if child.IsDir() {
+				return ensureDir(relative)
+			}
+			if !child.Type().IsRegular() {
+				return backupError("backup_invalid_source", "git repository contains unsupported file type", details)
+			}
+			_, err = copyFile(path, relative)
+			return err
+		})
+		if walkErr != nil {
+			if os.IsNotExist(walkErr) {
+				// info directory vanished while walking; nothing to copy.
+			} else {
+				return RepositoryInventory{}, wrapBackupError(walkErr)
+			}
 		}
-		if strings.HasPrefix(name, "tmp_") {
-			continue
-		}
-		if err := copyFile(sourcePath, name); err != nil {
-			return RepositoryInventory{}, wrapBackupError(err)
-		}
+	} else if !os.IsNotExist(lstatErr) {
+		return RepositoryInventory{}, wrapBackupError(lstatErr)
 	}
 
-	// Objects: copy all finished loose objects and complete pack files, skipping tmp_*.
+	// Objects: copy all finished loose objects and complete pack files, skipping
+	// tmp_* and *.lock files. A file that disappears during the copy is skipped.
 	objectsSource := filepath.Join(sourceDir, "objects")
 	if objectInfo, statErr := os.Lstat(objectsSource); statErr == nil {
 		if objectInfo.Mode()&os.ModeSymlink != 0 || !objectInfo.IsDir() {
@@ -559,11 +637,14 @@ func copyOnlineRepository(ctx context.Context, sourceDir, stagingDir, relativeRe
 		}
 		objEntries, err := os.ReadDir(objectsSource)
 		if err != nil {
-			return RepositoryInventory{}, wrapBackupError(err)
+			if !os.IsNotExist(err) {
+				return RepositoryInventory{}, wrapBackupError(err)
+			}
+			objEntries = nil
 		}
 		for _, objEntry := range objEntries {
 			objName := objEntry.Name()
-			if strings.HasPrefix(objName, "tmp_") {
+			if shouldSkipRepoCopyName(objName) {
 				continue
 			}
 			objPath := filepath.Join(objectsSource, objName)
@@ -577,41 +658,65 @@ func copyOnlineRepository(ctx context.Context, sourceDir, stagingDir, relativeRe
 					}
 					packEntries, err := os.ReadDir(objPath)
 					if err != nil {
+						if os.IsNotExist(err) {
+							continue
+						}
 						return RepositoryInventory{}, wrapBackupError(err)
 					}
 					names := map[string]os.DirEntry{}
+					packNames := make([]string, 0)
 					for _, pe := range packEntries {
-						if strings.HasPrefix(pe.Name(), "tmp_") {
+						if shouldSkipRepoCopyName(pe.Name()) {
+							continue
+						}
+						if pe.Type()&os.ModeSymlink != 0 {
+							return RepositoryInventory{}, backupError("backup_invalid_source", "git pack path contains symlink", details)
+						}
+						if !pe.Type().IsRegular() {
 							continue
 						}
 						names[pe.Name()] = pe
-					}
-					for packName := range names {
-						if !strings.HasSuffix(packName, ".pack") {
-							continue
+						if strings.HasSuffix(pe.Name(), ".pack") {
+							packNames = append(packNames, pe.Name())
 						}
+					}
+					sort.Strings(packNames)
+					for _, packName := range packNames {
 						prefix := strings.TrimSuffix(packName, ".pack")
 						idxName := prefix + ".idx"
 						if _, hasIdx := names[idxName]; !hasIdx {
 							continue // unfinished pack pair
 						}
-						if err := copyFile(filepath.Join(objPath, packName), "objects/pack/"+packName); err != nil {
+						packRel := "objects/pack/" + packName
+						skipped, err := copyFile(filepath.Join(objPath, packName), packRel)
+						if err != nil {
 							return RepositoryInventory{}, wrapBackupError(err)
 						}
-						if err := copyFile(filepath.Join(objPath, idxName), "objects/pack/"+idxName); err != nil {
+						if skipped {
+							continue
+						}
+						idxRel := "objects/pack/" + idxName
+						skipped, err = copyFile(filepath.Join(objPath, idxName), idxRel)
+						if err != nil {
 							return RepositoryInventory{}, wrapBackupError(err)
+						}
+						if skipped {
+							delete(files, packRel)
+							_ = os.Remove(filepath.Join(destRoot, filepath.FromSlash(packRel)))
+							continue
 						}
 						for _, extra := range []string{prefix + ".rev", prefix + ".bitmap"} {
-							if _, ok := names[extra]; ok {
-								if err := copyFile(filepath.Join(objPath, extra), "objects/pack/"+extra); err != nil {
-									return RepositoryInventory{}, wrapBackupError(err)
-								}
+							if _, ok := names[extra]; !ok {
+								continue
+							}
+							if _, err := copyFile(filepath.Join(objPath, extra), "objects/pack/"+extra); err != nil {
+								return RepositoryInventory{}, wrapBackupError(err)
 							}
 						}
 					}
 					for _, pe := range packEntries {
 						name := pe.Name()
-						if strings.HasPrefix(name, "tmp_") {
+						if shouldSkipRepoCopyName(name) {
 							continue
 						}
 						if strings.HasSuffix(name, ".pack") || strings.HasSuffix(name, ".idx") ||
@@ -624,7 +729,7 @@ func copyOnlineRepository(ctx context.Context, sourceDir, stagingDir, relativeRe
 						if !pe.Type().IsRegular() {
 							continue
 						}
-						if err := copyFile(filepath.Join(objPath, name), "objects/pack/"+name); err != nil {
+						if _, err := copyFile(filepath.Join(objPath, name), "objects/pack/"+name); err != nil {
 							return RepositoryInventory{}, wrapBackupError(err)
 						}
 					}
@@ -635,10 +740,13 @@ func copyOnlineRepository(ctx context.Context, sourceDir, stagingDir, relativeRe
 				}
 				entries, err := os.ReadDir(objPath)
 				if err != nil {
+					if os.IsNotExist(err) {
+						continue
+					}
 					return RepositoryInventory{}, wrapBackupError(err)
 				}
 				for _, fileEntry := range entries {
-					if strings.HasPrefix(fileEntry.Name(), "tmp_") {
+					if shouldSkipRepoCopyName(fileEntry.Name()) {
 						continue
 					}
 					if fileEntry.Type()&os.ModeSymlink != 0 {
@@ -651,18 +759,20 @@ func copyOnlineRepository(ctx context.Context, sourceDir, stagingDir, relativeRe
 					if !fileEntry.Type().IsRegular() {
 						continue
 					}
-					if err := copyFile(filepath.Join(objPath, fileEntry.Name()), "objects/"+objName+"/"+fileEntry.Name()); err != nil {
+					if _, err := copyFile(filepath.Join(objPath, fileEntry.Name()), "objects/"+objName+"/"+fileEntry.Name()); err != nil {
 						return RepositoryInventory{}, wrapBackupError(err)
 					}
 				}
-				// Copy any nested subdirectories (objects/info, etc.).
 				for _, nested := range entries {
-					if !nested.IsDir() {
+					if !nested.IsDir() || shouldSkipRepoCopyName(nested.Name()) {
 						continue
 					}
 					nestedPath := filepath.Join(objPath, nested.Name())
 					walkErr := filepath.WalkDir(nestedPath, func(path string, child os.DirEntry, walkErr error) error {
 						if walkErr != nil {
+							if os.IsNotExist(walkErr) {
+								return nil
+							}
 							return walkErr
 						}
 						if child.Type()&os.ModeSymlink != 0 {
@@ -672,15 +782,22 @@ func copyOnlineRepository(ctx context.Context, sourceDir, stagingDir, relativeRe
 						if err != nil {
 							return err
 						}
+						if shouldSkipRepoCopyName(child.Name()) {
+							if child.IsDir() {
+								return filepath.SkipDir
+							}
+							return nil
+						}
 						if child.IsDir() {
 							return ensureDir(relative)
 						}
-						if !child.Type().IsRegular() || strings.HasPrefix(child.Name(), "tmp_") {
+						if !child.Type().IsRegular() {
 							return nil
 						}
-						return copyFile(path, relative)
+						_, err = copyFile(path, relative)
+						return err
 					})
-					if walkErr != nil {
+					if walkErr != nil && !os.IsNotExist(walkErr) {
 						return RepositoryInventory{}, wrapBackupError(walkErr)
 					}
 				}
@@ -689,7 +806,7 @@ func copyOnlineRepository(ctx context.Context, sourceDir, stagingDir, relativeRe
 			if !objEntry.Type().IsRegular() {
 				continue
 			}
-			if err := copyFile(objPath, "objects/"+objName); err != nil {
+			if _, err := copyFile(objPath, "objects/"+objName); err != nil {
 				return RepositoryInventory{}, wrapBackupError(err)
 			}
 		}
@@ -708,7 +825,7 @@ func copyOnlineRepository(ctx context.Context, sourceDir, stagingDir, relativeRe
 	sortedRefs := append(make([]gitstore.GitRef, 0, len(refs)), refs...)
 	sort.Slice(sortedRefs, func(i, j int) bool { return sortedRefs[i].Name < sortedRefs[j].Name })
 	for _, ref := range sortedRefs {
-		if !strings.HasPrefix(ref.Name, "refs/") || strings.Contains(ref.Name, "..") || !validBackupRelativePath(ref.Name, false) {
+		if !strings.HasPrefix(ref.Name, "refs/") || strings.Contains(ref.Name, "..") || strings.HasSuffix(ref.Name, ".lock") || !validBackupRelativePath(ref.Name, false) {
 			return RepositoryInventory{}, backupError("backup_invalid_source", "captured git ref name is unsafe", map[string]any{"repo_id": repoID})
 		}
 		if err := ensureDir(filepath.Dir(ref.Name)); err != nil {
@@ -761,6 +878,9 @@ func copyOnlineServerConfig(ctx context.Context, dataDir, stagingDir string) (*S
 	source := serverconfig.RepoPath(dataDir)
 	release, err := serverconfig.AcquireLock(ctx, dataDir)
 	if err != nil {
+		if isNotEnoughSpaceError(err) {
+			return nil, backupError("not_enough_space", "not enough free space to write backup", nil)
+		}
 		return nil, backupError("backup_invalid_source", "lock source settings for copy failed", nil)
 	}
 	defer release()
@@ -786,6 +906,27 @@ func copyOnlineServerConfig(ctx context.Context, dataDir, stagingDir string) (*S
 		return nil, err
 	}
 	return &ServerConfigInventory{Path: serverConfigBackupPath, Refs: refs, Directories: directories, Files: files}, nil
+}
+
+func nearestExistingDirectory(path string) (string, error) {
+	current := filepath.Clean(path)
+	for {
+		info, err := os.Stat(current)
+		if err == nil {
+			if !info.IsDir() {
+				return "", fmt.Errorf("path is not a directory: %s", current)
+			}
+			return current, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return "", err
+		}
+		current = parent
+	}
 }
 
 func onlineDiskAvailable(path string) (uint64, error) {
@@ -824,7 +965,7 @@ func CreateOnline(ctx context.Context, opts OnlineCreateOptions) (CreateResult, 
 	var stagingDir string
 	cleanup := true
 	finishFailure := func(err error) (CreateResult, error) {
-		if err != nil && (errors.Is(err, syscall.ENOSPC) || strings.Contains(strings.ToLower(err.Error()), "no space left on device")) {
+		if err != nil && isNotEnoughSpaceError(err) {
 			err = backupError("not_enough_space", "not enough free space to write backup", nil)
 		}
 		err = wrapBackupError(err)
@@ -920,13 +1061,18 @@ func CreateOnline(ctx context.Context, opts OnlineCreateOptions) (CreateResult, 
 	if availableFunc == nil {
 		availableFunc = onlineDiskAvailable
 	}
-	checkPath := filepath.Dir(backupDir)
-	if available, availErr := availableFunc(checkPath); availErr == nil {
-		if available < uint64(requiredBytes) {
-			return finishFailure(backupError("not_enough_space", "not enough free space for backup", map[string]any{
-				"required_bytes": requiredBytes, "available_bytes": available,
-			}))
-		}
+	checkPath, ancestorErr := nearestExistingDirectory(backupDir)
+	if ancestorErr != nil {
+		return finishFailure(backupError("backup_invalid_destination", "backup destination free space could not be checked", nil))
+	}
+	available, availErr := availableFunc(checkPath)
+	if availErr != nil {
+		return finishFailure(backupError("backup_invalid_destination", "backup destination free space could not be checked", nil))
+	}
+	if available < uint64(requiredBytes) {
+		return finishFailure(backupError("not_enough_space", "not enough free space for backup", map[string]any{
+			"required_bytes": requiredBytes, "available_bytes": available,
+		}))
 	}
 
 	stagingDir, err = createOnlineStaging(backupDir, now)
@@ -998,10 +1144,10 @@ func CreateOnline(ctx context.Context, opts OnlineCreateOptions) (CreateResult, 
 		}
 		relativePath := "keys/" + name
 		if err := os.MkdirAll(filepath.Join(stagingDir, "keys"), 0o700); err != nil {
-			return finishFailure(backupError("backup_write_failed", "create key backup directory failed", nil))
+			return finishFailure(writeBackupFailure(err, map[string]any{"name": name}))
 		}
 		if err := copyFileWithDigest(ctx, source, filepath.Join(stagingDir, filepath.FromSlash(relativePath)), sha, size, 0o600); err != nil {
-			return finishFailure(backupError("backup_write_failed", "key file could not be copied", map[string]any{"name": name}))
+			return finishFailure(writeBackupFailure(err, map[string]any{"name": name}))
 		}
 		keyManifest = append(keyManifest, KeyInventory{Name: name, Path: relativePath, SHA256: sha, SizeBytes: size})
 	}
@@ -1012,7 +1158,7 @@ func CreateOnline(ctx context.Context, opts OnlineCreateOptions) (CreateResult, 
 		Repositories: repoManifest, ServerConfig: serverConfigManifest, Keys: keyManifest,
 	}
 	if err := WriteManifest(filepath.Join(stagingDir, ManifestFile), manifest); err != nil {
-		return finishFailure(backupError("backup_write_failed", "write backup manifest failed", nil))
+		return finishFailure(writeBackupFailure(err, nil))
 	}
 	if _, err := verifyBackupDirectory(ctx, stagingDir); err != nil {
 		return finishFailure(err)
@@ -1022,11 +1168,11 @@ func CreateOnline(ctx context.Context, opts OnlineCreateOptions) (CreateResult, 
 	syncDirPath(stagingDir)
 	if existing, statErr := os.Stat(backupDir); statErr == nil && existing.IsDir() {
 		if err := os.Remove(backupDir); err != nil {
-			return finishFailure(backupError("backup_write_failed", "remove empty backup destination failed", nil))
+			return finishFailure(writeBackupFailure(err, nil))
 		}
 	}
 	if err := os.Rename(stagingDir, backupDir); err != nil {
-		return finishFailure(backupError("backup_write_failed", "promote backup directory failed", nil))
+		return finishFailure(writeBackupFailure(err, nil))
 	}
 	cleanup = false
 	return CreateResult{BackupDir: backupDir, Manifest: manifest, BarrierDuration: snap.barrier}, nil

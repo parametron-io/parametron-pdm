@@ -15,7 +15,7 @@ var (
 )
 
 func barrierFor(key string) *sync.RWMutex {
-	clean := filepath.Clean(key)
+	clean := absoluteKey(key)
 	registryMu.Lock()
 	defer registryMu.Unlock()
 	barrier := barriers[clean]
@@ -39,4 +39,13 @@ func Lock(key string) func() {
 	barrier := barrierFor(key)
 	barrier.Lock()
 	return barrier.Unlock
+}
+
+func absoluteKey(key string) string {
+	if !filepath.IsAbs(key) {
+		if abs, err := filepath.Abs(key); err == nil {
+			key = abs
+		}
+	}
+	return filepath.Clean(key)
 }

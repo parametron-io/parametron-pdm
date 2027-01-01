@@ -21,8 +21,6 @@ func CloneBare(ctx context.Context, gitRoot string, repoID int64, sourceDir stri
 	if strings.TrimSpace(gitRoot) == "" || repoID <= 0 || strings.TrimSpace(sourceDir) == "" {
 		return "", fmt.Errorf("invalid clone arguments")
 	}
-	release := lockGitRootRefs(gitRoot)
-	defer release()
 	sourceInfo, err := os.Stat(sourceDir)
 	if err != nil || !sourceInfo.IsDir() {
 		return "", fmt.Errorf("source bare repository not found: %s", sourceDir)
@@ -69,8 +67,6 @@ func FetchBranch(ctx context.Context, repoDir, sourceDir, branch string) (string
 	if strings.TrimSpace(sourceDir) == "" {
 		return "", fmt.Errorf("source repository path is required")
 	}
-	release := lockRepoRefs(repoDir)
-	defer release()
 	if _, err := runGit(ctx, repoDir, nil, nil, "fetch", "--no-tags", "--force", sourceDir, "refs/heads/"+branch); err != nil {
 		return "", err
 	}

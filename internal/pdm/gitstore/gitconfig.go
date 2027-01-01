@@ -42,7 +42,3 @@ func gitNoGCArgs(args ...string) []string {
 func lockRepoRefs(repoDir string) func() {
 	return refbarrier.RLock(filepath.Dir(filepath.Clean(repoDir)))
 }
-
-func lockGitRootRefs(gitRoot string) func() {
-	return refbarrier.RLock(filepath.Clean(gitRoot))
-}

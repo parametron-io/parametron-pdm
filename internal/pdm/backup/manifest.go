@@ -108,6 +108,9 @@ func wrapBackupError(err error) error {
 	if err == nil {
 		return nil
 	}
+	if isNotEnoughSpaceError(err) {
+		return backupError("not_enough_space", "not enough free space to write backup", nil)
+	}
 	var domainErr *model.Error
 	if errors.As(err, &domainErr) {
 		return err

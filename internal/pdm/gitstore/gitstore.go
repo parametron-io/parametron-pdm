@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"parametron/internal/pdm/model"
-	"parametron/internal/pdm/refbarrier"
 )
 
 // InitBare initializes a bare Git repository at <gitRoot>/<repoID>.git with the
@@ -43,8 +42,6 @@ func InitBareAt(ctx context.Context, path, defaultBranch string) (string, error)
 }
 
 func initBareAtPath(ctx context.Context, path, parentDir, defaultBranch string) (string, error) {
-	release := refbarrier.RLock(filepath.Clean(parentDir))
-	defer release()
 	if _, err := os.Stat(path); err == nil {
 		return "", fmt.Errorf("bare repository already exists: %s", path)
 	} else if !os.IsNotExist(err) {

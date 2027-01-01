@@ -11,17 +11,25 @@ and `0700` backup folder permissions. See
 1. An exclusive `refbarrier` lock briefly covers pinning an independent SQLite
    read snapshot (first read inside a read transaction) and capturing all
    repository refs directly from `refs/` and `packed-refs` without spawning Git
-   per repository. The barrier releases immediately; uploads, DB writes and
-   check-ins continue.
+   per repository. The shared side of the barrier is held only around branch/tag
+   `update-ref`; creating/cloning/fetching repositories and project/repository
+   deletion never hold it, and nobody waits for the database while holding it.
+   Barrier timing starts before `Lock()`. The barrier releases immediately;
+   uploads, DB writes and check-ins continue. `refbarrier` and `backuppin` use
+   absolute paths so relative folders such as `./data` work.
 2. The pinned SQLite snapshot is copied through the driver's online backup API
    from that same connection. Writes after the barrier are not in the copy.
-3. Git repositories are copied with all finished loose objects and complete
-   pack/idx pairs, skipping `tmp_*` and incomplete packs; captured refs are
-   written exactly as captured. Git GC/maintenance is disabled for every PDM
-   Git command (`gc.auto=0`, `maintenance.auto=false`), so old dangling commits
-   and captured objects never disappear during a fetch.
+3. Git repositories copy only the needed top-level entries (`HEAD`, `config`,
+   `description`, `info`), all finished loose objects and complete pack/idx
+   pairs, skipping `tmp_*`, `*.lock` and incomplete packs; a file that vanishes
+   during the copy is skipped, and target `Close` errors are returned. Captured
+   refs are written exactly as captured. Git GC/maintenance is disabled for
+   every PDM Git command (`gc.auto=0`, `maintenance.auto=false`), so old
+   dangling commits and captured objects never disappear during a fetch.
 4. Required files are the snapshot object closure: durable DB references plus
    file identities in captured commit trees (resolved by captured object id).
+   Captured trees are read with one `git cat-file --batch` per repository, each
+   commit/tree/blob once across all branches (4 branches x 1,000 files ~58 ms).
    Prepared intent objects are optional; a missing unfinished upload does not
    fail the backup, but missing required data fails `backup_object_missing`.
    Objects are read via local or S3 `objstore.Store`, so files uploaded after
@@ -29,8 +37,9 @@ and `0700` backup folder permissions. See
    backup pin is active.
 5. `server-config.git` is copied last under the settings lock only for that
    copy. Free space is checked before staging using snapshot object sizes (also
-   for S3), Git/DB/settings sizes and a safety margin; low space returns
-   `not_enough_space` without touching old backups.
+   for S3), Git/DB/settings sizes and a safety margin, on the nearest existing
+   folder above the backup destination (error if unreadable); low space or a
+   full disk anywhere returns `not_enough_space` without touching old backups.
 
 ## Folder and lifecycle
 

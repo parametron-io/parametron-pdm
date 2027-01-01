@@ -13,7 +13,7 @@ var (
 // Acquire marks a data directory as having an online backup in progress so
 // orphan object cleanup skips its delete step before the snapshot is taken.
 func Acquire(dataDir string) func() {
-	key := filepath.Clean(dataDir)
+	key := absoluteKey(dataDir)
 	mu.Lock()
 	active[key]++
 	mu.Unlock()
@@ -32,8 +32,17 @@ func Acquire(dataDir string) func() {
 
 // Active reports whether an online backup currently holds a pin for dataDir.
 func Active(dataDir string) bool {
-	key := filepath.Clean(dataDir)
+	key := absoluteKey(dataDir)
 	mu.RLock()
 	defer mu.RUnlock()
 	return active[key] > 0
+}
+
+func absoluteKey(dataDir string) string {
+	if !filepath.IsAbs(dataDir) {
+		if abs, err := filepath.Abs(dataDir); err == nil {
+			dataDir = abs
+		}
+	}
+	return filepath.Clean(dataDir)
 }
