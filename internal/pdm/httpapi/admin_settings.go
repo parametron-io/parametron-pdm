@@ -277,26 +277,46 @@ func checkAllowedJSONKeys(object map[string]json.RawMessage, prefix string, allo
 	return nil
 }
 
-func parseWholeIntRaw(raw json.RawMessage) (int64, error) {
+func parseWholeIntText(raw json.RawMessage) (string, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
-		return 0, errors.New("must be a whole number")
+		return "", errors.New("must be a whole number")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(trimmed))
 	decoder.UseNumber()
 	var value any
 	if err := decoder.Decode(&value); err != nil {
-		return 0, errors.New("must be a whole number")
+		return "", errors.New("must be a whole number")
 	}
 	number, ok := value.(json.Number)
 	if !ok {
-		return 0, errors.New("must be a whole number")
+		return "", errors.New("must be a whole number")
 	}
 	text := number.String()
 	if strings.ContainsAny(text, ".eE") {
-		return 0, errors.New("must be a whole number")
+		return "", errors.New("must be a whole number")
+	}
+	return text, nil
+}
+
+func parseWholeIntRaw(raw json.RawMessage) (int64, error) {
+	text, err := parseWholeIntText(raw)
+	if err != nil {
+		return 0, err
 	}
 	parsed, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		return 0, errors.New("must be a whole number")
+	}
+	return parsed, nil
+}
+
+func parseWholeIntValue(raw json.RawMessage) (int, error) {
+	text, err := parseWholeIntText(raw)
+	if err != nil {
+		return 0, err
+	}
+	parsed, err := strconv.Atoi(text)
 	if err != nil {
 		return 0, errors.New("must be a whole number")
 	}
@@ -415,8 +435,8 @@ func parseAdminSettingsJSON(raw json.RawMessage) (serverconfig.Settings, error) 
 	if !ok {
 		return serverconfig.Settings{}, invalidSettings("defaults.project.approvals", "defaults.project.approvals is required")
 	}
-	approvalsValue, err := parseWholeIntRaw(approvalsRaw)
-	if err != nil || approvalsValue < int64(^uint(0)>>1)*-1-1 || approvalsValue > int64(^uint(0)>>1) {
+	approvalsValue, err := parseWholeIntValue(approvalsRaw)
+	if err != nil || approvalsValue < 0 || approvalsValue > 3 {
 		return serverconfig.Settings{}, invalidSettings("defaults.project.approvals", "must be a whole number between 0 and 3")
 	}
 	storageLimit, err := parseJSONLimit(projectObject, "storage_limit_gb", "defaults.project.storage_limit_gb")
@@ -447,7 +467,7 @@ func parseAdminSettingsJSON(raw json.RawMessage) (serverconfig.Settings, error) 
 		askAgain = &value
 	}
 	project := serverconfig.ProjectDefaults{
-		Approvals:       int(approvalsValue),
+		Approvals:       approvalsValue,
 		StorageLimitGB:  storageLimit,
 		MaxRepositories: maxRepositories,
 		Visibility:      visibility,
@@ -480,20 +500,18 @@ func parseAdminSettingsJSON(raw json.RawMessage) (serverconfig.Settings, error) 
 		}
 		user.MaxProjects = maxProjects
 		if minRaw, ok := userObject["min_password_length"]; ok {
-			value, err := parseWholeIntRaw(minRaw)
-			if err != nil || value < int64(^uint(0)>>1)*-1-1 || value > int64(^uint(0)>>1) {
+			value, err := parseWholeIntValue(minRaw)
+			if err != nil || value < 8 || value > 64 {
 				return serverconfig.Settings{}, invalidSettings("defaults.user.min_password_length", "must be a whole number between 8 and 64")
 			}
-			converted := int(value)
-			user.MinPasswordLength = &converted
+			user.MinPasswordLength = &value
 		}
 		if sessionRaw, ok := userObject["session_hours"]; ok {
-			value, err := parseWholeIntRaw(sessionRaw)
-			if err != nil || value < int64(^uint(0)>>1)*-1-1 || value > int64(^uint(0)>>1) {
+			value, err := parseWholeIntValue(sessionRaw)
+			if err != nil || (value != 12 && value != 168 && value != 720) {
 				return serverconfig.Settings{}, invalidSettings("defaults.user.session_hours", "must be a whole number (12, 168, or 720)")
 			}
-			converted := int(value)
-			user.SessionHours = &converted
+			user.SessionHours = &value
 		}
 	}
 	return serverconfig.Settings{
