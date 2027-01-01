@@ -164,8 +164,21 @@ func ValidateEmail(email string) error {
 
 // ValidatePassword validates password length boundaries for local accounts.
 func ValidatePassword(password string) error {
-	if len(password) < 8 || len(password) > 256 {
-		return NewErrorWithDetails("invalid_password", "password must be between 8 and 256 characters", map[string]any{"minLength": 8, "maxLength": 256})
+	return ValidatePasswordWithMinLength(password, 8)
+}
+
+// ValidatePasswordWithMinLength validates a local password against the
+// configured minimum length (8..64) and the fixed 256-character upper bound.
+func ValidatePasswordWithMinLength(password string, minLength int) error {
+	if minLength < 8 {
+		minLength = 8
+	}
+	if len(password) < minLength || len(password) > 256 {
+		return NewErrorWithDetails(
+			"invalid_password",
+			fmt.Sprintf("password must be between %d and 256 characters", minLength),
+			map[string]any{"minLength": minLength, "maxLength": 256},
+		)
 	}
 	return nil
 }

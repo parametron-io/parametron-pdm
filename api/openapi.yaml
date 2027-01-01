@@ -513,6 +513,151 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/settings:
+    get:
+      operationId: getAdminSettings
+      summary: Read server-wide settings for admin editing
+      description: Admin only. Returns the commit revision of server.yaml (null before the first save), complete normalized settings using server.yaml names/nesting without logo, whether a logo exists, and the file text as it would be saved now.
+      responses:
+        "200":
+          description: Current server settings admin state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSettingsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      operationId: updateAdminSettings
+      summary: Validate and save server-wide settings without the logo
+      description: |-
+        Admin only. Requires current revision (null before first save) and complete
+        settings without logo. Every settings key is required in the request
+        (`company` may be null but must be present); a missing key returns 400
+        invalid_settings with field and reason "is required" (server.yaml keys
+        remain optional). Preserves the existing logo, creates one commit authored
+        by the caller, and makes no commit when values are unchanged. Stale
+        revision returns 409 settings_changed; invalid settings values return 400
+        invalid_settings with details field and reason. Number settings accept
+        whole numbers only; JSON null represents YAML none for limits.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminSettingsUpdateRequest"
+      responses:
+        "200":
+          description: Updated server settings admin state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSettingsResponse"
+        "400":
+          description: Invalid settings value or request (invalid_settings with field/reason, invalid_request)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Revision changed or settings lock busy (settings_changed, settings_busy); the 5-second busy budget covers in-process save serialization plus the data-directory lock
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/settings/logo:
+    put:
+      operationId: updateAdminSettingsLogo
+      summary: Upload or replace the server logo
+      description: Admin only. Preserves settings, validates the decoded base64 logo with the same checks/errors as first-server setup (field company.logo_base64), creates one commit, and makes no commit for identical bytes. Allows a 2 MiB body like setup.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminLogoUpdateRequest"
+      responses:
+        "200":
+          description: Updated server settings admin state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSettingsResponse"
+        "400":
+          description: Invalid logo or request (invalid_request, field company.logo_base64)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Revision changed or settings lock busy (settings_changed, settings_busy)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: Logo request body exceeds the 2 MiB limit (request_too_large)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: deleteAdminSettingsLogo
+      summary: Remove the server logo
+      description: Admin only. Preserves settings, returns the updated admin state, and makes no commit when no logo exists.
+      parameters:
+        - name: revision
+          in: query
+          required: false
+          schema:
+            type: string
+            nullable: true
+          description: Current server.yaml commit revision; empty/omitted represents null before the first save
+      responses:
+        "200":
+          description: Updated server settings admin state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSettingsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Revision changed or settings lock busy (settings_changed, settings_busy)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/users/{id}:
     parameters:
       - name: id
@@ -672,7 +817,8 @@ paths:
         admin may supply storage_quota_bytes (403 forbidden otherwise) or
         owner_id (403 forbidden otherwise); without storage_quota_bytes the
         defaults.project.storage_limit_gb value is copied. New projects copy
-        defaults.project.max_repositories.
+        defaults.project.max_repositories. Without visibility,
+        defaults.project.visibility is used.
       requestBody:
         required: true
         content:
@@ -6001,6 +6147,105 @@ components:
         projects_owned:
           type: integer
           minimum: 0
+    AdminSettingsResponse:
+      type: object
+      required: [revision, settings, has_logo, text]
+      properties:
+        revision:
+          type: string
+          nullable: true
+          description: Commit of server.yaml; null before the first save
+        settings:
+          $ref: "#/components/schemas/AdminSettings"
+        has_logo:
+          type: boolean
+        text:
+          type: string
+          description: server.yaml content as it would be saved now
+    AdminSettings:
+      type: object
+      required: [version, company, defaults]
+      properties:
+        version:
+          type: integer
+          const: 1
+        company:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/AdminCompanySettings"
+        defaults:
+          type: object
+          required: [project, user]
+          properties:
+            project:
+              type: object
+              required: [approvals, storage_limit_gb, max_repositories, visibility, ask_again]
+              properties:
+                approvals:
+                  type: integer
+                  minimum: 0
+                  maximum: 3
+                storage_limit_gb:
+                  type: integer
+                  minimum: 1
+                  nullable: true
+                max_repositories:
+                  type: integer
+                  minimum: 1
+                  nullable: true
+                visibility:
+                  type: string
+                  enum: [private, internal]
+                ask_again:
+                  type: boolean
+            user:
+              type: object
+              required: [role, max_projects, min_password_length, session_hours]
+              properties:
+                role:
+                  type: string
+                  enum: [member, manager]
+                max_projects:
+                  type: integer
+                  minimum: 1
+                  nullable: true
+                min_password_length:
+                  type: integer
+                  minimum: 8
+                  maximum: 64
+                session_hours:
+                  type: integer
+                  enum: [12, 168, 720]
+    AdminCompanySettings:
+      type: object
+      required: [name, time_zone]
+      properties:
+        name:
+          type: string
+          maxLength: 80
+        time_zone:
+          type: string
+    AdminSettingsUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [revision, settings]
+      properties:
+        revision:
+          type: string
+          nullable: true
+        settings:
+          $ref: "#/components/schemas/AdminSettings"
+    AdminLogoUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [revision, logo_base64]
+      properties:
+        revision:
+          type: string
+          nullable: true
+        logo_base64:
+          type: string
+          description: Base64 PNG or JPEG image up to 1 MiB decoded and 4096 x 4096 pixels
     LoginRequest:
       type: object
       required: [username, password]
@@ -6024,6 +6269,7 @@ components:
         expires_at:
           type: string
           format: date-time
+          description: Session expiry using defaults.user.session_hours at sign-in (12/168/720); running sessions keep their stored expiry
         user:
           $ref: "#/components/schemas/User"
     LogoutResponse:
@@ -6046,6 +6292,7 @@ components:
           type: string
           minLength: 8
           maxLength: 256
+          description: Minimum length defaults to 8 and follows defaults.user.min_password_length (8..64); invalid_password details carry the real minLength
         is_instance_admin:
           type: boolean
           default: false

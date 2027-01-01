@@ -19,9 +19,13 @@ defaults:
     approvals: 1
     storage_limit_gb: 20
     max_repositories: 50
+    visibility: private
+    ask_again: true
   user:
     role: member
     max_projects: 5
+    min_password_length: 8
+    session_hours: 12
 ```
 
 - `version` must be `1`.
@@ -37,8 +41,14 @@ defaults:
   `defaults.user.max_projects` (default `5`) each accept `1` or more, or
   `none` for no limit. Empty values and `null` are rejected; JSON requests keep
   `null` for no limit. `1` GB is `1024^3` bytes. `defaults.user.role` is
-  `member` (default) or `manager`. All four new keys are optional; a file
-  without them uses the built-in values above.
+  `member` (default) or `manager`.
+- `defaults.project.visibility` is `private` (default) or `internal`;
+  `defaults.project.ask_again` is a boolean defaulting to `true`;
+  `defaults.user.min_password_length` is `8`–`64` (default `8`); and
+  `defaults.user.session_hours` is `12`, `168`, or `720` (default `12`). All
+  new keys are optional; a file without them uses the built-in values above.
+- Number settings take whole numbers only in both `server.yaml` and JSON;
+  fractional values such as `1.5` are rejected.
 - Unknown keys and wrong values are rejected.
 
 ## Storage and history
@@ -47,13 +57,51 @@ defaults:
   and logo before touching Git and creates exactly one commit. The commit author
   is the user who saved; the committer is always `Parametron PDM`.
 - Saves are serialized in-process and with a data-directory lock. `backup
-  create` takes the same lock so it never snapshots a save in progress.
+  create` takes the same lock until the whole backup finishes, so it never
+  snapshots a save in progress. A save waits at most 5 seconds in total for the
+  in-process save serialization and the data-directory lock together (concurrent
+  saves share that same 5-second budget), then returns `409 settings_busy`
+  without changing the file, memory, or logo.
+- Failed saves (validation errors, revision conflicts, busy lock, Git errors)
+  leave the file, in-memory snapshot, and logo unchanged.
+- Once a commit begins to be written, the commit, in-memory snapshot update,
+  and audit event finish even if the client disconnects, using a request-detached
+  context with its own bounded time limit.
 - The repository is created at the first save. First creation initializes and
   commits in a sibling temporary directory and atomically renames it to
   `server-config.git`; an empty `server-config.git` directory counts as "no
   repository", and a non-empty directory is never deleted or replaced. A server
   without the repository behaves as before.
-- Saving without a logo removes the old logo file and omits the `logo` key.
+- Saving without a logo removes the old logo file and omits the `logo` key in
+  the complete-save path used by setup; admin settings updates preserve the
+  logo and change it only through the logo endpoints.
+
+## Admin HTTP API
+
+Admin-only endpoints read and change the settings without restarting:
+
+- `GET /api/v1/admin/settings` returns `revision` (commit of `server.yaml`,
+  `null` before the first save), `settings` (complete normalized values using
+  the `server.yaml` names/nesting without the logo; JSON `null` maps YAML
+  `none`), `has_logo`, and `text` (the file exactly as it would be saved now).
+- `PUT /api/v1/admin/settings` takes `revision` and complete `settings`
+  (without logo), preserves the existing logo, and returns the GET shape. Every
+  settings key is required in this JSON request (`company` may be `null`, but
+  the key must be present); a missing key returns `400 invalid_settings` with
+  `field` and reason `is required`. The `server.yaml` file itself keeps all
+  optional keys optional. One save creates one commit authored by the admin;
+  saving identical values makes no commit. Stale `revision` returns
+  `409 settings_changed`; invalid values return `400 invalid_settings` with
+  `field` and `reason`.
+- `PUT /api/v1/admin/settings/logo` takes `revision` and `logo_base64`;
+  `DELETE /api/v1/admin/settings/logo` takes `revision` in the query. Both
+  preserve settings, return the GET shape, enforce the same logo checks/errors
+  as first-server setup, and use the 2 MiB setup logo body limit.
+- Every settings or logo change writes an audit event with the acting admin:
+  `server.settings_updated`, `server.logo_updated`, or `server.logo_deleted`
+  with metadata `changes` naming each changed key and old/new values. No-op
+  saves write no audit event. See
+  [ADR 0065](../decisions/0065-server-settings-http.md).
 
 ## Startup behavior
 
@@ -67,14 +115,17 @@ PDM caches the last valid settings in memory:
 
 ## Project defaults
 
-New projects copy `defaults.project.approvals` into `approval.needed` of
+New projects copy `defaults.project.approvals` into `approval.needed` and
+`defaults.project.ask_again` into `approval.ask_again` of
 `workflows/repo-lifecycle.yaml` in their `.parametron` configuration
-repository, copy `defaults.project.storage_limit_gb` (converted to bytes) into
+repository, use `defaults.project.visibility` when the project request omits
+visibility, copy `defaults.project.storage_limit_gb` (converted to bytes) into
 `storage_quota_bytes`, and copy `defaults.project.max_repositories` into the
 project's repository limit. Existing projects are never changed by later
-default changes and keep their existing quota and repository limit (projects
-created before this setting existed have no repository limit). With approvals
-`1` the default template files are byte-identical to the previous defaults.
+default changes and keep their existing quota, visibility, templates, and
+repository limit (projects created before the repository setting existed have
+no repository limit). With approvals `1` and ask_again `true` the default
+template files are byte-identical to the previous defaults.
 
 ## User defaults and server roles
 
@@ -82,8 +133,13 @@ New users receive `defaults.user.role` (`member` or `manager`) unless an admin
 sets `role` explicitly; `isInstanceAdmin` always agrees with `role == admin`.
 Managers may create projects up to their own `project_limit` or otherwise
 `defaults.user.max_projects`; members cannot create projects; admins may create
-projects without limit. See
-[ADR 0064](../decisions/0064-server-roles-and-limits.md).
+projects without limit. `defaults.user.min_password_length` applies to every
+password set after the change (existing passwords keep working; the
+`invalid_password` error carries the real `minLength`), and
+`defaults.user.session_hours` applies to every new sign-in while running
+sessions keep their stored expiry. See
+[ADR 0064](../decisions/0064-server-roles-and-limits.md) and
+[ADR 0065](../decisions/0065-server-settings-http.md).
 
 ## Backup and restore
 

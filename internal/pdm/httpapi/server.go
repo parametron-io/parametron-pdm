@@ -173,6 +173,10 @@ func newHandler(cfg Config) (*Handler, http.Handler) {
 	mux.Handle("GET /api/v1/users", h.authenticate(http.HandlerFunc(h.listUsers)))
 	mux.Handle("GET /api/v1/users/{id}", h.authenticate(http.HandlerFunc(h.getUser)))
 	mux.Handle("PATCH /api/v1/admin/users/{id}", h.authenticate(http.HandlerFunc(h.updateAdminUser)))
+	mux.Handle("GET /api/v1/admin/settings", h.authenticate(http.HandlerFunc(h.getAdminSettings)))
+	mux.Handle("PUT /api/v1/admin/settings", h.authenticate(http.HandlerFunc(h.putAdminSettings)))
+	mux.Handle("PUT /api/v1/admin/settings/logo", h.authenticate(http.HandlerFunc(h.putAdminSettingsLogo)))
+	mux.Handle("DELETE /api/v1/admin/settings/logo", h.authenticate(http.HandlerFunc(h.deleteAdminSettingsLogo)))
 	mux.Handle("POST /api/v1/users/{id}/disable", h.authenticate(http.HandlerFunc(h.disableUser)))
 	mux.Handle("POST /api/v1/users/{id}/enable", h.authenticate(http.HandlerFunc(h.enableUser)))
 	mux.Handle("GET /api/v1/projects/{project}/users", h.authenticate(http.HandlerFunc(h.listProjectUsers)))
@@ -1155,7 +1159,7 @@ func statusForCode(code string) int {
 		"invalid_view", "invalid_view_filter", "invalid_webhook_endpoint",
 		"invalid_job_definition", "invalid_capabilities",
 		"runner_identity_mismatch", "runner_scope_mismatch",
-		"invalid_username", "invalid_email", "invalid_password",
+		"invalid_username", "invalid_email", "invalid_password", "invalid_settings",
 		"invalid_team", "invalid_needed", "invalid_policy",
 		"invalid_attachment_path", "invalid_attachment_type", "invalid_attachment_size",
 		"confirmation_required":
@@ -1189,6 +1193,7 @@ func statusForCode(code string) int {
 		"attachment_exists", "attachment_object_missing",
 		"force_required", "config_repo_protected", "project_archived", "repository_archived", "repository_read_only", "merge_in_progress",
 		"setup_already_done", "project_limit_reached", "repository_limit_reached", "user_disabled", "server_account",
+		"settings_changed", "settings_busy",
 		"repository_has_active_locks", "repository_has_active_jobs", "repository_has_open_pull_requests",
 		"project_has_active_locks", "project_has_active_jobs", "project_has_open_pull_requests":
 		return http.StatusConflict

@@ -291,11 +291,15 @@ func (s *Service) bootstrapProjectConfiguration(
 		return model.Project{}, err
 	}
 
-	approvals := serverconfig.DefaultApprovals
+	defaults := serverconfig.BuiltinSettings().Defaults
 	if s.serverConfig != nil {
-		approvals = s.serverConfig.Settings().Defaults.Project.Approvals
+		defaults = s.serverConfig.Settings().Defaults
 	}
-	files, err := policypkg.DefaultTemplateFilesWithApprovals(approvals)
+	askAgain := serverconfig.DefaultAskAgain
+	if defaults.Project.AskAgain != nil {
+		askAgain = *defaults.Project.AskAgain
+	}
+	files, err := policypkg.DefaultTemplateFilesWithApprovalSettings(defaults.Project.Approvals, askAgain)
 	if err != nil {
 		return model.Project{}, model.NewError("storage_failed", "load default policy templates failed")
 	}

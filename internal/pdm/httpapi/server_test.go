@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"parametron/internal/pdm/config"
 	"parametron/internal/pdm/model"
 	"parametron/internal/pdm/objstore"
+	"parametron/internal/pdm/serverconfig"
 	"parametron/internal/pdm/service"
 	"parametron/internal/pdm/storage"
 	"parametron/internal/pdm/store"
@@ -28,6 +30,7 @@ type testEnv struct {
 	db          *storage.DB
 	st          *store.Store
 	user        model.User
+	dataDir     string
 	gitRoot     string
 	objRoot     string
 	objects     *objstore.Local
@@ -64,6 +67,9 @@ func newTestEnvWithAuthenticator(t *testing.T, authenticator func(token string) 
 	token := "test-token"
 	runnerToken := "runner-token"
 	svc := service.New(st, gitRoot, objects, presigner)
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError + 100}))
+	manager := serverconfig.Load(context.Background(), dataDir, logger)
+	svc.ConfigureServerSettings(manager)
 	handler := NewHandler(Config{
 		DB:                 db,
 		Service:            svc,
@@ -78,6 +84,7 @@ func newTestEnvWithAuthenticator(t *testing.T, authenticator func(token string) 
 		db:          db,
 		st:          st,
 		user:        user,
+		dataDir:     dataDir,
 		gitRoot:     gitRoot,
 		objRoot:     objRoot,
 		objects:     objects,

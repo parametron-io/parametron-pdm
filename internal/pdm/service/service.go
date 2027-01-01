@@ -201,7 +201,12 @@ func (s *Service) CreateProject(
 	if actor.ID <= 0 {
 		return model.Project{}, model.ErrForbidden
 	}
-	visibility, err := model.ParseVisibility(input.Visibility)
+	defaults := s.serverDefaults()
+	visibilityInput := strings.TrimSpace(input.Visibility)
+	if visibilityInput == "" {
+		visibilityInput = string(defaults.Project.Visibility)
+	}
+	visibility, err := model.ParseVisibility(visibilityInput)
 	if err != nil {
 		return model.Project{}, err
 	}
@@ -231,7 +236,6 @@ func (s *Service) CreateProject(
 	} else {
 		quota = s.defaultProjectStorageQuotaBytes()
 	}
-	defaults := s.serverDefaults()
 	maxRepositories := cloneInt64Pointer(defaults.Project.MaxRepositories.Value)
 	defaultMaxProjects := cloneInt64Pointer(defaults.User.MaxProjects.Value)
 	created, err := s.store.CreateProject(ctx, store.CreateProjectParams{

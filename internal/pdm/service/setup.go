@@ -118,7 +118,7 @@ func (s *Service) CompleteServerSetup(ctx context.Context, input ServerSetupInpu
 	if err := model.ValidateEmail(email); err != nil {
 		return model.UserSession{}, setupFieldError("administrator.email", setupValidationMessage(err))
 	}
-	if err := model.ValidatePassword(password); err != nil {
+	if err := model.ValidatePasswordWithMinLength(password, s.defaultMinPasswordLength()); err != nil {
 		return model.UserSession{}, setupFieldError("administrator.password", setupValidationMessage(err))
 	}
 	if input.Approvals == nil {
@@ -156,7 +156,11 @@ func (s *Service) CompleteServerSetup(ctx context.Context, input ServerSetupInpu
 		return model.UserSession{}, model.NewError("storage_failed", "session token generation failed")
 	}
 	now := time.Now().UTC()
-	expiresAt := now.Add(SessionTokenTTL)
+	sessionHours := serverconfig.DefaultSessionHours
+	if normalized.Defaults.User.SessionHours != nil {
+		sessionHours = *normalized.Defaults.User.SessionHours
+	}
+	expiresAt := now.Add(time.Duration(sessionHours) * time.Hour)
 	origin := meta.Origin
 	user, err := s.store.CompleteInitialSetup(ctx, store.CompleteInitialSetupParams{
 		Username:     username,

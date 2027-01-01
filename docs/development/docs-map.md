@@ -93,6 +93,7 @@ are maintained in `parametron-docs`:
 | Streaming check-in and merge content | [ADR 0062](../decisions/0062-streaming-checkin-and-merge-content.md) |
 | Runner exit after name-not-found timeout in the image | [ADR 0063](../decisions/0063-runner-exit-on-name-not-found.md) |
 | Server roles and project, repository, and storage limits | [ADR 0064](../decisions/0064-server-roles-and-limits.md) |
+| Server settings admin HTTP API and additional defaults | [ADR 0065](../decisions/0065-server-settings-http.md) |
 | Server-wide settings file and behavior | [Server-Wide Settings](server-settings.md) |
 | Production validation targets and CI stages | [Production Validation](production-validation.md) |
 | Read-only repository browsing, commit history, and diffs | [ADR 0031](../decisions/0031-read-only-repository-browsing.md) |

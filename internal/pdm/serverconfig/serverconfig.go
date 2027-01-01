@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -57,8 +56,20 @@ const (
 	DefaultUserRole = model.RoleMember
 	// DefaultMaxProjects is the built-in per-manager project limit.
 	DefaultMaxProjects int64 = 5
+	// DefaultVisibility is the built-in new-project visibility default.
+	DefaultVisibility = model.VisibilityPrivate
+	// DefaultAskAgain is the built-in new-project approval ask_again default.
+	DefaultAskAgain = true
+	// DefaultMinPasswordLength is the built-in minimum local password length.
+	DefaultMinPasswordLength = 8
+	// DefaultSessionHours is the built-in login session lifetime in hours.
+	DefaultSessionHours = 12
 	// BytesPerGB is the canonical GiB byte conversion (1024^3).
 	BytesPerGB int64 = 1 << 30
+	// SaveLockTimeout bounds how long a save waits for saveMu plus the settings lock.
+	SaveLockTimeout = 5 * time.Second
+	// SaveCommitTimeout bounds commit, memory update, and audit after a commit starts.
+	SaveCommitTimeout = 30 * time.Second
 )
 
 // Limit is an optional positive integer limit. Set=false means the key was
@@ -73,6 +84,14 @@ func int64Pointer(value int64) *int64 {
 	return &value
 }
 
+func intPointer(value int) *int {
+	return &value
+}
+
+func boolPointer(value bool) *bool {
+	return &value
+}
+
 func parseYAMLLimit(node *yaml.Node) (Limit, error) {
 	if node == nil || node.Kind == 0 {
 		return Limit{}, nil
@@ -83,7 +102,7 @@ func parseYAMLLimit(node *yaml.Node) (Limit, error) {
 	if node.Tag == "!!str" && node.Value == "none" {
 		return Limit{Set: true, Value: nil}, nil
 	}
-	if node.Tag == "!!null" || node.Tag == "!!str" {
+	if node.Tag != "!!int" {
 		return Limit{}, errors.New("limit must be an integer or none")
 	}
 	var value int64
@@ -91,6 +110,45 @@ func parseYAMLLimit(node *yaml.Node) (Limit, error) {
 		return Limit{}, err
 	}
 	return Limit{Set: true, Value: &value}, nil
+}
+
+func parseOptionalYAMLInt(node *yaml.Node) (*int, error) {
+	if node == nil || node.Kind == 0 {
+		return nil, nil
+	}
+	if node.Kind != yaml.ScalarNode || node.Tag != "!!int" {
+		return nil, errors.New("must be a whole number")
+	}
+	var value int64
+	if err := node.Decode(&value); err != nil || value < int64(^uint(0)>>1)*-1-1 || value > int64(^uint(0)>>1) {
+		return nil, errors.New("must be a whole number")
+	}
+	converted := int(value)
+	return &converted, nil
+}
+
+func parseOptionalYAMLBool(node *yaml.Node) (*bool, error) {
+	if node == nil || node.Kind == 0 {
+		return nil, nil
+	}
+	if node.Kind != yaml.ScalarNode || node.Tag != "!!bool" {
+		return nil, errors.New("must be a boolean")
+	}
+	var value bool
+	if err := node.Decode(&value); err != nil {
+		return nil, err
+	}
+	return &value, nil
+}
+
+func parseOptionalYAMLString(node *yaml.Node) (string, bool, error) {
+	if node == nil || node.Kind == 0 {
+		return "", false, nil
+	}
+	if node.Kind != yaml.ScalarNode || node.Tag != "!!str" {
+		return "", false, errors.New("must be a string")
+	}
+	return node.Value, true, nil
 }
 
 // Company is the optional server-wide company identity.
@@ -104,12 +162,16 @@ type ProjectDefaults struct {
 	Approvals       int
 	StorageLimitGB  Limit
 	MaxRepositories Limit
+	Visibility      model.Visibility
+	AskAgain        *bool
 }
 
 // UserDefaults holds new-user creation defaults.
 type UserDefaults struct {
-	Role        model.Role
-	MaxProjects Limit
+	Role              model.Role
+	MaxProjects       Limit
+	MinPasswordLength *int
+	SessionHours      *int
 }
 
 // Defaults holds server-wide defaults.
@@ -132,16 +194,21 @@ func BuiltinSettings() Settings {
 			Approvals:       DefaultApprovals,
 			StorageLimitGB:  Limit{Set: true, Value: int64Pointer(DefaultStorageLimitGB)},
 			MaxRepositories: Limit{Set: true, Value: int64Pointer(DefaultMaxRepositories)},
+			Visibility:      DefaultVisibility,
+			AskAgain:        boolPointer(DefaultAskAgain),
 		},
 		User: UserDefaults{
-			Role:        DefaultUserRole,
-			MaxProjects: Limit{Set: true, Value: int64Pointer(DefaultMaxProjects)},
+			Role:              DefaultUserRole,
+			MaxProjects:       Limit{Set: true, Value: int64Pointer(DefaultMaxProjects)},
+			MinPasswordLength: intPointer(DefaultMinPasswordLength),
+			SessionHours:      intPointer(DefaultSessionHours),
 		},
 	}}
 }
 
 // Snapshot is the in-memory settings state including the current logo.
 type Snapshot struct {
+	Revision        *string
 	Settings        Settings
 	Logo            []byte
 	LogoFilename    string
@@ -151,6 +218,19 @@ type Snapshot struct {
 // HasLogo reports whether a valid logo is loaded.
 func (s Snapshot) HasLogo() bool {
 	return len(s.Logo) > 0 && s.LogoFilename != ""
+}
+
+// Text renders the settings file exactly as it would be saved now.
+func (s Snapshot) Text() (string, error) {
+	logoFilename := ""
+	if s.HasLogo() {
+		logoFilename = s.LogoFilename
+	}
+	content, err := serializeServerYAML(s.Settings, logoFilename)
+	if err != nil {
+		return "", err
+	}
+	return string(content), nil
 }
 
 type logoInfo struct {
@@ -167,7 +247,11 @@ type Manager struct {
 	mu       sync.RWMutex
 	snapshot Snapshot
 
-	saveMu sync.Mutex
+	saveCh      chan struct{}
+	lockTimeout time.Duration
+
+	// beforeCommitHook is a test-only seam; production leaves it nil.
+	beforeCommitHook func()
 }
 
 // RepoPath returns the bare repository path for dataDir.
@@ -183,10 +267,13 @@ func Load(ctx context.Context, dataDir string, logger *slog.Logger) *Manager {
 		logger = slog.Default()
 	}
 	manager := &Manager{
-		dataDir:  dataDir,
-		logger:   logger,
-		snapshot: Snapshot{Settings: BuiltinSettings()},
+		dataDir:     dataDir,
+		logger:      logger,
+		snapshot:    Snapshot{Settings: BuiltinSettings()},
+		saveCh:      make(chan struct{}, 1),
+		lockTimeout: SaveLockTimeout,
 	}
+	manager.saveCh <- struct{}{}
 	repoDir := RepoPath(dataDir)
 	if dataDir == "" {
 		logger.Error("server settings directory is not configured; using built-in values")
@@ -232,7 +319,8 @@ func Load(ctx context.Context, dataDir string, logger *slog.Logger) *Manager {
 		logger.Error("server.yaml is invalid; using built-in values", "error", err)
 		return manager
 	}
-	snapshot := Snapshot{Settings: settings}
+	revision := head
+	snapshot := Snapshot{Settings: settings, Revision: &revision}
 	if logoFilename != "" {
 		logoBytes, readErr := gitstore.FileContentAtCommit(ctx, repoDir, head, logoFilename)
 		if readErr != nil {
@@ -266,6 +354,10 @@ func (m *Manager) Snapshot() Snapshot {
 	copied := m.snapshot
 	copied.Settings = cloneSettings(m.snapshot.Settings)
 	copied.Logo = append([]byte(nil), m.snapshot.Logo...)
+	if m.snapshot.Revision != nil {
+		revision := *m.snapshot.Revision
+		copied.Revision = &revision
+	}
 	return copied
 }
 
@@ -285,7 +377,16 @@ func cloneSettings(settings Settings) Settings {
 	}
 	cloned.Defaults.Project.StorageLimitGB = cloneLimit(settings.Defaults.Project.StorageLimitGB)
 	cloned.Defaults.Project.MaxRepositories = cloneLimit(settings.Defaults.Project.MaxRepositories)
+	if settings.Defaults.Project.AskAgain != nil {
+		cloned.Defaults.Project.AskAgain = boolPointer(*settings.Defaults.Project.AskAgain)
+	}
 	cloned.Defaults.User.MaxProjects = cloneLimit(settings.Defaults.User.MaxProjects)
+	if settings.Defaults.User.MinPasswordLength != nil {
+		cloned.Defaults.User.MinPasswordLength = intPointer(*settings.Defaults.User.MinPasswordLength)
+	}
+	if settings.Defaults.User.SessionHours != nil {
+		cloned.Defaults.User.SessionHours = intPointer(*settings.Defaults.User.SessionHours)
+	}
 	return cloned
 }
 
@@ -318,6 +419,19 @@ func ValidateSettings(settings Settings) (Settings, error) {
 		return Settings{}, err
 	}
 	normalized.Defaults.Project.MaxRepositories = maxRepositories
+	visibility := settings.Defaults.Project.Visibility
+	if visibility == "" {
+		visibility = DefaultVisibility
+	}
+	if visibility != model.VisibilityPrivate && visibility != model.VisibilityInternal {
+		return Settings{}, validationError("defaults.project.visibility", "defaults.project.visibility must be private or internal")
+	}
+	normalized.Defaults.Project.Visibility = visibility
+	askAgain := DefaultAskAgain
+	if settings.Defaults.Project.AskAgain != nil {
+		askAgain = *settings.Defaults.Project.AskAgain
+	}
+	normalized.Defaults.Project.AskAgain = boolPointer(askAgain)
 	role := settings.Defaults.User.Role
 	if role == "" {
 		role = DefaultUserRole
@@ -333,6 +447,22 @@ func ValidateSettings(settings Settings) (Settings, error) {
 		return Settings{}, err
 	}
 	normalized.Defaults.User.MaxProjects = maxProjects
+	minPasswordLength := DefaultMinPasswordLength
+	if settings.Defaults.User.MinPasswordLength != nil {
+		minPasswordLength = *settings.Defaults.User.MinPasswordLength
+	}
+	if minPasswordLength < 8 || minPasswordLength > 64 {
+		return Settings{}, validationError("defaults.user.min_password_length", "defaults.user.min_password_length must be between 8 and 64")
+	}
+	normalized.Defaults.User.MinPasswordLength = intPointer(minPasswordLength)
+	sessionHours := DefaultSessionHours
+	if settings.Defaults.User.SessionHours != nil {
+		sessionHours = *settings.Defaults.User.SessionHours
+	}
+	if sessionHours != 12 && sessionHours != 168 && sessionHours != 720 {
+		return Settings{}, validationError("defaults.user.session_hours", "defaults.user.session_hours must be 12, 168, or 720")
+	}
+	normalized.Defaults.User.SessionHours = intPointer(sessionHours)
 	if settings.Company != nil {
 		name := strings.TrimSpace(settings.Company.Name)
 		if !validCompanyName(name) {
@@ -462,148 +592,18 @@ func (m *Manager) Save(ctx context.Context, actor model.User, settings Settings,
 	if normalized.Company == nil && len(logo) > 0 {
 		return validationError("company.logo", "logo requires company settings")
 	}
-	var logoData logoInfo
+	var logoData *logoInfo
 	if len(logo) > 0 {
-		logoData, err = validateLogo(logo)
-		if err != nil {
+		validated, validateErr := validateLogo(logo)
+		if validateErr != nil {
 			return validationError("company.logo", LogoValidationMessage)
 		}
+		logoData = &validated
 	}
-	authorName := strings.TrimSpace(actor.Username)
-	authorEmail := strings.TrimSpace(actor.Email)
-	if authorName == "" || authorEmail == "" {
-		return model.NewError("invalid_request", "author username and email are required")
-	}
-
-	m.saveMu.Lock()
-	defer m.saveMu.Unlock()
-	if strings.TrimSpace(m.dataDir) == "" {
-		return model.NewError("storage_failed", "server settings data directory is required")
-	}
-	if err := os.MkdirAll(m.dataDir, 0o755); err != nil {
-		return model.NewError("storage_failed", "create server settings data directory failed")
-	}
-	release, err := AcquireLock(ctx, m.dataDir)
-	if err != nil {
-		return model.NewError("storage_failed", "lock server settings failed")
-	}
-	defer release()
-
-	repoDir := RepoPath(m.dataDir)
-	createFresh := false
-	if info, statErr := os.Stat(repoDir); statErr != nil {
-		if !os.IsNotExist(statErr) {
-			return model.NewError("storage_failed", "inspect server settings repository failed")
-		}
-		createFresh = true
-	} else if !info.IsDir() {
-		return model.NewError("storage_failed", "server settings repository path is not a directory")
-	} else {
-		entries, readErr := os.ReadDir(repoDir)
-		if readErr != nil {
-			return model.NewError("storage_failed", "inspect server settings repository failed")
-		}
-		if len(entries) == 0 {
-			createFresh = true
-		}
-	}
-	workDir := repoDir
-	tempRepoDir := ""
-	if createFresh {
-		tempPath, tempErr := m.newTempRepoPath()
-		if tempErr != nil {
-			return model.NewError("storage_failed", "create temporary server settings repository path failed")
-		}
-		if _, err := gitstore.InitBareAt(ctx, tempPath, "main"); err != nil {
-			return model.NewError("storage_failed", "initialize server settings repository failed")
-		}
-		tempRepoDir = tempPath
-		workDir = tempPath
-		defer func() {
-			if tempRepoDir != "" {
-				_ = os.RemoveAll(tempRepoDir)
-			}
-		}()
-	}
-	parent, exists, err := gitstore.Head(ctx, workDir, "main")
-	if err != nil {
-		return model.NewError("storage_failed", "read server settings repository failed")
-	}
-	if !exists {
-		parent = ""
-	}
-	content, err := serializeServerYAML(normalized, logoData.filename)
-	if err != nil {
-		return model.NewError("storage_failed", "serialize server settings failed")
-	}
-	changes := make([]gitstore.CommitChange, 0, 4)
-	settingsSum := sha256.Sum256(content)
-	changes = append(changes, gitstore.CommitChange{
-		Path: SettingsFile, Action: "add", Content: content, SHA256: hex.EncodeToString(settingsSum[:]),
+	_, err = m.write(ctx, writeParams{
+		actor: actor, settings: &normalized, logoMode: logoReplace, logo: logoData,
 	})
-	if logoData.filename != "" {
-		logoSum := sha256.Sum256(logoData.bytes)
-		changes = append(changes, gitstore.CommitChange{
-			Path: logoData.filename, Action: "add", Content: logoData.bytes, SHA256: hex.EncodeToString(logoSum[:]),
-		})
-	}
-	if parent != "" {
-		existingPaths, err := gitstore.ListTreePaths(ctx, workDir, parent)
-		if err != nil {
-			return model.NewError("storage_failed", "read server settings tree failed")
-		}
-		for _, existing := range existingPaths {
-			if (existing == LogoPNGFile || existing == LogoJPEGFile) && existing != logoData.filename {
-				changes = append(changes, gitstore.CommitChange{Path: existing, Action: "delete"})
-			}
-		}
-	}
-	now := time.Now().UTC()
-	commitSHA, _, err := gitstore.BuildCommit(ctx, gitstore.BuildCommitParams{
-		RepoDir:             workDir,
-		Parent:              parent,
-		IdempotencyKey:      "server-settings",
-		Message:             "Update server settings",
-		AuthorDate:          now,
-		Changes:             changes,
-		AuthorName:          authorName,
-		AuthorEmail:         authorEmail,
-		OmitIntentTrailer:   true,
-		StoreBinaryVerbatim: true,
-	})
-	if err != nil {
-		return model.NewError("storage_failed", "construct server settings commit failed")
-	}
-	if err := gitstore.UpdateRefCAS(ctx, workDir, "main", commitSHA, parent); err != nil {
-		return model.NewError("storage_failed", "update server settings branch failed")
-	}
-	if createFresh {
-		if _, statErr := os.Stat(repoDir); statErr == nil {
-			entries, readErr := os.ReadDir(repoDir)
-			if readErr != nil || len(entries) != 0 {
-				return model.NewError("storage_failed", "refusing to replace non-empty server settings path")
-			}
-			if err := os.Remove(repoDir); err != nil {
-				return model.NewError("storage_failed", "replace empty server settings directory failed")
-			}
-		} else if !os.IsNotExist(statErr) {
-			return model.NewError("storage_failed", "inspect server settings repository failed")
-		}
-		if err := os.Rename(tempRepoDir, repoDir); err != nil {
-			return model.NewError("storage_failed", "promote server settings repository failed")
-		}
-		tempRepoDir = ""
-	}
-	snapshot := Snapshot{Settings: cloneSettings(normalized)}
-	if logoData.filename != "" {
-		snapshot.Logo = append([]byte(nil), logoData.bytes...)
-		snapshot.LogoFilename = logoData.filename
-		snapshot.LogoContentType = logoData.contentType
-	}
-	m.mu.Lock()
-	m.snapshot = snapshot
-	m.mu.Unlock()
-	return nil
+	return err
 }
 
 type yamlFile struct {
@@ -624,14 +624,18 @@ type yamlDefaults struct {
 }
 
 type yamlProject struct {
-	Approvals       int `yaml:"approvals"`
-	StorageLimitGB  any `yaml:"storage_limit_gb"`
-	MaxRepositories any `yaml:"max_repositories"`
+	Approvals       int              `yaml:"approvals"`
+	StorageLimitGB  any              `yaml:"storage_limit_gb"`
+	MaxRepositories any              `yaml:"max_repositories"`
+	Visibility      model.Visibility `yaml:"visibility"`
+	AskAgain        bool             `yaml:"ask_again"`
 }
 
 type yamlUser struct {
-	Role        model.Role `yaml:"role"`
-	MaxProjects any        `yaml:"max_projects"`
+	Role              model.Role `yaml:"role"`
+	MaxProjects       any        `yaml:"max_projects"`
+	MinPasswordLength int        `yaml:"min_password_length"`
+	SessionHours      int        `yaml:"session_hours"`
 }
 
 func limitYAMLValue(limit Limit) any {
@@ -639,6 +643,13 @@ func limitYAMLValue(limit Limit) any {
 		return "none"
 	}
 	return *limit.Value
+}
+
+func intValue(value *int, fallback int) int {
+	if value == nil {
+		return fallback
+	}
+	return *value
 }
 
 func serializeServerYAML(settings Settings, logoFilename string) ([]byte, error) {
@@ -649,10 +660,14 @@ func serializeServerYAML(settings Settings, logoFilename string) ([]byte, error)
 				Approvals:       settings.Defaults.Project.Approvals,
 				StorageLimitGB:  limitYAMLValue(settings.Defaults.Project.StorageLimitGB),
 				MaxRepositories: limitYAMLValue(settings.Defaults.Project.MaxRepositories),
+				Visibility:      settings.Defaults.Project.Visibility,
+				AskAgain:        settings.Defaults.Project.AskAgain != nil && *settings.Defaults.Project.AskAgain,
 			},
 			User: yamlUser{
-				Role:        settings.Defaults.User.Role,
-				MaxProjects: limitYAMLValue(settings.Defaults.User.MaxProjects),
+				Role:              settings.Defaults.User.Role,
+				MaxProjects:       limitYAMLValue(settings.Defaults.User.MaxProjects),
+				MinPasswordLength: intValue(settings.Defaults.User.MinPasswordLength, DefaultMinPasswordLength),
+				SessionHours:      intValue(settings.Defaults.User.SessionHours, DefaultSessionHours),
 			},
 		},
 	}
@@ -678,7 +693,7 @@ func serializeServerYAML(settings Settings, logoFilename string) ([]byte, error)
 
 func parseServerYAML(data []byte) (Settings, string, error) {
 	var raw struct {
-		Version *int `yaml:"version"`
+		Version yaml.Node `yaml:"version"`
 		Company *struct {
 			Name     *string `yaml:"name"`
 			Logo     *string `yaml:"logo"`
@@ -686,13 +701,17 @@ func parseServerYAML(data []byte) (Settings, string, error) {
 		} `yaml:"company"`
 		Defaults *struct {
 			Project *struct {
-				Approvals       *int      `yaml:"approvals"`
+				Approvals       yaml.Node `yaml:"approvals"`
 				StorageLimitGB  yaml.Node `yaml:"storage_limit_gb"`
 				MaxRepositories yaml.Node `yaml:"max_repositories"`
+				Visibility      yaml.Node `yaml:"visibility"`
+				AskAgain        yaml.Node `yaml:"ask_again"`
 			} `yaml:"project"`
 			User *struct {
-				Role        *string   `yaml:"role"`
-				MaxProjects yaml.Node `yaml:"max_projects"`
+				Role              yaml.Node `yaml:"role"`
+				MaxProjects       yaml.Node `yaml:"max_projects"`
+				MinPasswordLength yaml.Node `yaml:"min_password_length"`
+				SessionHours      yaml.Node `yaml:"session_hours"`
 			} `yaml:"user"`
 		} `yaml:"defaults"`
 	}
@@ -708,11 +727,16 @@ func parseServerYAML(data []byte) (Settings, string, error) {
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return Settings{}, "", errors.New("server.yaml must contain a single document")
 	}
-	if raw.Version == nil || *raw.Version != CurrentVersion {
+	version, versionErr := parseOptionalYAMLInt(&raw.Version)
+	if versionErr != nil || version == nil || *version != CurrentVersion {
 		return Settings{}, "", errors.New("version must be 1")
 	}
-	if raw.Defaults == nil || raw.Defaults.Project == nil || raw.Defaults.Project.Approvals == nil {
+	if raw.Defaults == nil || raw.Defaults.Project == nil || raw.Defaults.Project.Approvals.Kind == 0 {
 		return Settings{}, "", errors.New("defaults.project.approvals is required")
+	}
+	approvalsValue, approvalsErr := parseOptionalYAMLInt(&raw.Defaults.Project.Approvals)
+	if approvalsErr != nil || approvalsValue == nil {
+		return Settings{}, "", errors.New("defaults.project.approvals must be a whole number between 0 and 3")
 	}
 	storageLimit, err := parseYAMLLimit(&raw.Defaults.Project.StorageLimitGB)
 	if err != nil {
@@ -722,28 +746,49 @@ func parseServerYAML(data []byte) (Settings, string, error) {
 	if err != nil {
 		return Settings{}, "", errors.New("defaults.project.max_repositories must be 1 or more, or none")
 	}
+	visibility := DefaultVisibility
+	if value, present, visibilityErr := parseOptionalYAMLString(&raw.Defaults.Project.Visibility); visibilityErr != nil || (present && value == "") {
+		return Settings{}, "", errors.New("defaults.project.visibility must be private or internal")
+	} else if present {
+		visibility = model.Visibility(value)
+	}
+	askAgain, askErr := parseOptionalYAMLBool(&raw.Defaults.Project.AskAgain)
+	if askErr != nil {
+		return Settings{}, "", errors.New("defaults.project.ask_again must be true or false")
+	}
 	settings := Settings{Defaults: Defaults{
 		Project: ProjectDefaults{
-			Approvals:       *raw.Defaults.Project.Approvals,
+			Approvals:       *approvalsValue,
 			StorageLimitGB:  storageLimit,
 			MaxRepositories: maxRepositories,
+			Visibility:      visibility,
+			AskAgain:        askAgain,
 		},
 	}}
 	if settings.Defaults.Project.Approvals < 0 || settings.Defaults.Project.Approvals > 3 {
 		return Settings{}, "", errors.New("defaults.project.approvals must be between 0 and 3")
 	}
 	if raw.Defaults.User != nil {
-		if raw.Defaults.User.Role != nil {
-			if *raw.Defaults.User.Role == "" {
-				return Settings{}, "", errors.New("defaults.user.role must be member or manager")
-			}
-			settings.Defaults.User.Role = model.Role(*raw.Defaults.User.Role)
+		if roleValue, present, roleErr := parseOptionalYAMLString(&raw.Defaults.User.Role); roleErr != nil || (present && roleValue == "") {
+			return Settings{}, "", errors.New("defaults.user.role must be member or manager")
+		} else if present {
+			settings.Defaults.User.Role = model.Role(roleValue)
 		}
 		maxProjects, limitErr := parseYAMLLimit(&raw.Defaults.User.MaxProjects)
 		if limitErr != nil {
 			return Settings{}, "", errors.New("defaults.user.max_projects must be 1 or more, or none")
 		}
 		settings.Defaults.User.MaxProjects = maxProjects
+		minPassword, minErr := parseOptionalYAMLInt(&raw.Defaults.User.MinPasswordLength)
+		if minErr != nil {
+			return Settings{}, "", errors.New("defaults.user.min_password_length must be a whole number between 8 and 64")
+		}
+		settings.Defaults.User.MinPasswordLength = minPassword
+		sessionHours, sessionErr := parseOptionalYAMLInt(&raw.Defaults.User.SessionHours)
+		if sessionErr != nil {
+			return Settings{}, "", errors.New("defaults.user.session_hours must be a whole number (12, 168, or 720)")
+		}
+		settings.Defaults.User.SessionHours = sessionHours
 	}
 	logoFilename := ""
 	if raw.Company != nil {

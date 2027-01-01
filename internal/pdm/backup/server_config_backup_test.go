@@ -10,10 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"parametron/internal/pdm/backup"
 	"parametron/internal/pdm/model"
+	"parametron/internal/pdm/objstore"
 	"parametron/internal/pdm/serverconfig"
 )
 
@@ -68,8 +71,22 @@ func TestBackupRestoreServerConfigAndOldBackupShape(t *testing.T) {
 	manager := serverconfig.Load(ctx, fx.dataDir, quietServerLogger())
 	actor := model.User{ID: 99, Username: "elif.kaya", Email: "elif@acme.example"}
 	settings := serverconfig.Settings{
-		Company:  &serverconfig.Company{Name: "Acme Machinery", TimeZone: "Europe/Istanbul"},
-		Defaults: serverconfig.Defaults{Project: serverconfig.ProjectDefaults{Approvals: 2}},
+		Company: &serverconfig.Company{Name: "Acme Machinery", TimeZone: "Europe/Istanbul"},
+		Defaults: serverconfig.Defaults{
+			Project: serverconfig.ProjectDefaults{
+				Approvals:       2,
+				StorageLimitGB:  serverconfig.Limit{Set: true},
+				MaxRepositories: serverconfig.Limit{Set: true, Value: int64PBackup(9)},
+				Visibility:      model.VisibilityInternal,
+				AskAgain:        boolPBackup(false),
+			},
+			User: serverconfig.UserDefaults{
+				Role:              model.RoleManager,
+				MaxProjects:       serverconfig.Limit{Set: true, Value: int64PBackup(7)},
+				MinPasswordLength: intPBackup(15),
+				SessionHours:      intPBackup(720),
+			},
+		},
 	}
 	if err := manager.Save(ctx, actor, settings, pngBytes); err != nil {
 		t.Fatalf("serverconfig Save: %v", err)
@@ -97,7 +114,15 @@ func TestBackupRestoreServerConfigAndOldBackupShape(t *testing.T) {
 	}
 	restored := serverconfig.Load(ctx, restoreDir, quietServerLogger())
 	got := restored.Settings()
-	if got.Company == nil || got.Company.Name != "Acme Machinery" || got.Company.TimeZone != "Europe/Istanbul" || got.Defaults.Project.Approvals != 2 {
+	if got.Company == nil || got.Company.Name != "Acme Machinery" || got.Company.TimeZone != "Europe/Istanbul" || got.Defaults.Project.Approvals != 2 ||
+		got.Defaults.Project.StorageLimitGB.Value != nil ||
+		got.Defaults.Project.MaxRepositories.Value == nil || *got.Defaults.Project.MaxRepositories.Value != 9 ||
+		got.Defaults.Project.Visibility != model.VisibilityInternal ||
+		got.Defaults.Project.AskAgain == nil || *got.Defaults.Project.AskAgain ||
+		got.Defaults.User.Role != model.RoleManager ||
+		got.Defaults.User.MaxProjects.Value == nil || *got.Defaults.User.MaxProjects.Value != 7 ||
+		got.Defaults.User.MinPasswordLength == nil || *got.Defaults.User.MinPasswordLength != 15 ||
+		got.Defaults.User.SessionHours == nil || *got.Defaults.User.SessionHours != 720 {
 		t.Fatalf("restored settings = %+v", got)
 	}
 	snapshot := restored.Snapshot()
@@ -138,6 +163,66 @@ func TestBackupRestoreServerConfigAndOldBackupShape(t *testing.T) {
 	}
 }
 
+type blockingObjectStore struct {
+	objstore.Store
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *blockingObjectStore) List(ctx context.Context) ([]objstore.Info, error) {
+	b.once.Do(func() { close(b.entered) })
+	<-b.release
+	return b.Store.List(ctx)
+}
+
+func TestBackupCreateHoldsSettingsLockForWholeBackupAndSaveIsBusy(t *testing.T) {
+	ctx := context.Background()
+	fx := newRichFixture(t)
+	manager := serverconfig.Load(ctx, fx.dataDir, quietServerLogger())
+	store := &blockingObjectStore{Store: fx.objects, entered: make(chan struct{}), release: make(chan struct{})}
+	backupDir := filepath.Join(t.TempDir(), "backup")
+	backupDone := make(chan error, 1)
+	go func() {
+		_, err := backup.Create(ctx, backup.CreateOptions{DataDir: fx.dataDir, BackupDir: backupDir, Objects: store})
+		backupDone <- err
+	}()
+	select {
+	case <-store.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("backup did not reach object listing while holding settings lock")
+	}
+	settings := serverconfig.BuiltinSettings()
+	settings.Defaults.Project.Approvals = 2
+	start := time.Now()
+	_, err := manager.UpdateSettings(ctx, fx.owner, manager.Snapshot().Revision, settings)
+	elapsed := time.Since(start)
+	if model.Code(err) != "settings_busy" {
+		close(store.release)
+		t.Fatalf("save during backup code = %q err=%v", model.Code(err), err)
+	}
+	if elapsed < 4*time.Second || elapsed > 8*time.Second {
+		close(store.release)
+		t.Fatalf("save during backup waited %v, want about 5s", elapsed)
+	}
+	if manager.Snapshot().Settings.Defaults.Project.Approvals != serverconfig.DefaultApprovals {
+		close(store.release)
+		t.Fatal("busy save changed in-memory settings")
+	}
+	close(store.release)
+	select {
+	case err := <-backupDone:
+		if err != nil {
+			t.Fatalf("backup after release: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("backup did not finish after release")
+	}
+	if _, err := os.Stat(filepath.Join(backupDir, backup.ManifestFile)); err != nil {
+		t.Fatalf("backup manifest missing after completion: %v", err)
+	}
+}
+
 func TestBackupIgnoresEmptyServerConfigDirectory(t *testing.T) {
 	ctx := context.Background()
 	fx := newRichFixture(t)
@@ -160,6 +245,10 @@ func TestBackupIgnoresEmptyServerConfigDirectory(t *testing.T) {
 		t.Fatalf("verify backup with empty server-config source: %v", err)
 	}
 }
+
+func int64PBackup(value int64) *int64 { return &value }
+func intPBackup(value int) *int       { return &value }
+func boolPBackup(value bool) *bool    { return &value }
 
 func copyTreeForTest(src, dst string) error {
 	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
