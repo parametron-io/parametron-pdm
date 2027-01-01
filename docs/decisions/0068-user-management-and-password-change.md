@@ -38,15 +38,17 @@ contract with Studio.
     self (`self_lockout`), disabled target (`user_disabled`), and built-in
     server account (`server_account`).
   - `POST /api/v1/admin/users/{id}/sign-out`: revokes all sessions and API
-    tokens, returns `sessions`/`tokens` counts, rejects self/server account.
+    tokens, returns counts of sessions/tokens that were still valid, rejects
+    self/server account; audit records the same valid counts.
 - `POST /api/v1/users/{id}/disable` accepts optional JSON `release_locks: true`;
   disable, session/token revocation, lock deletion, and audit happen in one
   transaction. Empty body preserves previous behavior. Lock deletion and
   check-in intent verification serialize in SQLite transactions so concurrent
   disable+check-in ends either with a complete check-in or with the lock gone,
   never a half state.
-- `send_email: true` requires `server_address` (`http`/`https`, host and port
-  only) and configured server email. Without server email the request returns
+- `send_email: true` requires `server_address` (`http`/`https`, host and
+  optional port; without a port the email uses the address without a port) and
+  configured server email. Without server email the request returns
   `409 email_not_set_up` before changing anything. Email carries server address,
   username, and temporary password; failed delivery is reported as
   `email: "failed"` without undoing the change. Passwords never appear in
@@ -54,9 +56,15 @@ contract with Studio.
 - `POST /api/v1/auth/password` is available to every authenticated user,
   including must-change users: verifies `current_password` (`403 wrong_password`
   with the same per-IP rate limit middleware as sign-in), enforces difference
-  (`400 password_unchanged`) and minimum length (`400 invalid_password`),
-  clears `must_change_password`, ends all other sessions keeping the current
-  session, and writes secret-free `auth.password_changed` audit.
+  (`400 password_unchanged`) and minimum length (`400 invalid_password`), and
+  writes only if the checked password hash is still current in the write
+  transaction (otherwise `403 wrong_password`, so a concurrent admin reset
+  wins). It clears `must_change_password`, ends all other sessions keeping the
+  current session, leaves API access tokens unchanged, and writes secret-free
+  `auth.password_changed` audit. `CreateSession` rechecks inside its transaction
+  that the password hash is unchanged and the account is enabled, else login
+  returns `401 invalid_credentials`; `POST /api/v1/users` keeps its old request
+  fields (no `must_change_password`, `send_email`, or `server_address`).
 - While `must_change_password` is set, HTTP authentication middleware allows
   only `GET /api/v1/auth/me`, `POST /api/v1/auth/password`,
   `POST /api/v1/auth/logout`, and public routes; all other authenticated routes

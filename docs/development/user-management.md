@@ -32,13 +32,15 @@ passwordless server account return `409 server_account`.
   forces a new password at next sign-in. Self reset `409 self_lockout`,
   disabled target `409 user_disabled`.
 - `POST /api/v1/admin/users/{id}/sign-out` — ends every session and access token
-  and returns `sessions` and `tokens` counts; self `409 self_lockout`.
+  and returns `sessions` and `tokens` counts of what was still valid (same in
+  the audit event); self `409 self_lockout`.
 
 `send_email: true` requires `server_address` with only `http`/`https` scheme,
-host, and port. The email contains the address, username, and temporary
-password. Without server email configured the request returns
-`409 email_not_set_up` and changes nothing. A failed email reports
-`email: "failed"` and does not undo the user/password change.
+host, and optional port (without a port the email has the address without a
+port). The email contains the address, username, and temporary password.
+Without server email configured the request returns `409 email_not_set_up` and
+changes nothing. A failed email reports `email: "failed"` and does not undo the
+user/password change.
 
 ## Disabling with lock release
 
@@ -58,7 +60,13 @@ check-in or see the lock gone; no half state remains.
 - New equals current: `400 password_unchanged`.
 - Weak password: `400 invalid_password` with `minLength` details.
 - Success clears `must_change_password` and ends all other sessions while
-  keeping the current session.
+  keeping the current session; API access tokens are not affected. The write
+  only succeeds if the checked password hash is still current, so an admin
+  reset always wins (`403 wrong_password` otherwise). Sign-in also rechecks the
+  password hash and enabled state in the session-creation transaction.
+
+`POST /api/v1/users` keeps its old request fields; `must_change_password`,
+`send_email`, and `server_address` belong only to `POST /api/v1/admin/users`.
 
 While `must_change_password` is set, only `GET /api/v1/auth/me`,
 `POST /api/v1/auth/password`, `POST /api/v1/auth/logout`, and public requests

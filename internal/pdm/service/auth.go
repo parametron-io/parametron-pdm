@@ -179,7 +179,8 @@ func (s *Service) Login(ctx context.Context, input LoginInput, meta RequestMeta)
 	}
 	if _, err := s.store.CreateSession(ctx, store.CreateSessionParams{
 		UserID: credentials.User.ID, Username: credentials.User.Username,
-		TokenHash: tokenHash, ExpiresAt: expiresAt, UserAgent: meta.UserAgent,
+		ExpectedPasswordHash: credentials.PasswordHash,
+		TokenHash:            tokenHash, ExpiresAt: expiresAt, UserAgent: meta.UserAgent,
 		IPAddress: meta.IPAddress, Origin: origin, Now: now,
 	}); err != nil {
 		return model.UserSession{}, wrapAuthStorageError(err)

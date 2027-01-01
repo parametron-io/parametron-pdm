@@ -441,17 +441,19 @@ func (s *Store) SetUserDisabled(ctx context.Context, params SetUserDisabledParam
 
 // CreateSessionParams carries login session creation inputs.
 type CreateSessionParams struct {
-	UserID    int64
-	Username  string
-	TokenHash string
-	ExpiresAt time.Time
-	UserAgent string
-	IPAddress string
-	Origin    audit.Origin
-	Now       time.Time
+	UserID               int64
+	Username             string
+	ExpectedPasswordHash string
+	TokenHash            string
+	ExpiresAt            time.Time
+	UserAgent            string
+	IPAddress            string
+	Origin               audit.Origin
+	Now                  time.Time
 }
 
-// CreateSession inserts a hashed session token and records auth.login_succeeded.
+// CreateSession inserts a hashed session token and records auth.login_succeeded,
+// only if the account is still enabled and its password hash is unchanged.
 func (s *Store) CreateSession(ctx context.Context, params CreateSessionParams) (int64, error) {
 	if params.UserID <= 0 || strings.TrimSpace(params.TokenHash) == "" || params.ExpiresAt.IsZero() {
 		return 0, model.NewError("invalid_request", "user id, token hash, and expiry are required")
@@ -471,6 +473,19 @@ func (s *Store) CreateSession(ctx context.Context, params CreateSessionParams) (
 		return 0, fmt.Errorf("begin session transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	var currentPasswordHash string
+	var disabledAt sql.NullString
+	if err := tx.QueryRowContext(ctx,
+		`SELECT password_hash, disabled_at FROM users WHERE id = ?`, params.UserID,
+	).Scan(&currentPasswordHash, &disabledAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, model.ErrInvalidCredentials
+		}
+		return 0, fmt.Errorf("recheck login user: %w", err)
+	}
+	if disabledAt.Valid || currentPasswordHash != params.ExpectedPasswordHash {
+		return 0, model.ErrInvalidCredentials
+	}
 	result, err := tx.ExecContext(ctx,
 		`INSERT INTO user_sessions (user_id, token_hash, expires_at, user_agent, ip_address, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?)`,

@@ -51,13 +51,13 @@ func validateServerAddress(raw string) (string, error) {
 	if trimmed == "" {
 		return "", model.NewError("invalid_request", "server_address is required when send_email is true")
 	}
-	if strings.ContainsAny(trimmed, " \t\r\n") {
-		return "", model.NewError("invalid_request", "server_address must contain only http or https scheme, host, and port")
+	if strings.ContainsAny(trimmed, " 	\r\n") {
+		return "", model.NewError("invalid_request", "server_address must contain only http or https scheme, host, and optional port")
 	}
 	parsed, err := url.Parse(trimmed)
 	if err != nil || parsed.User != nil || parsed.Opaque != "" || parsed.RawQuery != "" || parsed.Fragment != "" ||
 		(parsed.Path != "" && parsed.Path != "/") {
-		return "", model.NewError("invalid_request", "server_address must contain only http or https scheme, host, and port")
+		return "", model.NewError("invalid_request", "server_address must contain only http or https scheme, host, and optional port")
 	}
 	scheme := strings.ToLower(parsed.Scheme)
 	if scheme != "http" && scheme != "https" {
@@ -65,14 +65,17 @@ func validateServerAddress(raw string) (string, error) {
 	}
 	host := parsed.Hostname()
 	portText := parsed.Port()
-	if host == "" || portText == "" {
-		return "", model.NewError("invalid_request", "server_address must include a host and port")
+	if host == "" || strings.HasSuffix(parsed.Host, ":") {
+		return "", model.NewError("invalid_request", "server_address must include a host")
 	}
-	port, err := strconv.Atoi(portText)
-	if err != nil || port < 1 || port > 65535 {
-		return "", model.NewError("invalid_request", "server_address port must be between 1 and 65535")
+	if portText != "" {
+		port, err := strconv.Atoi(portText)
+		if err != nil || port < 1 || port > 65535 {
+			return "", model.NewError("invalid_request", "server_address port must be between 1 and 65535")
+		}
+		return scheme + "://" + net.JoinHostPort(host, portText), nil
 	}
-	return scheme + "://" + net.JoinHostPort(host, portText), nil
+	return scheme + "://" + parsed.Host, nil
 }
 
 func (s *Service) ensureServerEmailForSend(serverAddress string) (string, error) {
@@ -109,8 +112,9 @@ func (s *Service) sendServerTemporaryPasswordEmail(ctx context.Context, to, user
 }
 
 // ChangePassword verifies the current password, validates and changes the
-// password, clears must_change_password, and releases all other sessions and
-// API tokens while keeping the current bearer token.
+// password only if the checked hash is still current, clears
+// must_change_password, and ends all other sessions while keeping the current
+// session. API access tokens are not affected.
 func (s *Service) ChangePassword(ctx context.Context, actor model.User, input ChangePasswordInput, rawToken string, meta RequestMeta) error {
 	if actor.ID <= 0 {
 		return model.ErrForbidden
@@ -144,8 +148,13 @@ func (s *Service) ChangePassword(ctx context.Context, actor model.User, input Ch
 		currentHash = auth.HashToken(rawToken)
 	}
 	if _, _, err := s.store.ChangeOwnPassword(ctx, store.ChangeOwnPasswordParams{
-		UserID: actor.ID, PasswordHash: passwordHash, CurrentTokenHash: currentHash,
-		Origin: meta.Origin, IPAddress: meta.IPAddress, Now: time.Now().UTC(),
+		UserID:               actor.ID,
+		PasswordHash:         passwordHash,
+		ExpectedPasswordHash: credentials.PasswordHash,
+		CurrentTokenHash:     currentHash,
+		Origin:               meta.Origin,
+		IPAddress:            meta.IPAddress,
+		Now:                  time.Now().UTC(),
 	}); err != nil {
 		return wrapAuthStorageError(err)
 	}

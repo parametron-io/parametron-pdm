@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"parametron/internal/pdm/model"
 	"parametron/internal/pdm/serverconfig"
@@ -298,7 +299,8 @@ func TestAdminUsersHTTPCreateDefaultsEmailAndSecrets(t *testing.T) {
 	transport := &fakeServerEmailTransport{}
 	configureHTTPServerEmail(t, env, transport)
 	invalidAddresses := []string{"", "ftp://pdm.example.test:21", "https://user:pw@pdm.example.test:8443",
-		"https://pdm.example.test:8443/path", "https://pdm.example.test", "https://pdm.example.test:8443?x=1"}
+		"https://pdm.example.test:8443/path", "https://pdm.example.test:8443/seg", "https://pdm.example.test:8443?x=1",
+		"https://pdm.example.test:"}
 	for i, address := range invalidAddresses {
 		rec = env.request(t, http.MethodPost, "/api/v1/admin/users", env.token, map[string]any{
 			"username": fmt.Sprintf("bad%d", i), "email": fmt.Sprintf("bad%d@example.test", i),
@@ -333,6 +335,22 @@ func TestAdminUsersHTTPCreateDefaultsEmailAndSecrets(t *testing.T) {
 	}
 	transport.mu.Unlock()
 
+	// Without a port, the address is accepted and the email uses it as provided.
+	noPortTemp := "NoPortSecret5!"
+	rec = env.request(t, http.MethodPost, "/api/v1/admin/users", env.token, map[string]any{
+		"username": "mailnoport", "email": "mailnoport@example.test", "password": noPortTemp,
+		"send_email": true, "server_address": "https://pdm.example.test",
+	})
+	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"email":"sent"`) {
+		t.Fatalf("no-port mailed create status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	transport.mu.Lock()
+	if len(transport.sent) != 2 || !strings.Contains(transport.sent[1].Body, "https://pdm.example.test\n") ||
+		strings.Contains(transport.sent[1].Body, "pdm.example.test:") {
+		t.Fatalf("no-port sent email = %+v", transport.sent)
+	}
+	transport.mu.Unlock()
+
 	// Failed email keeps user and leaks no secret anywhere.
 	transport.mu.Lock()
 	transport.err = errors.New("smtp failed for " + temporary)
@@ -361,7 +379,7 @@ func TestAdminUsersHTTPCreateDefaultsEmailAndSecrets(t *testing.T) {
 	}
 	rows.Close()
 	combined := rec.Body.String() + logBuffer.String() + auditBlob
-	for _, secret := range []string{temporary, failedTemp} {
+	for _, secret := range []string{temporary, noPortTemp, failedTemp} {
 		if strings.Contains(combined, secret) {
 			t.Fatalf("temporary password %q leaked in response/log/audit", secret)
 		}
@@ -506,6 +524,19 @@ func TestAdminUsersHTTPPasswordResetSignOutAndReleaseLocks(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("signout token issue status=%d", rec.Code)
 	}
+	// Add expired rows; sign-out counts only what was still valid.
+	nowText := time.Now().UTC().Format(time.RFC3339Nano)
+	expiredText := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)
+	if _, err := env.db.ExecContext(context.Background(),
+		`INSERT INTO user_sessions (user_id, token_hash, expires_at, created_at) VALUES (?, 'expired-session', ?, ?)`,
+		signoutID, expiredText, expiredText); err != nil {
+		t.Fatalf("insert expired session: %v", err)
+	}
+	if _, err := env.db.ExecContext(context.Background(),
+		`INSERT INTO user_api_tokens (user_id, name, token_prefix, token_hash, expires_at, created_at) VALUES (?, 'expired', 'pdp_api_exp', 'expired-token', ?, ?)`,
+		signoutID, expiredText, nowText); err != nil {
+		t.Fatalf("insert expired token: %v", err)
+	}
 	rec = env.request(t, http.MethodPost, "/api/v1/admin/users/"+intString(signoutID)+"/sign-out", env.token, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("signout status=%d body=%s", rec.Code, rec.Body.String())
@@ -519,6 +550,12 @@ func TestAdminUsersHTTPPasswordResetSignOutAndReleaseLocks(t *testing.T) {
 	}
 	if rec := env.request(t, http.MethodGet, "/api/v1/auth/me", signSession2.Token, nil); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("signed-out second session status=%d", rec.Code)
+	}
+	var signAudit string
+	if err := env.db.QueryRowContext(context.Background(),
+		`SELECT metadata_json FROM audit_events WHERE action = 'auth.user_signed_out' ORDER BY id DESC LIMIT 1`,
+	).Scan(&signAudit); err != nil || !strings.Contains(signAudit, `"revokedSessions":2`) || !strings.Contains(signAudit, `"revokedApiTokens":1`) {
+		t.Fatalf("signout audit metadata = %s err=%v", signAudit, err)
 	}
 	rec = env.request(t, http.MethodPost, "/api/v1/admin/users/"+intString(signoutID)+"/sign-out", env.token, nil)
 	_ = json.Unmarshal(rec.Body.Bytes(), &signResult)
@@ -670,6 +707,43 @@ func TestAdminUsersHTTPPatchUsernameEmailHistoryConflictAndServerAccount(t *test
 	}
 }
 
+func TestLegacyCreateUserRejectsAdminOnlyFieldsHTTP(t *testing.T) {
+	env := newTestEnv(t)
+	for i, field := range []string{"must_change_password", "send_email", "server_address"} {
+		body := map[string]any{
+			"username": fmt.Sprintf("legacybad%d", i), "email": fmt.Sprintf("legacybad%d@example.test", i),
+			"password": "LegacyPass1!",
+		}
+		body[field] = true
+		if field == "server_address" {
+			body[field] = "https://pdm.example.test"
+		}
+		rec := env.request(t, http.MethodPost, "/api/v1/users", env.token, body)
+		if rec.Code != http.StatusBadRequest || decodeErrorCode(t, rec) != "invalid_request" {
+			t.Fatalf("legacy create with %s status=%d body=%s", field, rec.Code, rec.Body.String())
+		}
+	}
+	var count int
+	_ = env.db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM users WHERE username LIKE 'legacybad%'`).Scan(&count)
+	if count != 0 {
+		t.Fatalf("legacy rejected requests created %d users", count)
+	}
+	rec := env.request(t, http.MethodPost, "/api/v1/users", env.token, map[string]any{
+		"username": "legacyok", "email": "legacyok@example.test", "password": "LegacyPass1!",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("legacy valid create status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var created model.User
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil || created.ID == 0 || created.Username != "legacyok" {
+		t.Fatalf("decode legacy user: %+v err=%v", created, err)
+	}
+	session := loginWithPassword(t, env, "legacyok", "LegacyPass1!")
+	if session.MustChangePassword {
+		t.Fatalf("legacy create must_change_password = true, want old behavior false")
+	}
+}
+
 func TestAuthPasswordChangeAndMustChangeRouteGateHTTP(t *testing.T) {
 	env := newTestEnv(t)
 	userID := adminCreateUserID(t, adminCreateUserHTTP(t, env, map[string]any{
@@ -679,6 +753,14 @@ func TestAuthPasswordChangeAndMustChangeRouteGateHTTP(t *testing.T) {
 	sessionA := loginWithPassword(t, env, "pwduser", "CurrentPass1!")
 	sessionB := loginWithPassword(t, env, "pwduser", "CurrentPass1!")
 
+	rec := env.request(t, http.MethodPost, "/api/v1/auth/tokens", sessionA.Token, map[string]any{"name": "stay-token"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("issue api token before password change status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var apiToken model.IssuedAPIToken
+	if err := json.Unmarshal(rec.Body.Bytes(), &apiToken); err != nil {
+		t.Fatalf("decode issued api token: %v", err)
+	}
 	if rec := env.request(t, http.MethodPost, "/api/v1/auth/password", sessionA.Token, map[string]any{
 		"current_password": "wrong-password", "new_password": "NewPass123!",
 	}); rec.Code != http.StatusForbidden || decodeErrorCode(t, rec) != "wrong_password" {
@@ -705,6 +787,9 @@ func TestAuthPasswordChangeAndMustChangeRouteGateHTTP(t *testing.T) {
 	if rec := env.request(t, http.MethodGet, "/api/v1/auth/me", sessionB.Token, nil); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("other session after password change status=%d want 401", rec.Code)
 	}
+	if rec := env.request(t, http.MethodGet, "/api/v1/auth/me", apiToken.Token, nil); rec.Code != http.StatusOK {
+		t.Fatalf("api token after self password change status=%d body=%s, want unaffected", rec.Code, rec.Body.String())
+	}
 	if rec := env.request(t, http.MethodPost, "/api/v1/auth/login", "", map[string]any{"username": "pwduser", "password": "CurrentPass1!"}); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("old password login status=%d", rec.Code)
 	}
@@ -726,7 +811,7 @@ func TestAuthPasswordChangeAndMustChangeRouteGateHTTP(t *testing.T) {
 	if !gated.MustChangePassword || gated.MinPasswordLength != 8 {
 		t.Fatalf("gated login = %+v", gated)
 	}
-	rec := env.request(t, http.MethodGet, "/api/v1/auth/me", gated.Token, nil)
+	rec = env.request(t, http.MethodGet, "/api/v1/auth/me", gated.Token, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("gated me status=%d body=%s", rec.Code, rec.Body.String())
 	}

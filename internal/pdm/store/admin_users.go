@@ -63,12 +63,13 @@ type SetAdminUserPasswordParams struct {
 
 // ChangeOwnPasswordParams carries a self-service password change.
 type ChangeOwnPasswordParams struct {
-	UserID           int64
-	PasswordHash     string
-	CurrentTokenHash string
-	Origin           audit.Origin
-	IPAddress        string
-	Now              time.Time
+	UserID               int64
+	PasswordHash         string
+	ExpectedPasswordHash string
+	CurrentTokenHash     string
+	Origin               audit.Origin
+	IPAddress            string
+	Now                  time.Time
 }
 
 // RevokeUserSessionsParams carries an admin sign-out of another user.
@@ -274,18 +275,14 @@ func (s *Store) SetAdminUserPassword(ctx context.Context, params SetAdminUserPas
 		params.PasswordHash, params.UserID); err != nil {
 		return fmt.Errorf("update admin reset password: %w", err)
 	}
-	sessionResult, err := tx.ExecContext(ctx,
-		`UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`, timestamp, params.UserID)
+	sessionsRevoked, err := revokeUserSessionsCountingValid(ctx, tx, params.UserID, timestamp, "")
 	if err != nil {
 		return fmt.Errorf("revoke reset user sessions: %w", err)
 	}
-	sessionsRevoked, _ := sessionResult.RowsAffected()
-	tokenResult, err := tx.ExecContext(ctx,
-		`UPDATE user_api_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`, timestamp, params.UserID)
+	tokensRevoked, err := revokeUserTokensCountingValid(ctx, tx, params.UserID, timestamp)
 	if err != nil {
 		return fmt.Errorf("revoke reset user tokens: %w", err)
 	}
-	tokensRevoked, _ := tokenResult.RowsAffected()
 	if err := audit.Record(ctx, tx, audit.Event{
 		Action: "auth.user_password_reset", ActorID: optionalActorID(params.ActorID), ScopeType: audit.ScopeSystem,
 		Origin: normalizeOrigin(params.Origin), IPAddress: params.IPAddress,
@@ -307,9 +304,51 @@ func isServerAccountColumn(username, passwordHash string) bool {
 	return strings.EqualFold(strings.TrimSpace(username), "admin") && passwordHash == ""
 }
 
-// ChangeOwnPassword updates the actor password, clears must_change_password,
-// revokes all sessions/tokens except the current bearer token, and records a
-// secret-free auth.password_changed audit event.
+// revokeUserSessionsCountingValid revokes every unrevoked session of userID
+// (except exceptTokenHash when non-empty) and returns how many of the revoked
+// sessions were still valid (unexpired) at timestamp.
+func revokeUserSessionsCountingValid(ctx context.Context, tx *sql.Tx, userID int64, timestamp, exceptTokenHash string) (int64, error) {
+	validResult, err := tx.ExecContext(ctx,
+		`UPDATE user_sessions SET revoked_at = ?
+		 WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? AND token_hash <> ?`,
+		timestamp, userID, timestamp, exceptTokenHash)
+	if err != nil {
+		return 0, fmt.Errorf("revoke valid user sessions: %w", err)
+	}
+	validCount, _ := validResult.RowsAffected()
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE user_sessions SET revoked_at = ?
+		 WHERE user_id = ? AND revoked_at IS NULL AND token_hash <> ?`,
+		timestamp, userID, exceptTokenHash); err != nil {
+		return 0, fmt.Errorf("revoke expired user sessions: %w", err)
+	}
+	return validCount, nil
+}
+
+// revokeUserTokensCountingValid revokes every unrevoked API token of userID and
+// returns how many of them were still valid (unexpired) at timestamp.
+func revokeUserTokensCountingValid(ctx context.Context, tx *sql.Tx, userID int64, timestamp string) (int64, error) {
+	validResult, err := tx.ExecContext(ctx,
+		`UPDATE user_api_tokens SET revoked_at = ?
+		 WHERE user_id = ? AND revoked_at IS NULL
+		   AND (expires_at IS NULL OR expires_at = '' OR expires_at > ?)`,
+		timestamp, userID, timestamp)
+	if err != nil {
+		return 0, fmt.Errorf("revoke valid user api tokens: %w", err)
+	}
+	validCount, _ := validResult.RowsAffected()
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE user_api_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`,
+		timestamp, userID); err != nil {
+		return 0, fmt.Errorf("revoke expired user api tokens: %w", err)
+	}
+	return validCount, nil
+}
+
+// ChangeOwnPassword updates the actor password only when the checked password
+// hash is still current, clears must_change_password, revokes all other
+// sessions except the current session, leaves API access tokens unchanged, and
+// records a secret-free auth.password_changed audit event.
 func (s *Store) ChangeOwnPassword(ctx context.Context, params ChangeOwnPasswordParams) (int64, int64, error) {
 	if params.UserID <= 0 || strings.TrimSpace(params.PasswordHash) == "" {
 		return 0, 0, model.NewError("invalid_request", "user id and password hash are required")
@@ -335,20 +374,24 @@ func (s *Store) ChangeOwnPassword(ctx context.Context, params ChangeOwnPasswordP
 	if isServerAccountColumn(username, passwordHash) {
 		return 0, 0, model.ErrServerAccount
 	}
+	if passwordHash != params.ExpectedPasswordHash {
+		return 0, 0, model.ErrWrongPassword
+	}
 	timestamp := formatTimestamp(now)
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?`,
-		params.PasswordHash, params.UserID); err != nil {
+	updateResult, err := tx.ExecContext(ctx,
+		`UPDATE users SET password_hash = ?, must_change_password = 0
+		 WHERE id = ? AND password_hash = ?`,
+		params.PasswordHash, params.UserID, params.ExpectedPasswordHash)
+	if err != nil {
 		return 0, 0, fmt.Errorf("update own password: %w", err)
 	}
-	sessionResult, err := tx.ExecContext(ctx,
-		`UPDATE user_sessions SET revoked_at = ?
-		 WHERE user_id = ? AND revoked_at IS NULL AND token_hash <> ?`,
-		timestamp, params.UserID, params.CurrentTokenHash)
+	if affected, _ := updateResult.RowsAffected(); affected != 1 {
+		return 0, 0, model.ErrWrongPassword
+	}
+	sessionsRevoked, err := revokeUserSessionsCountingValid(ctx, tx, params.UserID, timestamp, params.CurrentTokenHash)
 	if err != nil {
 		return 0, 0, fmt.Errorf("revoke other sessions: %w", err)
 	}
-	sessionsRevoked, _ := sessionResult.RowsAffected()
 	tokensRevoked := int64(0)
 	if err := audit.Record(ctx, tx, audit.Event{
 		Action: "auth.password_changed", ActorID: optionalActorID(params.UserID), ScopeType: audit.ScopeSystem,
@@ -398,18 +441,14 @@ func (s *Store) RevokeUserSessionsAndTokens(ctx context.Context, params RevokeUs
 		return 0, 0, model.NewErrorWithDetails("self_lockout", "cannot sign out own account", map[string]any{"userId": params.UserID})
 	}
 	timestamp := formatTimestamp(now)
-	sessionResult, err := tx.ExecContext(ctx,
-		`UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`, timestamp, params.UserID)
+	sessionsRevoked, err := revokeUserSessionsCountingValid(ctx, tx, params.UserID, timestamp, "")
 	if err != nil {
 		return 0, 0, fmt.Errorf("revoke user sessions: %w", err)
 	}
-	sessionsRevoked, _ := sessionResult.RowsAffected()
-	tokenResult, err := tx.ExecContext(ctx,
-		`UPDATE user_api_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`, timestamp, params.UserID)
+	tokensRevoked, err := revokeUserTokensCountingValid(ctx, tx, params.UserID, timestamp)
 	if err != nil {
 		return 0, 0, fmt.Errorf("revoke user api tokens: %w", err)
 	}
-	tokensRevoked, _ := tokenResult.RowsAffected()
 	if err := audit.Record(ctx, tx, audit.Event{
 		Action: "auth.user_signed_out", ActorID: optionalActorID(params.ActorID), ScopeType: audit.ScopeSystem,
 		Origin: normalizeOrigin(params.Origin), IPAddress: params.IPAddress,

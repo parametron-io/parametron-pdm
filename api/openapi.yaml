@@ -290,8 +290,11 @@ paths:
         temporary password. Verifies current_password (403 wrong_password, same
         per-IP rate limit as sign-in), requires the new password to differ
         (400 password_unchanged) and meet defaults.user.min_password_length
-        (400 invalid_password with minLength detail). Clears must_change_password
-        and ends all other sessions while keeping the current session. Records a
+        (400 invalid_password with minLength detail). Writes only if the checked
+        password hash is still current in the transaction, else 403
+        wrong_password (a concurrent admin reset wins). Clears
+        must_change_password and ends all other sessions while keeping the
+        current session; API access tokens are not affected. Records a
         secret-free auth.password_changed audit event.
       requestBody:
         required: true
@@ -548,11 +551,12 @@ paths:
       description: |-
         Admin only. role defaults to defaults.user.role; must_change_password
         defaults to defaults.user.change_temporary_password when omitted. When
-        send_email is true, server_address (http/https scheme, host and port
-        only) is required and a temporary-password email is sent; answer email is
-        sent, failed, or not_requested. Failed email never undoes creation.
-        Without server email returns 409 email_not_set_up and changes nothing.
-        Passwords never appear in responses, logs, or audit metadata.
+        send_email is true, server_address (http/https scheme and host; port is
+        optional) is required and a temporary-password email is sent using the
+        address without a port when omitted; answer email is sent, failed, or
+        not_requested. Failed email never undoes creation. Without server email
+        returns 409 email_not_set_up and changes nothing. Passwords never appear
+        in responses, logs, or audit metadata.
       requestBody:
         required: true
         content:
@@ -753,8 +757,9 @@ paths:
       summary: Revoke all sessions and API tokens of a user
       description: |-
         Admin only. Ends every session and access token of the target user and
-        returns counts of sessions and tokens revoked. Self sign-out returns 409
-        self_lockout; built-in server account returns 409 server_account.
+        returns counts of sessions and tokens that were still valid (same counts
+        in the audit event). Self sign-out returns 409 self_lockout; built-in
+        server account returns 409 server_account.
       responses:
         "200":
           description: Revoked session and token counts
@@ -6589,7 +6594,7 @@ components:
           type: boolean
         server_address:
           type: string
-          description: Required when send_email is true; http or https scheme, host and port only
+          description: Required when send_email is true; http or https scheme and host, optional port (without port the email uses the address without port)
     AdminCreateUserResponse:
       type: object
       required: [id, username, user, email, must_change_password]
@@ -6616,6 +6621,7 @@ components:
           type: boolean
         server_address:
           type: string
+          description: Required when send_email is true; http or https scheme and host, optional port (without port the email uses the address without port)
     AdminSetPasswordResponse:
       type: object
       required: [email]

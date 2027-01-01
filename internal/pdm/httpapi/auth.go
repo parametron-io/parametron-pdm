@@ -50,19 +50,26 @@ func (h *Handler) authMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, me)
 }
 
+type legacyCreateUserRequest struct {
+	Username        string  `json:"username"`
+	Email           string  `json:"email"`
+	Password        string  `json:"password"`
+	IsInstanceAdmin *bool   `json:"is_instance_admin,omitempty"`
+	Role            *string `json:"role,omitempty"`
+}
+
 func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
-	var req service.CreateUserInput
+	var req legacyCreateUserRequest
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	// Preserve the legacy POST /api/v1/users default; POST /api/v1/admin/users
-	// applies defaults.user.change_temporary_password when the field is omitted.
-	if req.MustChangePassword == nil {
-		legacyDefault := false
-		req.MustChangePassword = &legacyDefault
-	}
-	user, err := h.service.CreateUser(r.Context(), requestActor(r), req, requestMeta(r))
+	legacyDefault := false
+	user, err := h.service.CreateUser(r.Context(), requestActor(r), service.CreateUserInput{
+		Username: req.Username, Email: req.Email, Password: req.Password,
+		IsInstanceAdmin: req.IsInstanceAdmin, Role: req.Role,
+		MustChangePassword: &legacyDefault,
+	}, requestMeta(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
