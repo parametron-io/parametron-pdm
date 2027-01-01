@@ -219,6 +219,6 @@ docker run --rm -v parametron-pdm-backups:/backups:ro -v "$PWD:/out" alpine \
   tar -C /backups -cf /out/parametron-backups.tar .
 ```
 
-Task backups are `parametron-backup-<UTC>` folders; they restore with
+Backups include all durable records and encrypted settings, including server-wide admin webhooks (`notification.key` with the database restores them decryptable). Task backups are `parametron-backup-<UTC>` folders; they restore with
 `parametron-pdm restore --backup-dir ... --data-dir ...`. See
 [Tasks and Self-Managed Backups](tasks.md).

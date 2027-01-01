@@ -970,6 +970,19 @@ addresses. Webhook/email transports are injectable for tests
 (`SetNotificationWebhookTransport`, `SetNotificationEmailTransport`) so default
 tests use fakes/httptest without external network or SMTP.
 
+### Server-Wide Admin Webhooks
+
+Instance admins configure global webhooks with
+`GET/POST /api/v1/admin/webhooks`, `PATCH/DELETE /api/v1/admin/webhooks/{id}`,
+and `POST /api/v1/admin/webhooks/{id}/test`. Events are fixed to `pr.opened`,
+`pr.merged`, `issue.opened`, `job.failed`; they come from every project (private
+included), do not depend on `.parametron` notification rules, and `.parametron`
+itself sends nothing. Requests use the same headers, HMAC signature, retry and
+egress/redirect rules as project webhooks; URL and secret are encrypted and
+redacted from answers/audit/logs/errors. See
+[Server-Wide Webhooks](server-webhooks.md) and
+[ADR 0073](../decisions/0073-server-wide-admin-webhooks.md).
+
 ### In-App Notifications, Outbox, and Live Stream
 
 Compiled `notifications/rules.yaml` routes fine-grained events to users/teams

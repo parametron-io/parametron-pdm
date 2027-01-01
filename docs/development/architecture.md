@@ -448,6 +448,7 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   `docker run --rm --network=none ...` with no host env/secrets); default tests
   use fake runtimes, Engine CLI behavior is unchanged. See
   [ADR 0022](../decisions/0022-generic-runner-executors.md).
+- **Server-wide admin webhook boundary:** instance admins manage encrypted global webhooks (`server_webhooks`, `server_webhook_events`, `server_webhook_deliveries`) receiving four fixed events (`pr.opened`, `pr.merged`, `issue.opened`, `job.failed`) from every project independent of `.parametron` notification rules; durable dedup event rows + per-webhook unique deliveries survive restart/interrupted-merge recovery, dispatch runs concurrently with the same headers/HMAC/retries/egress URL+redirect policy as project webhooks, disabling removes waiting messages, and secrets/URLs never appear in responses/audit/logs/errors. See [ADR 0073](../decisions/0073-server-wide-admin-webhooks.md) and [Server-Wide Webhooks](server-webhooks.md).
 - **External notification endpoint boundary:** optional project-scoped
   `webhook_endpoints` (webhook/email) store AES-256-GCM-encrypted config and
   secret columns; management APIs require `notifications:manage`, never return

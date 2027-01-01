@@ -426,12 +426,25 @@ func (s *Service) DispatchNotifications(ctx context.Context, now time.Time, limi
 			s.notifications.publish(notification)
 		}
 	}
-	deliveryResult, err := s.dispatchDueNotificationDeliveries(ctx, now, 100)
-	if err != nil {
-		return result, err
+	type deliveryOutcome struct {
+		result deliveryDispatchResult
+		err    error
 	}
-	result.Deliveries = deliveryResult.Deliveries
-	result.DeliveryFailures = deliveryResult.Failures
+	projectCh := make(chan deliveryOutcome, 1)
+	go func() {
+		deliveryResult, deliveryErr := s.dispatchDueNotificationDeliveries(ctx, now, 100)
+		projectCh <- deliveryOutcome{result: deliveryResult, err: deliveryErr}
+	}()
+	serverResult, serverErr := s.dispatchDueServerWebhookDeliveries(ctx, now, 100)
+	projectOutcome := <-projectCh
+	if projectOutcome.err != nil {
+		return result, projectOutcome.err
+	}
+	if serverErr != nil {
+		return result, serverErr
+	}
+	result.Deliveries = projectOutcome.result.Deliveries + serverResult.Deliveries
+	result.DeliveryFailures = projectOutcome.result.Failures + serverResult.Failures
 	return result, nil
 }
 

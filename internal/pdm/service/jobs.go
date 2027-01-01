@@ -598,6 +598,9 @@ func (s *Service) CompleteRunnerJob(
 				},
 			}, now)
 		}
+		if status == model.JobFailed {
+			s.enqueueServerWebhookJobFailed(ctx, job.ID, time.Now().UTC())
+		}
 	}
 	return s.getJob(ctx, job.ID)
 }

@@ -317,8 +317,26 @@ func (s *Service) finalizeMergeIntent(
 		return model.WorkItem{}, err
 	}
 
-	// 6. pr.merged notification exactly once.
+	// 6. pr.merged notification and server-wide webhook event exactly once.
 	if !intent.NotificationEnqueued {
+		if !repo.IsConfigRepo {
+			if project, projectErr := s.store.GetProjectByID(ctx, repo.ProjectID); projectErr == nil {
+				actorUsername := ""
+				if actor, actorErr := s.store.GetUserByID(ctx, intent.ActorID); actorErr == nil {
+					actorUsername = actor.Username
+				}
+				summary := fmt.Sprintf("merged PR #%d into %s", intent.WorkItemNumber, intent.TargetBranch)
+				diff := map[string]any{
+					"state": "released", "merge_commit_sha": intent.MergeCommitSHA, "merge_type": intent.MergeType,
+					"source_branch": intent.SourceBranch, "target_branch": intent.TargetBranch,
+				}
+				payload := buildServerWebhookPayload(model.ServerWebhookEventPRMerged, project, repo,
+					intent.ActorID, actorUsername, "work_item", strconv.Itoa(intent.WorkItemNumber),
+					intent.WorkItemNumber, pr.Title, summary, diff, mergedAt)
+				s.enqueueServerWebhookEventBestEffort(ctx, model.ServerWebhookEventPRMerged,
+					fmt.Sprintf("pr.merged:%d:%d", repo.ID, intent.WorkItemNumber), payload, mergedAt)
+			}
+		}
 		hasNotification, err := s.store.HasPRMergedNotification(ctx, repo.ID, intent.WorkItemNumber)
 		if err != nil {
 			return model.WorkItem{}, model.NewError("storage_failed", "check pr.merged notification failed")

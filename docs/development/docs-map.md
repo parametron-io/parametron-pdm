@@ -32,6 +32,7 @@ are maintained in `parametron-docs`:
 | Hybrid backup/restore operator runbook | [Backup and Restore Runbook](backup-restore-runbook.md) |
 | Online backup consistency, barrier, staging, and free space | [Online Backup](online-backup.md) |
 | Fixed server tasks, schedules, self-managed backups, retention, and audit | [Tasks and Self-Managed Backups](tasks.md) |
+| Server-wide admin webhooks, event payload, delivery, and audit | [Server-Wide Webhooks](server-webhooks.md) |
 | S3 object storage adapter configuration and local/remote migration | [Object Storage Adapter and Migration](object-storage-migration.md) |
 | SQLite storage and migration decisions | [ADR 0001](../decisions/0001-sqlite-storage.md) |
 | Bare Git and object storage separation | [ADR 0002](../decisions/0002-bare-git-and-object-storage.md) |
@@ -58,6 +59,7 @@ are maintained in `parametron-docs`:
 | Hybrid backup and restore for SQLite, object storage, and bare Git | [ADR 0023](../decisions/0023-hybrid-backup-restore.md) |
 | Online consistent hybrid backups and Git no-GC | [ADR 0071](../decisions/0071-online-consistent-hybrid-backups.md) |
 | Fixed server tasks, schedules, and self-managed backups | [ADR 0072](../decisions/0072-server-tasks-and-self-managed-backups.md) |
+| Server-wide admin webhooks | [ADR 0073](../decisions/0073-server-wide-admin-webhooks.md) |
 | Production user authentication, sessions, API tokens, and user administration | [ADR 0024](../decisions/0024-production-user-authentication.md) |
 | Production server configuration, topology, middleware hardening, and observability | [ADR 0025](../decisions/0025-production-server-configuration-and-observability.md) |
 | S3/MinIO-compatible object storage adapter and presigned URLs | [ADR 0026](../decisions/0026-s3-object-storage-adapter.md) |

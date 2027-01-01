@@ -188,6 +188,11 @@ func newHandler(cfg Config) (*Handler, http.Handler) {
 	mux.Handle("GET /api/v1/admin/tasks", h.authenticate(http.HandlerFunc(h.listAdminTasks)))
 	mux.Handle("POST /api/v1/admin/tasks/{id}/run", h.authenticate(http.HandlerFunc(h.runAdminTask)))
 	mux.Handle("PUT /api/v1/admin/tasks/{id}/schedule", h.authenticate(http.HandlerFunc(h.putAdminTaskSchedule)))
+	mux.Handle("GET /api/v1/admin/webhooks", h.authenticate(http.HandlerFunc(h.listAdminWebhooks)))
+	mux.Handle("POST /api/v1/admin/webhooks", h.authenticate(http.HandlerFunc(h.createAdminWebhook)))
+	mux.Handle("PATCH /api/v1/admin/webhooks/{id}", h.authenticate(http.HandlerFunc(h.updateAdminWebhook)))
+	mux.Handle("DELETE /api/v1/admin/webhooks/{id}", h.authenticate(http.HandlerFunc(h.deleteAdminWebhook)))
+	mux.Handle("POST /api/v1/admin/webhooks/{id}/test", h.authenticate(http.HandlerFunc(h.testAdminWebhook)))
 	mux.Handle("GET /api/v1/admin/projects/{project}", h.authenticate(http.HandlerFunc(h.getAdminProject)))
 	mux.Handle("PATCH /api/v1/admin/projects/{project}", h.authenticate(http.HandlerFunc(h.updateAdminProject)))
 	mux.Handle("POST /api/v1/admin/projects/{project}/repositories/{repo}/release", h.authenticate(http.HandlerFunc(h.releaseAdminProjectRepositoryLocks)))
@@ -1190,7 +1195,7 @@ func statusForCode(code string) int {
 		"invalid_pull_request", "invalid_review", "invalid_resolution", "invalid_repo_metadata",
 		"self_review_not_allowed",
 		"record_package_invalid", "config_repo_fork_prohibited", "not_a_fork", "sync_confirmation_required",
-		"invalid_view", "invalid_view_filter", "invalid_webhook_endpoint",
+		"invalid_view", "invalid_view_filter", "invalid_webhook_endpoint", "invalid_events",
 		"invalid_job_definition", "invalid_capabilities",
 		"runner_identity_mismatch", "runner_scope_mismatch",
 		"invalid_username", "invalid_email", "invalid_password", "invalid_settings",
@@ -1231,6 +1236,7 @@ func statusForCode(code string) int {
 		"settings_changed", "settings_busy",
 		"email_not_set_up", "test_running",
 		"task_running", "task_fixed", "no_backup_folder",
+		"webhook_disabled",
 		"repository_has_active_locks", "repository_has_active_jobs", "repository_has_open_pull_requests",
 		"project_has_active_locks", "project_has_active_jobs", "project_has_open_pull_requests":
 		return http.StatusConflict

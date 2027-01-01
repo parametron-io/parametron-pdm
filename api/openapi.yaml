@@ -1080,6 +1080,202 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/webhooks:
+    get:
+      operationId: listAdminWebhooks
+      summary: List server-wide admin webhooks
+      description: |-
+        Admin only. Returns every server-wide webhook with id, name, decrypted
+        url, events (pr.opened, pr.merged, issue.opened, job.failed), enabled,
+        has_secret (secret is never returned), and last_delivery
+        (at, status delivered|failed|waiting, nullable error). Unknown query
+        parameters fail 400 invalid_request. URL and secret are stored encrypted
+        with the same keyring as project webhooks; secrets never appear in
+        responses, logs, audit events, or errors.
+      responses:
+        "200":
+          description: Server-wide webhooks
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminServerWebhookList"
+        "400":
+          description: Unknown query parameter (invalid_request)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      operationId: createAdminWebhook
+      summary: Create one server-wide admin webhook
+      description: |-
+        Admin only. name is 1..80 characters; url follows the same webhook
+        egress policy as project webhooks (https unless the development
+        http switch is enabled; private/metadata targets follow the existing
+        rule); events requires at least one of pr.opened, pr.merged,
+        issue.opened, job.failed (400 invalid_events); secret is optional;
+        enabled defaults true. URL and secret are encrypted at rest. Responses
+        include has_secret, never secret.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAdminServerWebhookRequest"
+      responses:
+        "201":
+          description: Created server webhook
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminServerWebhook"
+        "400":
+          description: Invalid name/url/secret/events (invalid_request, invalid_webhook_endpoint, invalid_events)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/webhooks/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    patch:
+      operationId: updateAdminWebhook
+      summary: Update one server-wide admin webhook
+      description: |-
+        Admin only. At least one field is required. secret omitted keeps the
+        existing secret; secret null removes it; a string rotates it. URL,
+        name, events and enabled follow the same validation as create;
+        disabling deletes waiting deliveries so they are never sent later.
+        Responses include has_secret, never secret.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateAdminServerWebhookRequest"
+      responses:
+        "200":
+          description: Updated server webhook
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminServerWebhook"
+        "400":
+          description: Invalid field/patch (invalid_request, invalid_webhook_endpoint, invalid_events)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Webhook not found (not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: deleteAdminWebhook
+      summary: Delete one server-wide admin webhook
+      description: Admin only. Deletes the webhook and its delivery queue rows; audit records server.webhook_deleted with the acting admin (never secret/url).
+      responses:
+        "200":
+          description: Deleted server webhook (secret never returned)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminServerWebhook"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Webhook not found (not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/webhooks/{id}/test:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    post:
+      operationId: testAdminWebhook
+      summary: Send one test event to a server webhook and wait up to 20 seconds
+      description: |-
+        Admin only. Sends one message with event "test" using the same code,
+        signature headers, retries-free single attempt, TLS and address rules
+        as normal deliveries and waits up to 20 seconds. Returns 200
+        {"ok": true} or {"ok": false, "error": {"code", "message"}} with safe
+        code/message (no URL, secret or destination). A disabled webhook
+        returns 409 webhook_disabled. last_delivery is updated with the
+        delivered/failed result.
+      responses:
+        "200":
+          description: Directed test result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminWebhookTestResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Webhook not found (not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Webhook is disabled (webhook_disabled)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/admin/tasks:
     get:
       operationId: listAdminTasks
@@ -7564,6 +7760,117 @@ components:
           maximum: 30
           nullable: true
           description: Required for backup; must be omitted or null for check_files/clear_notifications
+    AdminServerWebhookLastDelivery:
+      type: object
+      required: [at, status, error]
+      properties:
+        at:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum: [delivered, failed, waiting]
+        error:
+          type: string
+          nullable: true
+    AdminServerWebhook:
+      type: object
+      required: [id, name, url, events, enabled, has_secret, last_delivery]
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        url:
+          type: string
+          description: Decrypted destination URL (stored encrypted at rest)
+        events:
+          type: array
+          items:
+            type: string
+            enum: [pr.opened, pr.merged, issue.opened, job.failed]
+        enabled:
+          type: boolean
+        has_secret:
+          type: boolean
+          description: True when a secret is configured; the secret itself is never returned
+        last_delivery:
+          allOf:
+            - $ref: "#/components/schemas/AdminServerWebhookLastDelivery"
+          nullable: true
+    AdminServerWebhookList:
+      type: object
+      required: [webhooks]
+      properties:
+        webhooks:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminServerWebhook"
+    CreateAdminServerWebhookRequest:
+      type: object
+      additionalProperties: false
+      required: [name, url, events]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        url:
+          type: string
+        events:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum: [pr.opened, pr.merged, issue.opened, job.failed]
+        secret:
+          type: string
+          description: Optional signing secret encrypted at rest; never returned
+        enabled:
+          type: boolean
+          default: true
+    UpdateAdminServerWebhookRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        url:
+          type: string
+        events:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum: [pr.opened, pr.merged, issue.opened, job.failed]
+        secret:
+          type: string
+          nullable: true
+          description: Omitted keeps the secret; null removes it; string rotates it
+        enabled:
+          type: boolean
+    AdminWebhookTestError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+    AdminWebhookTestResult:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+        error:
+          allOf:
+            - $ref: "#/components/schemas/AdminWebhookTestError"
+          nullable: true
     AdminServerStatus:
       type: object
       required: [version, commit, built_at, started_at, disk, memory, database, storage, email]
