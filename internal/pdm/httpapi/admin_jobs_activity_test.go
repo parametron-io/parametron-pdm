@@ -409,6 +409,14 @@ func TestAdminActivityHTTPGroupsDetailsSearchFiltersDeletedAndPermissions(t *tes
 	unicodeRepoEvent := insertAuditEventForTest(t, env, "repo.checkin", &aliceID, "repo", &unicodeRepo.ID, map[string]any{
 		"commitSha": "unicode-commit", "branch": "main", "paths": []string{"ç.txt"},
 	}, "2027-01-01T09:10:45Z")
+	rec = env.request(t, http.MethodPost, "/api/v1/projects", env.token, map[string]any{"slug": "isik", "name": "Işık"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create Işık project status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	isikProject := decodeProject(t, rec)
+	isikEvent := insertAuditEventForTest(t, env, "project.updated", &aliceID, "project", &isikProject.ID, map[string]any{
+		"projectId": isikProject.ID, "changes": map[string]any{},
+	}, "2027-01-01T09:10:50Z")
 	deletedEvent := insertAuditEventForTest(t, env, "repo.checkin", &aliceID, "repo", &deletedRepo.ID, map[string]any{
 		"commitSha": "deleted-commit", "branch": "main", "paths": []string{"old.txt"},
 	}, "2027-01-01T09:11:00Z")
@@ -601,6 +609,10 @@ func TestAdminActivityHTTPGroupsDetailsSearchFiltersDeletedAndPermissions(t *tes
 		{"ünitesi", unicodeEvent},
 		{"Ünite", unicodeRepoEvent},
 		{"ünite", unicodeRepoEvent},
+		{"ışık", isikEvent},
+		{"IŞIK", isikEvent},
+		{"Işık", isikEvent},
+		{"ISIK", isikEvent},
 	} {
 		result := adminActivityListHTTP(t, env, env.token, "/api/v1/admin/activity?q="+strings.ReplaceAll(tc.query, " ", "%20"))
 		found := false

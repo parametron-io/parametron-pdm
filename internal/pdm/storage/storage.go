@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"unicode"
 
 	sqlite "modernc.org/sqlite"
 )
@@ -15,6 +16,20 @@ import (
 var sqliteFunctionsOnce sync.Once
 
 func init() { registerSQLiteFunctions() }
+
+// normalizeActivitySearchText folds case for activity search. Turkish dotted
+// and dotless I variants (I, ı, İ, i) intentionally compare as the same letter
+// on both sides, while all other letters use Unicode simple lowercase.
+func normalizeActivitySearchText(value string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case 'I', 'ı', 'İ', 'i':
+			return 'i'
+		default:
+			return unicode.ToLower(r)
+		}
+	}, value)
+}
 
 func sqliteArgString(value driver.Value) string {
 	switch typed := value.(type) {
@@ -33,9 +48,9 @@ func registerSQLiteFunctions() {
 	sqliteFunctionsOnce.Do(func() {
 		sqlite.MustRegisterDeterministicScalarFunction("pdm_activity_matches", 7,
 			func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-				needle := strings.ToLower(sqliteArgString(args[0]))
+				needle := normalizeActivitySearchText(sqliteArgString(args[0]))
 				for _, arg := range args[1:] {
-					if strings.Contains(strings.ToLower(sqliteArgString(arg)), needle) {
+					if strings.Contains(normalizeActivitySearchText(sqliteArgString(arg)), needle) {
 						return int64(1), nil
 					}
 				}

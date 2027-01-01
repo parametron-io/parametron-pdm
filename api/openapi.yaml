@@ -6945,7 +6945,7 @@ components:
           minimum: 0
     AdminUserSummary:
       type: object
-      required: [id, username, email, role, project_limit, project_limit_source, projects_owned, projects_count, created_at, last_sign_in_at, disabled, must_change_password, sessions, server_account]
+      required: [id, username, email, role, project_limit, project_limit_source, projects_owned, projects_count, created_at, last_sign_in_at, disabled, must_change_password, sessions, access_tokens, server_account]
       properties:
         id:
           type: integer
@@ -6981,6 +6981,10 @@ components:
         sessions:
           type: integer
           minimum: 0
+        access_tokens:
+          type: integer
+          minimum: 0
+          description: Number of access tokens that work now (unrevoked and unexpired/null expiry); counts the same tokens reported by sign-out
         server_account:
           type: boolean
     AdminUserTeam:

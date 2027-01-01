@@ -30,7 +30,8 @@ projects and the immutable activity feed. See
   `users`, `projects`, `server`, and `q` a literal case-insensitive substring
   over actor username, project name/slug, repository name/slug, and action.
   Case folding is Unicode-aware (`Çark Ünitesi` matches `Çark`, `çark`, `ÇARK`,
-  `ünitesi`); `%`/`_` remain ordinary characters.
+  `ünitesi`; Turkish I variants `I`, `ı`, `İ`, `i` fold to the same letter so
+  `ışık`, `IŞIK`, and `Işık` find `Işık`); `%`/`_` remain ordinary characters.
 - Newest first with `next_before` null at end. Per event: `id`, `at`, `action`,
   `group`, `actor` (`id`, `username`, or null for server/runner actions),
   `project` and `repository` (`id`, `slug`, `name`, `deleted`, or null; deleted

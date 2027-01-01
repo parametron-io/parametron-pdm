@@ -47,11 +47,13 @@ miss an activity group or detail allowlist.
   repository name/slug, and action; `%`/`_` are not wildcards). Case folding is
   Unicode-aware via the `pdm_activity_matches` deterministic SQLite function
   registered on connection open (so `Çark Ünitesi` matches `Çark`, `çark`,
-  `ÇARK`, and `ünitesi`). Rows are newest first with `next_before` null at the
-  end. Each event has `id`, `at`, `action`, `group`, `actor` (`{id, username}`
-  or null for server/runner-originated events), `project` and `repository`
-  (`{id, slug, name, deleted}` or null; deleted rows stay resolvable by
-  name/id), and `details`.
+  `ÇARK`, and `ünitesi`, and Turkish dotted/dotless I variants fold together so
+  `ışık`, `IŞIK`, and `Işık` all match `Işık`). The normalized form maps `I`,
+  `ı`, `İ`, and `i` to `i` on both sides. Rows are newest first with
+  `next_before` null at the end. Each event has `id`, `at`, `action`, `group`,
+  `actor` (`{id, username}` or null for server/runner-originated events),
+  `project` and `repository` (`{id, slug, name, deleted}` or null; deleted rows
+  stay resolvable by name/id), and `details`.
 - Technical repetition is excluded from activity: `notification.*` actions,
   runner heartbeat `runner.heartbeat`, and lock renewal-style actions
   (`repo.lock_renewed`, `repo.lock_heartbeat`, `repo.lock_extended`).
