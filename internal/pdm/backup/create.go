@@ -193,7 +193,7 @@ func copyFileWithDigest(ctx context.Context, src, dst, expectedSHA string, expec
 		return err
 	}
 	hasher := sha256.New()
-	written, copyErr := io.Copy(io.MultiWriter(target, hasher), source)
+	written, copyErr := copyWithContext(ctx, io.MultiWriter(target, hasher), source)
 	if copyErr == nil {
 		copyErr = target.Sync()
 	}
@@ -546,7 +546,7 @@ func copyBareRepository(ctx context.Context, sourceDir, backupDir, relativeRepoP
 			return err
 		}
 		hasher := sha256.New()
-		written, copyErr := io.Copy(io.MultiWriter(targetFile, hasher), sourceFile)
+		written, copyErr := copyWithContext(ctx, io.MultiWriter(targetFile, hasher), sourceFile)
 		sourceFile.Close()
 		if copyErr == nil {
 			copyErr = targetFile.Sync()
@@ -720,7 +720,7 @@ func Create(ctx context.Context, opts CreateOptions) (CreateResult, error) {
 			return finishFailure(backupError("backup_write_failed", "create object backup file failed", nil))
 		}
 		hasher := sha256.New()
-		written, copyErr := io.Copy(io.MultiWriter(target, hasher), reader)
+		written, copyErr := copyWithContext(ctx, io.MultiWriter(target, hasher), reader)
 		reader.Close()
 		if copyErr == nil {
 			copyErr = target.Sync()

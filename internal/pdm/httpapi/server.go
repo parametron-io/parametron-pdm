@@ -185,6 +185,9 @@ func newHandler(cfg Config) (*Handler, http.Handler) {
 	mux.Handle("GET /api/v1/admin/projects", h.authenticate(http.HandlerFunc(h.listAdminProjects)))
 	mux.Handle("GET /api/v1/admin/jobs", h.authenticate(http.HandlerFunc(h.listAdminJobs)))
 	mux.Handle("GET /api/v1/admin/activity", h.authenticate(http.HandlerFunc(h.listAdminActivity)))
+	mux.Handle("GET /api/v1/admin/tasks", h.authenticate(http.HandlerFunc(h.listAdminTasks)))
+	mux.Handle("POST /api/v1/admin/tasks/{id}/run", h.authenticate(http.HandlerFunc(h.runAdminTask)))
+	mux.Handle("PUT /api/v1/admin/tasks/{id}/schedule", h.authenticate(http.HandlerFunc(h.putAdminTaskSchedule)))
 	mux.Handle("GET /api/v1/admin/projects/{project}", h.authenticate(http.HandlerFunc(h.getAdminProject)))
 	mux.Handle("PATCH /api/v1/admin/projects/{project}", h.authenticate(http.HandlerFunc(h.updateAdminProject)))
 	mux.Handle("POST /api/v1/admin/projects/{project}/repositories/{repo}/release", h.authenticate(http.HandlerFunc(h.releaseAdminProjectRepositoryLocks)))
@@ -1227,6 +1230,7 @@ func statusForCode(code string) int {
 		"setup_already_done", "project_limit_reached", "repository_limit_reached", "user_disabled", "server_account",
 		"settings_changed", "settings_busy",
 		"email_not_set_up", "test_running",
+		"task_running", "task_fixed", "no_backup_folder",
 		"repository_has_active_locks", "repository_has_active_jobs", "repository_has_open_pull_requests",
 		"project_has_active_locks", "project_has_active_jobs", "project_has_open_pull_requests":
 		return http.StatusConflict

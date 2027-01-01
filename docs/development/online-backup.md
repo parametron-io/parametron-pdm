@@ -49,3 +49,14 @@ and `0700` backup folder permissions. See
 - Online backups do not write the sibling `<backup>.audit.jsonl` receipt.
 - A failed online backup removes only its staging directory; a partial folder
   is never promoted.
+
+
+## Task-created backups and retention
+
+`backup` task writes `parametron-backup-<UTC>` under `PDM_BACKUP_DIR` using
+`CreateOnline`, then runs `Verify`. Only after verification are older owned
+folders (strict name + valid marker, never a symlink) and owned stale staging
+removed, keeping `keep` (1..30). A failed run (`not_enough_space`, interrupted
+stop, etc.) removes only its own staging and never deletes old backups. See
+[Tasks and Self-Managed Backups](tasks.md) and
+[ADR 0072](../decisions/0072-server-tasks-and-self-managed-backups.md).

@@ -13,6 +13,10 @@ services:
     environment:
       PDM_ADDR: ":8080"
       PDM_DATA_DIR: "/data"
+      # Backups are written here as parametron-backup-<UTC> folders. This must
+      # stay outside /data. A backup on the same disk does not protect against
+      # disk failure; copy the backups volume to another computer regularly.
+      PDM_BACKUP_DIR: "/backups"
       PDM_DEPLOYMENT_MODE: "single-node"
       PDM_RUNNER_LEGACY_TOKEN_ENABLED: "false"
       # Setup is completed from Studio with the setup code printed on first
@@ -49,11 +53,14 @@ services:
     #   sudo chmod 0400 secrets/bootstrap-token
     volumes:
       - parametron-pdm-data:/data
+      - parametron-pdm-backups:/backups
     stop_grace_period: 30s
 
 volumes:
   parametron-pdm-data:
     name: parametron-pdm-data
+  parametron-pdm-backups:
+    name: parametron-pdm-backups
 
 # Optional secrets (uncomment together with the matching environment/service entries):
 # secrets:

@@ -59,6 +59,8 @@ type Service struct {
 	emailTestActive   bool
 	storageOpCh       chan struct{}
 	gitSizeWorkerWG   sync.WaitGroup
+	taskOnce          sync.Once
+	taskMgr           *taskManager
 
 	// mergeCrashHook is a test-only seam used to simulate process crashes at
 	// deterministic merge stages. Production code leaves it nil.

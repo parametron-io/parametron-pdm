@@ -406,6 +406,7 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   retry metadata, endpoint slug/type only (no config/secret columns), and
   linked latest audit event ids/actions. See
   [ADR 0029](../decisions/0029-audit-export-and-delivery-observability.md).
+- **Server tasks boundary:** one coordinator owns the five fixed tasks (`backup`, `recovery`, `notifications`, `check_files`, `clear_notifications`); mutable schedules live in `server.yaml` tasks keys and are saved in one commit, three mutable tasks keep the last 30 runs in `task_runs` while fixed tasks keep only in-memory last runs, `backup`/`check_files` serialize on one storage worker, and graceful stop records `interrupted` with staging cleanup. `PDM_BACKUP_DIR` must be outside the data folder (startup error otherwise); missing/unwritable leaves the server working with backup `no_backup_folder`. See [ADR 0072](../decisions/0072-server-tasks-and-self-managed-backups.md) and [Tasks and Self-Managed Backups](tasks.md).
 - **Backup/restore boundary:** operator `backup`/`restore` CLI (and
   `internal/pdm/backup` service with injectable `objstore.Store`) snapshots the
   whole SQLite database via deterministic `VACUUM INTO`, copies objects through

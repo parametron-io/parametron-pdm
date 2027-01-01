@@ -1,0 +1,118 @@
+# ADR 0072: Fixed Server Tasks, Schedules, and Self-Managed Backups
+
+- Status: Accepted
+- Date: 2027-01-02
+
+## Context
+
+`parametron-pdm` must make its own backups, check stored files, and clean old
+read notifications. Administrators observe and trigger five fixed tasks, change
+three schedules in `server.yaml`, and rely on a contract with Studio. Backups
+must run while people continue working, keep only task-owned folders, and stop
+cleanly with the server.
+
+## Decision
+
+### Five fixed tasks
+
+The only tasks are `backup`, `recovery` (every minute), `notifications` (every
+5 seconds), `check_files`, and `clear_notifications`. No API/setting adds a
+task. `recovery` and `notifications` keep their last run in memory only; the
+three configurable tasks store the last 30 completed runs in `task_runs`
+(`0030_scheduled_task_runs.sql`). Any unfinished stored run at startup or
+graceful stop becomes `failed` with error `interrupted`.
+
+### Schedule and time zone
+
+`server.yaml` gains optional `tasks` keys with built-in values that start
+nothing after an update: `backup` (`every: never`, `at: "02:30"`, `keep: 7`),
+`check_files` (`every: never`, `at: "03:00"`), `clear_notifications` (`every:
+never`, `at: "04:00"`). `every` is `never`, `day`, or `sunday`; `at` is `HH:MM`
+in `company.time_zone` (UTC without a company); `keep` is 1..30. Schedules are
+saved with `PUT /api/v1/admin/tasks/{id}/schedule` in one commit, preserving
+other settings/logo, and audited as `server.settings_updated` with the acting
+admin. Fixed tasks return `409 task_fixed`.
+
+Wall-clock occurrence calculation runs once for a DST-skipped time at the
+first valid instant after the gap and once for a repeated time (the earliest
+occurrence on that local date). `task_schedule_state` persists the last handled
+occurrence per mutable task; when an occurrence was missed while the server was
+off, one catch-up run starts ten minutes after the next startup and then normal
+scheduling resumes.
+
+### Backup configuration and execution
+
+`PDM_BACKUP_DIR` (config file `backup_dir`, flag `--backup-dir`) is the parent
+folder. If it is inside the data folder or contains it, server startup fails
+with an explanation. Missing/unset/not-writable does not stop the server: a
+warning is logged and the backup task reports `unavailable: no_backup_folder`;
+manual runs return `409 no_backup_folder` and scheduling retries availability.
+The Docker image creates `/backups` owned by UID/GID 10001 and Compose mounts a
+second volume there.
+
+A backup task run creates `parametron-backup-<UTC>` (`20060102T150405Z`) with
+`backup.CreateOnline`, verifies the promoted folder with `backup.Verify`, and
+only then removes old backups/stale staging. Only real directories (never a
+symlink) with an exact owned name (`parametron-backup-<UTC>` or
+`.parametron-backup-staging-<UTC>-<12hex>`) and the exact marker
+`.parametron-backup.marker` are ever deleted; foreign folders, symlinks and
+name-matching folders without a valid marker are left untouched. After a
+verified backup the newest `keep` owned backups remain and older owned backups
+plus owned stale staging are removed. Free space is checked after the snapshot
+inside `CreateOnline`; `not_enough_space` fails the run without deleting any
+older backup. Online backup staging is removed on failure/cancellation.
+
+### Concurrency, checks, and cleanup
+
+`backup` and `check_files` share one storage worker slot so they never overlap;
+the second waits. Running/queued state is reflected by `running: true`; a
+second run of the same task returns `409 task_running`. Stops cancel task
+contexts; copy loops check context so shutdown ends a task within seconds,
+`CreateOnline` removes its staging folder, and the stored run records
+`failed`/`interrupted`. `check_files` reads every unique stored object (union
+of DB object references and object-storage listing), treats missing objects and
+SHA-256 mismatches as damaged, returns `summary.files`/`summary.damaged`, and
+records `check_files.damaged` (details `files`, `damaged`) when damaged > 0.
+`clear_notifications` deletes read notifications whose `read_at` is older than
+90 days and reports `summary.deleted`.
+
+### HTTP and audit contract
+
+- `GET /api/v1/admin/tasks` returns the five fixed tasks with `id`, `schedule`
+  (`every`, `at`, `keep` or `null` for fixed), `running`, `last_run`
+  (`started_at`, `finished_at`, `result` `ok|failed`, `error`, `summary`),
+  `next_run_at`, and `unavailable` (`null|no_backup_folder`).
+- `POST /api/v1/admin/tasks/{id}/run` returns `202`; fixed tasks may be run by
+  hand; errors `409 task_running`, `409 no_backup_folder`, `404 not_found`.
+- `PUT /api/v1/admin/tasks/{id}/schedule` accepts `every`, `at`, `keep`, returns
+  the updated task; errors `409 task_fixed`, `400 invalid_request`.
+- Audit events in group `server`: `backup.created` (`inventoryHash`,
+  `formatVersion`), `backup.failed` (`code`), `check_files.damaged` (`files`,
+  `damaged`). Actor is the person for manual runs and null (server) for
+  scheduled runs. Schedule changes use `server.settings_updated` with the
+  acting admin. Responses, logs and audit never contain passwords/keys/secrets.
+
+## Consequences
+
+- After upgrade nothing runs until an admin configures a schedule.
+- A backup on the same disk does not protect against disk failure; operators
+  copy the backup volume/folder to another computer (documented in the backup
+  runbook).
+- Existing `backup create --out` CLI behavior and manifest format v1 are
+  unchanged; task backups restore through the same verification/restore path.
+
+## Verification
+
+Service tests cover DST skipped/repeated occurrences, missed run catch-up once
+after 10 minutes, keep/retention with foreign folder/symlink/no-marker/owned
+staging, not_enough_space preserving old backups, damaged and missing files,
+clear-notifications age/read filters, last-30 history and startup interrupted
+marking, queued backup/check_files serialization, and graceful stop of a
+running backup with staging cleanup and `interrupted`. HTTP tests cover auth,
+list shape, schedule commit/audit, error codes, fixed-task memory-only runs,
+and manual backup success.
+
+## Related
+
+- [ADR 0071: Online Consistent Hybrid Backups](0071-online-consistent-hybrid-backups.md)
+- [Tasks and Self-Managed Backups](https://github.com/parametron-io/parametron-pdm/blob/main/docs/development/tasks.md)

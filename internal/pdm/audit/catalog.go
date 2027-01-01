@@ -173,6 +173,7 @@ var actionGroups = map[string]string{
 	"setup.completed":           GroupServer,
 	"backup.created":            GroupServer,
 	"backup.failed":             GroupServer,
+	"check_files.damaged":       GroupServer,
 	"restore.completed":         GroupServer,
 	"restore.failed":            GroupServer,
 }
@@ -299,6 +300,7 @@ var actionDetailKeys = map[string][]string{
 	"setup.completed":           {"company", "userId", "username"},
 	"backup.created":            {"inventoryHash", "formatVersion"},
 	"backup.failed":             {"code"},
+	"check_files.damaged":       {"files", "damaged"},
 	"restore.completed":         {"inventoryHash", "databaseSha256", "objectCount", "repositoryCount", "forced", "formatVersion"},
 	"restore.failed":            {"code"},
 }

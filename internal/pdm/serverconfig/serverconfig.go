@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -82,6 +83,13 @@ const (
 	SaveLockTimeout = 5 * time.Second
 	// SaveCommitTimeout bounds commit, memory update, and audit after a commit starts.
 	SaveCommitTimeout = 30 * time.Second
+	// Task schedule built-in values.
+	DefaultTaskBackupAt     = "02:30"
+	DefaultTaskCheckFilesAt = "03:00"
+	DefaultTaskClearNotifAt = "04:00"
+	DefaultTaskBackupKeep   = 7
+	MinTaskKeep             = 1
+	MaxTaskKeep             = 30
 )
 
 // Limit is an optional positive integer limit. Set=false means the key was
@@ -209,10 +217,25 @@ type Defaults struct {
 	Repository RepositoryDefaults
 }
 
+// TaskSchedule describes one mutable scheduled task.
+type TaskSchedule struct {
+	Every string
+	At    string
+	Keep  int
+}
+
+// Tasks holds the mutable task schedules.
+type Tasks struct {
+	Backup             TaskSchedule
+	CheckFiles         TaskSchedule
+	ClearNotifications TaskSchedule
+}
+
 // Settings is the complete validated server-wide settings model.
 type Settings struct {
 	Company  *Company
 	Defaults Defaults
+	Tasks    Tasks
 }
 
 // BuiltinSettings returns the built-in settings used before any save and when
@@ -239,7 +262,15 @@ func BuiltinSettings() Settings {
 			MaxFileMB:          Limit{Set: true, Value: int64Pointer(DefaultMaxFileMB)},
 			DeleteMergedBranch: boolPointer(DefaultDeleteMergedBranch),
 		},
-	}}
+	}, Tasks: builtinTasks()}
+}
+
+func builtinTasks() Tasks {
+	return Tasks{
+		Backup:             TaskSchedule{Every: "never", At: DefaultTaskBackupAt, Keep: DefaultTaskBackupKeep},
+		CheckFiles:         TaskSchedule{Every: "never", At: DefaultTaskCheckFilesAt},
+		ClearNotifications: TaskSchedule{Every: "never", At: DefaultTaskClearNotifAt},
+	}
 }
 
 // Snapshot is the in-memory settings state including the current logo.
@@ -433,6 +464,7 @@ func cloneSettings(settings Settings) Settings {
 	if settings.Defaults.Repository.DeleteMergedBranch != nil {
 		cloned.Defaults.Repository.DeleteMergedBranch = boolPointer(*settings.Defaults.Repository.DeleteMergedBranch)
 	}
+	cloned.Tasks = settings.Tasks
 	return cloned
 }
 
@@ -545,6 +577,11 @@ func ValidateSettings(settings Settings) (Settings, error) {
 		deleteMerged = *settings.Defaults.Repository.DeleteMergedBranch
 	}
 	normalized.Defaults.Repository.DeleteMergedBranch = boolPointer(deleteMerged)
+	tasksValue, err := ValidateTasks(settings.Tasks)
+	if err != nil {
+		return Settings{}, err
+	}
+	normalized.Tasks = tasksValue
 	if settings.Company != nil {
 		name := strings.TrimSpace(settings.Company.Name)
 		if !validCompanyName(name) {
@@ -556,6 +593,80 @@ func ValidateSettings(settings Settings) (Settings, error) {
 		normalized.Company = &Company{Name: name, TimeZone: settings.Company.TimeZone}
 	}
 	return normalized, nil
+}
+
+// ValidateTasks validates and normalizes the mutable task schedules.
+func ValidateTasks(tasks Tasks) (Tasks, error) {
+	normalize := func(field, every, at string, keepDefault int, withKeep bool) (TaskSchedule, error) {
+		every = strings.TrimSpace(every)
+		if every == "" {
+			every = "never"
+		}
+		if every != "never" && every != "day" && every != "sunday" {
+			return TaskSchedule{}, validationError(field+".every", field+".every must be never, day, or sunday")
+		}
+		at = strings.TrimSpace(at)
+		if at == "" {
+			at = "00:00"
+		}
+		if !validTaskAt(at) {
+			return TaskSchedule{}, validationError(field+".at", field+".at must be HH:MM")
+		}
+		keep := 0
+		if withKeep {
+			keep = keepDefault
+			if keep < MinTaskKeep || keep > MaxTaskKeep {
+				return TaskSchedule{}, validationError(field+".keep", field+".keep must be between 1 and 30")
+			}
+		}
+		return TaskSchedule{Every: every, At: at, Keep: keep}, nil
+	}
+	backupKeep := tasks.Backup.Keep
+	if backupKeep == 0 {
+		backupKeep = DefaultTaskBackupKeep
+	}
+	backup, err := normalize("tasks.backup", tasks.Backup.Every, tasks.Backup.At, backupKeep, true)
+	if err != nil {
+		return Tasks{}, err
+	}
+	if strings.TrimSpace(tasks.Backup.At) == "" {
+		backup.At = DefaultTaskBackupAt
+	}
+	if backup.Keep < MinTaskKeep || backup.Keep > MaxTaskKeep {
+		return Tasks{}, validationError("tasks.backup.keep", "tasks.backup.keep must be between 1 and 30")
+	}
+	checkAt := strings.TrimSpace(tasks.CheckFiles.At)
+	if checkAt == "" {
+		checkAt = DefaultTaskCheckFilesAt
+	}
+	checkFiles, err := normalize("tasks.check_files", tasks.CheckFiles.Every, checkAt, 0, false)
+	if err != nil {
+		return Tasks{}, err
+	}
+	clearAt := strings.TrimSpace(tasks.ClearNotifications.At)
+	if clearAt == "" {
+		clearAt = DefaultTaskClearNotifAt
+	}
+	clearNotifications, err := normalize("tasks.clear_notifications", tasks.ClearNotifications.Every, clearAt, 0, false)
+	if err != nil {
+		return Tasks{}, err
+	}
+	return Tasks{Backup: backup, CheckFiles: checkFiles, ClearNotifications: clearNotifications}, nil
+}
+
+func validTaskAt(value string) bool {
+	if len(value) != 5 || value[2] != ':' {
+		return false
+	}
+	hour, err := strconv.Atoi(value[:2])
+	if err != nil || hour < 0 || hour > 23 {
+		return false
+	}
+	minute, err := strconv.Atoi(value[3:])
+	if err != nil || minute < 0 || minute > 59 {
+		return false
+	}
+	return true
 }
 
 func validateLimit(field string, limit Limit, defaultValue int64) (Limit, error) {
@@ -692,6 +803,24 @@ type yamlFile struct {
 	Version  int          `yaml:"version"`
 	Company  *yamlCompany `yaml:"company,omitempty"`
 	Defaults yamlDefaults `yaml:"defaults"`
+	Tasks    yamlTasks    `yaml:"tasks"`
+}
+
+type yamlTasks struct {
+	Backup             yamlTaskKeep   `yaml:"backup"`
+	CheckFiles         yamlTaskNoKeep `yaml:"check_files"`
+	ClearNotifications yamlTaskNoKeep `yaml:"clear_notifications"`
+}
+
+type yamlTaskKeep struct {
+	Every string `yaml:"every"`
+	At    string `yaml:"at"`
+	Keep  int    `yaml:"keep"`
+}
+
+type yamlTaskNoKeep struct {
+	Every string `yaml:"every"`
+	At    string `yaml:"at"`
 }
 
 type yamlCompany struct {
@@ -768,6 +897,11 @@ func serializeServerYAML(settings Settings, logoFilename string) ([]byte, error)
 				DeleteMergedBranch: settings.Defaults.Repository.DeleteMergedBranch != nil && *settings.Defaults.Repository.DeleteMergedBranch,
 			},
 		},
+		Tasks: yamlTasks{
+			Backup:             yamlTaskKeep{Every: settings.Tasks.Backup.Every, At: settings.Tasks.Backup.At, Keep: settings.Tasks.Backup.Keep},
+			CheckFiles:         yamlTaskNoKeep{Every: settings.Tasks.CheckFiles.Every, At: settings.Tasks.CheckFiles.At},
+			ClearNotifications: yamlTaskNoKeep{Every: settings.Tasks.ClearNotifications.Every, At: settings.Tasks.ClearNotifications.At},
+		},
 	}
 	if settings.Company != nil {
 		file.Company = &yamlCompany{
@@ -797,6 +931,21 @@ func parseServerYAML(data []byte) (Settings, string, error) {
 			Logo     *string `yaml:"logo"`
 			TimeZone *string `yaml:"time_zone"`
 		} `yaml:"company"`
+		Tasks *struct {
+			Backup *struct {
+				Every yaml.Node `yaml:"every"`
+				At    yaml.Node `yaml:"at"`
+				Keep  yaml.Node `yaml:"keep"`
+			} `yaml:"backup"`
+			CheckFiles *struct {
+				Every yaml.Node `yaml:"every"`
+				At    yaml.Node `yaml:"at"`
+			} `yaml:"check_files"`
+			ClearNotifications *struct {
+				Every yaml.Node `yaml:"every"`
+				At    yaml.Node `yaml:"at"`
+			} `yaml:"clear_notifications"`
+		} `yaml:"tasks"`
 		Defaults *struct {
 			Project *struct {
 				Approvals       yaml.Node `yaml:"approvals"`
@@ -922,6 +1071,71 @@ func parseServerYAML(data []byte) (Settings, string, error) {
 		}
 		settings.Defaults.Repository.DeleteMergedBranch = deleteMerged
 	}
+	tasksValue := builtinTasks()
+	parseTaskSchedule := func(nodeEvery, nodeAt *yaml.Node, field string) (string, string, error) {
+		every := "never"
+		if nodeEvery != nil && nodeEvery.Kind != 0 {
+			value, present, err := parseOptionalYAMLString(nodeEvery)
+			if err != nil || (present && value == "") {
+				return "", "", errors.New(field + ".every must be never, day, or sunday")
+			}
+			if present {
+				every = value
+			}
+		}
+		at := ""
+		if nodeAt != nil && nodeAt.Kind != 0 {
+			value, present, err := parseOptionalYAMLString(nodeAt)
+			if err != nil || (present && value == "") {
+				return "", "", errors.New(field + ".at must be HH:MM")
+			}
+			if present {
+				at = value
+			}
+		}
+		return every, at, nil
+	}
+	if raw.Tasks != nil {
+		if raw.Tasks.Backup != nil {
+			every, at, err := parseTaskSchedule(&raw.Tasks.Backup.Every, &raw.Tasks.Backup.At, "tasks.backup")
+			if err != nil {
+				return Settings{}, "", err
+			}
+			keep := DefaultTaskBackupKeep
+			if raw.Tasks.Backup.Keep.Kind != 0 {
+				parsed, err := parseOptionalYAMLInt(&raw.Tasks.Backup.Keep)
+				if err != nil || parsed == nil || *parsed < MinTaskKeep || *parsed > MaxTaskKeep {
+					return Settings{}, "", errors.New("tasks.backup.keep must be a whole number between 1 and 30")
+				}
+				keep = *parsed
+			}
+			tasksValue.Backup = TaskSchedule{Every: every, At: at, Keep: keep}
+		}
+		if raw.Tasks.CheckFiles != nil {
+			every, at, err := parseTaskSchedule(&raw.Tasks.CheckFiles.Every, &raw.Tasks.CheckFiles.At, "tasks.check_files")
+			if err != nil {
+				return Settings{}, "", err
+			}
+			if at == "" {
+				at = DefaultTaskCheckFilesAt
+			}
+			tasksValue.CheckFiles = TaskSchedule{Every: every, At: at}
+		}
+		if raw.Tasks.ClearNotifications != nil {
+			every, at, err := parseTaskSchedule(&raw.Tasks.ClearNotifications.Every, &raw.Tasks.ClearNotifications.At, "tasks.clear_notifications")
+			if err != nil {
+				return Settings{}, "", err
+			}
+			if at == "" {
+				at = DefaultTaskClearNotifAt
+			}
+			tasksValue.ClearNotifications = TaskSchedule{Every: every, At: at}
+		}
+	}
+	if tasksValue.Backup.At == "" {
+		tasksValue.Backup.At = DefaultTaskBackupAt
+	}
+	settings.Tasks = tasksValue
 	logoFilename := ""
 	if raw.Company != nil {
 		if raw.Company.Name == nil || raw.Company.TimeZone == nil {

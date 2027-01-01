@@ -55,6 +55,7 @@ type Config struct {
 	ConfigFile                 string
 	Addr                       string
 	DataDir                    string
+	BackupDir                  string
 	DeploymentMode             string
 	BootstrapToken             string
 	BootstrapTokenFile         string
@@ -108,6 +109,7 @@ type Config struct {
 type fileConfig struct {
 	Addr                       *string   `yaml:"addr"`
 	DataDir                    *string   `yaml:"data_dir"`
+	BackupDir                  *string   `yaml:"backup_dir"`
 	DeploymentMode             *string   `yaml:"deployment_mode"`
 	BootstrapToken             *string   `yaml:"bootstrap_token"`
 	BootstrapTokenFile         *string   `yaml:"bootstrap_token_file"`
@@ -196,6 +198,7 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	flags.StringVar(&flagCfg.ConfigFile, "config", "", "Optional YAML/JSON configuration file")
 	flags.StringVar(&flagCfg.Addr, "addr", flagCfg.Addr, "HTTP listen address")
 	flags.StringVar(&flagCfg.DataDir, "data-dir", flagCfg.DataDir, "PDM data directory (SQLite database, bare Git repositories, object storage)")
+	flags.StringVar(&flagCfg.BackupDir, "backup-dir", flagCfg.BackupDir, "PDM backup directory (must be outside the data directory)")
 	flags.StringVar(&flagCfg.DeploymentMode, "deployment-mode", flagCfg.DeploymentMode, "Deployment topology (single-node)")
 	flags.StringVar(&flagCfg.BootstrapToken, "bootstrap-token", "", "Initial break-glass bootstrap bearer token (prefer --bootstrap-token-file or env)")
 	flags.StringVar(&flagCfg.BootstrapTokenFile, "bootstrap-token-file", "", "File containing the initial break-glass bootstrap bearer token")
@@ -307,6 +310,9 @@ func applyFileConfig(cfg *Config, file fileConfig) {
 	}
 	if file.DataDir != nil {
 		cfg.DataDir = strings.TrimSpace(*file.DataDir)
+	}
+	if file.BackupDir != nil {
+		cfg.BackupDir = strings.TrimSpace(*file.BackupDir)
 	}
 	if file.DeploymentMode != nil {
 		cfg.DeploymentMode = strings.TrimSpace(*file.DeploymentMode)
@@ -482,6 +488,9 @@ func applyEnvConfig(cfg *Config, lookup func(string) (string, bool)) error {
 	}
 	if value, ok := envString(lookup, "PDM_DATA_DIR"); ok {
 		cfg.DataDir = value
+	}
+	if value, ok := envString(lookup, "PDM_BACKUP_DIR"); ok {
+		cfg.BackupDir = value
 	}
 	if value, ok := envString(lookup, "PDM_DEPLOYMENT_MODE"); ok {
 		cfg.DeploymentMode = value
@@ -704,6 +713,7 @@ func applyFlagOverrides(cfg *Config, flagCfg Config, visited map[string]bool, co
 	}
 	setString("addr", &cfg.Addr, flagCfg.Addr)
 	setString("data-dir", &cfg.DataDir, flagCfg.DataDir)
+	setString("backup-dir", &cfg.BackupDir, flagCfg.BackupDir)
 	setString("deployment-mode", &cfg.DeploymentMode, flagCfg.DeploymentMode)
 	setString("presign-key-file", &cfg.PresignKeyFile, flagCfg.PresignKeyFile)
 	setString("notification-key-file", &cfg.NotificationKeyFile, flagCfg.NotificationKeyFile)
@@ -859,6 +869,31 @@ func splitOrigins(raw string) []string {
 	return origins
 }
 
+func validateBackupDirOutsideDataDir(dataDir, backupDir string) error {
+	dataAbs, err := filepath.Abs(dataDir)
+	if err != nil {
+		return errors.New("data-dir could not be resolved")
+	}
+	backupAbs, err := filepath.Abs(backupDir)
+	if err != nil {
+		return errors.New("backup-dir could not be resolved")
+	}
+	dataAbs = filepath.Clean(dataAbs)
+	backupAbs = filepath.Clean(backupAbs)
+	if resolved, err := filepath.EvalSymlinks(dataAbs); err == nil {
+		dataAbs = filepath.Clean(resolved)
+	}
+	if resolved, err := filepath.EvalSymlinks(backupAbs); err == nil {
+		backupAbs = filepath.Clean(resolved)
+	}
+	if dataAbs == backupAbs ||
+		strings.HasPrefix(backupAbs, dataAbs+string(filepath.Separator)) ||
+		strings.HasPrefix(dataAbs, backupAbs+string(filepath.Separator)) {
+		return errors.New("backup-dir must be outside data-dir")
+	}
+	return nil
+}
+
 func resolveConfig(cfg *Config) error {
 	cfg.Addr = strings.TrimSpace(cfg.Addr)
 	cfg.DataDir = strings.TrimSpace(cfg.DataDir)
@@ -868,6 +903,12 @@ func resolveConfig(cfg *Config) error {
 	}
 	if cfg.DataDir == "" {
 		return errors.New("data-dir must not be empty")
+	}
+	cfg.BackupDir = strings.TrimSpace(cfg.BackupDir)
+	if cfg.BackupDir != "" {
+		if err := validateBackupDirOutsideDataDir(cfg.DataDir, cfg.BackupDir); err != nil {
+			return err
+		}
 	}
 	if cfg.DeploymentMode == "" {
 		cfg.DeploymentMode = DefaultDeploymentMode

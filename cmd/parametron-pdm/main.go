@@ -26,12 +26,7 @@ import (
 	"parametron/internal/pdm/store"
 )
 
-const (
-	recoveryInterval     = time.Minute
-	notificationInterval = 5 * time.Second
-	staleIntentAge       = 5 * time.Minute
-	orphanObjectGrace    = 24 * time.Hour
-)
+const taskStopTimeout = 5 * time.Second
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
@@ -154,14 +149,24 @@ func run(args []string) error {
 		Username: cfg.SMTPUsername, Password: cfg.SMTPPassword,
 		UseTLS: !cfg.SMTPAllowInsecure,
 	})
-	// Run one recovery pass synchronously before accepting requests so
-	// interrupted merges/locks are reconciled first; problematic records are
-	// logged and skipped inside RunRecovery and never block startup.
-	runInitialRecovery(ctx, pdmService)
+	pdmService.ConfigureTaskBackupDir(cfg.BackupDir)
+	if !pdmService.BackupDirectoryAvailable() {
+		if strings.TrimSpace(cfg.BackupDir) == "" {
+			slog.Warn("PDM_BACKUP_DIR is not configured; backup task is unavailable", "unavailable", "no_backup_folder")
+		} else {
+			slog.Warn("PDM_BACKUP_DIR is not available; backup task is unavailable until it works", "backupDir", cfg.BackupDir)
+		}
+	}
 	pdmService.StartAdminServerChecks(ctx)
 	pdmService.StartGitSizeWorker(ctx)
-	go runRecoveryLoop(ctx, pdmService)
-	go runNotificationLoop(ctx, pdmService)
+	// StartTaskCoordinator runs one recovery pass synchronously before
+	// returning, then owns the recovery/notification loops and task scheduler.
+	pdmService.StartTaskCoordinator(ctx)
+	defer func() {
+		if stopErr := pdmService.StopTaskCoordinator(taskStopTimeout); stopErr != nil {
+			slog.Warn("task coordinator did not stop before timeout", "error", stopErr)
+		}
+	}()
 
 	readiness := func(checkCtx context.Context) error {
 		if err := db.PingContext(checkCtx); err != nil {
@@ -309,82 +314,5 @@ func serveHTTPServer(ctx context.Context, server *http.Server, listener net.List
 			return err
 		}
 		return nil
-	}
-}
-
-func logRecoveryResult(result service.RecoveryResult) {
-	if result.ExpiredLocks > 0 || result.IntentsCommitted > 0 || result.IntentsFailed > 0 || result.OrphanObjectsDeleted > 0 ||
-		result.RunnersMarkedStale > 0 || result.RunnersMarkedOffline > 0 || result.JobsRequeued > 0 || result.JobsFailed > 0 ||
-		result.MergesRecovered > 0 || result.MergesCancelled > 0 || result.MergesFailed > 0 {
-		slog.Info("recovery pass",
-			"expiredLocks", result.ExpiredLocks,
-			"intentsCommitted", result.IntentsCommitted,
-			"intentsFailed", result.IntentsFailed,
-			"orphanObjectsDeleted", result.OrphanObjectsDeleted,
-			"runnersMarkedStale", result.RunnersMarkedStale,
-			"runnersMarkedOffline", result.RunnersMarkedOffline,
-			"jobsRequeued", result.JobsRequeued,
-			"jobsFailed", result.JobsFailed,
-			"mergesRecovered", result.MergesRecovered,
-			"mergesCancelled", result.MergesCancelled,
-			"mergesFailed", result.MergesFailed,
-		)
-	}
-}
-
-func runInitialRecovery(ctx context.Context, svc *service.Service) {
-	result, err := svc.RunRecovery(ctx, service.RecoveryOptions{
-		Now:              time.Now().UTC(),
-		IntentStaleAfter: staleIntentAge,
-		OrphanGrace:      orphanObjectGrace,
-	})
-	if err != nil {
-		slog.Warn("initial recovery pass failed", "error", err)
-		return
-	}
-	logRecoveryResult(result)
-}
-
-func runRecoveryLoop(ctx context.Context, svc *service.Service) {
-	ticker := time.NewTicker(recoveryInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case now := <-ticker.C:
-			result, err := svc.RunRecovery(ctx, service.RecoveryOptions{
-				Now:              now.UTC(),
-				IntentStaleAfter: staleIntentAge,
-				OrphanGrace:      orphanObjectGrace,
-			})
-			if err != nil {
-				slog.Warn("recovery pass failed", "error", err)
-				continue
-			}
-			logRecoveryResult(result)
-		}
-	}
-}
-
-func runNotificationLoop(ctx context.Context, svc *service.Service) {
-	ticker := time.NewTicker(notificationInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case now := <-ticker.C:
-			result, err := svc.DispatchNotifications(ctx, now.UTC(), 100)
-			if err != nil {
-				slog.Warn("notification dispatch failed", "error", err)
-				continue
-			}
-			if result.Dispatched > 0 || result.Failed > 0 {
-				slog.Info("notification dispatch pass",
-					"due", result.Due, "dispatched", result.Dispatched,
-					"notifications", result.Notifications, "failed", result.Failed)
-			}
-		}
 	}
 }

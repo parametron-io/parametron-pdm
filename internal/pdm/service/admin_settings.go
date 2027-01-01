@@ -97,6 +97,9 @@ func (s *Service) UpdateAdminSettings(ctx context.Context, actor model.User, exp
 	if s.serverConfig == nil {
 		return ServerSettingsView{}, model.NewError("storage_failed", "server settings are not configured")
 	}
+	// The admin settings request does not carry the tasks section; preserve
+	// task schedules across settings saves.
+	settings.Tasks = s.serverConfig.Settings().Tasks
 	result, err := s.serverConfig.UpdateSettings(ctx, actor, expectedRevision, settings)
 	if err != nil {
 		return ServerSettingsView{}, mapAdminSettingsValidationError(err)

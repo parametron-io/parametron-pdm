@@ -24,8 +24,8 @@ FROM alpine:3.21 AS runtime
 RUN apk add --no-cache git ca-certificates tzdata \
     && addgroup -S -g 10001 parametron \
     && adduser -S -D -H -u 10001 -G parametron -h /data -s /sbin/nologin parametron \
-    && mkdir -p /data \
-    && chown -R 10001:10001 /data
+    && mkdir -p /data /backups \
+    && chown -R 10001:10001 /data /backups
 
 COPY --from=builder --chown=10001:10001 /out/parametron-pdm /usr/local/bin/parametron-pdm
 RUN chmod 0755 /usr/local/bin/parametron-pdm
@@ -38,7 +38,7 @@ ENV PDM_ADDR=:8080 \
 
 USER 10001:10001
 
-VOLUME ["/data"]
+VOLUME ["/data", "/backups"]
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
