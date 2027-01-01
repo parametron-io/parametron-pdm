@@ -418,7 +418,15 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   without explicit `--force` (atomic swap aside), leaves targets untouched on
   failure with restartable staging cleanup, and records audit evidence
   (`restore.completed` in restored DB plus JSONL sidecars; backup receipts
-  beside the backup) without mutating the source during backup. See
+  beside the backup) without mutating the source during backup. The online
+  backup path (`CreateOnline`, [ADR
+  0071](../decisions/0071-online-consistent-hybrid-backups.md),
+  [Online Backup](online-backup.md)) pins a SQLite read snapshot and all Git
+  refs under a short barrier, disables Git auto-GC for every PDM command, copies
+  all finished Git objects plus the snapshot object closure, keeps the settings
+  lock only for the settings copy, marks/promotes its 0700 staging folder, and
+  checks free space up front — allowing normal writes/check-ins/merges/uploads
+  during backups. See
   [ADR 0023](../decisions/0023-hybrid-backup-restore.md) and the
   [Backup/Restore Runbook](backup-restore-runbook.md).
 - **Generic executor boundary:** compiled `templates/ci.yaml` may declare

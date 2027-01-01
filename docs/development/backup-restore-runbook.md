@@ -25,10 +25,15 @@ for local/S3 migration procedures.
   and restoring a backup accept an exact beginning (prefix) of the current
   migration list; the next normal server start applies the remaining migrations.
   Any other difference (including a backup from a newer version) is refused.
-- For a strictly consistent cross-component snapshot (DB + objects + Git),
-  quiesce or stop writes during `backup create`. The SQLite snapshot itself is
+- For a strictly consistent cross-component snapshot with the legacy CLI
+  `backup create --out`, quiesce or stop writes. The SQLite snapshot itself is
   taken with `VACUUM INTO` and all DB inventory/verification derives from that
   snapshot; object-store and Git reads still touch the live data directory.
+  The online backup path (`CreateOnline`, [Online Backup](online-backup.md),
+  [ADR 0071](../decisions/0071-online-consistent-hybrid-backups.md)) does not
+  require quiescing: it pins the DB snapshot and all Git refs under a short
+  ref barrier, copies finished immutable objects and captured refs, disables
+  Git auto-GC, and holds the settings lock only for the settings copy.
 - Backups may contain local secret key files (`keys/notification.key`,
   `keys/presign.key`). Treat backup directories as sensitive and protect them
   accordingly. Manifest/audit/errors never contain key bytes, endpoint secrets,

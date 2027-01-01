@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"parametron/internal/pdm/model"
+	"parametron/internal/pdm/refbarrier"
 	"parametron/internal/pdm/store"
 )
 
@@ -246,6 +247,8 @@ func (s *Service) DeleteProject(ctx context.Context, actor model.User, projectSl
 	if err != nil {
 		return model.ProjectDeleteResult{}, err
 	}
+	release := refbarrier.RLock(s.gitRoot)
+	defer release()
 	result, err := s.store.DeleteProjectLifecycle(ctx, store.DeleteProjectLifecycleParams{
 		ProjectID: project.ID, ActorID: actor.ID, Force: input.Force,
 		Origin: normalizeMetaOrigin(meta), IPAddress: meta.IPAddress, Now: time.Now().UTC(),
@@ -352,6 +355,8 @@ func (s *Service) DeleteRepository(ctx context.Context, actor model.User, projec
 	if err != nil {
 		return model.RepositoryDeleteResult{}, err
 	}
+	release := refbarrier.RLock(s.gitRoot)
+	defer release()
 	result, err := s.store.DeleteRepositoryLifecycle(ctx, store.DeleteRepositoryLifecycleParams{
 		RepoID: repo.ID, ActorID: actor.ID, Force: input.Force,
 		Origin: normalizeMetaOrigin(meta), IPAddress: meta.IPAddress, Now: time.Now().UTC(),

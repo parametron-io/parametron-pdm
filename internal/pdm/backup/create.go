@@ -41,8 +41,9 @@ type CreateOptions struct {
 
 // CreateResult describes a successful backup.
 type CreateResult struct {
-	BackupDir string   `json:"backup_dir"`
-	Manifest  Manifest `json:"manifest"`
+	BackupDir       string        `json:"backup_dir"`
+	Manifest        Manifest      `json:"manifest"`
+	BarrierDuration time.Duration `json:"-"`
 }
 
 // VerifyOptions carries operator backup verification inputs.

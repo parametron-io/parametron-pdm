@@ -55,7 +55,7 @@ func MergeText(ctx context.Context, base, ours, theirs []byte) ([]byte, bool, er
 		return nil, false, err
 	}
 	command := exec.CommandContext(ctx, "git", "merge-file", "-p", oursPath, basePath, theirsPath)
-	command.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	command.Env = gitNoGCEnv()
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
 	command.Stderr = &stderr

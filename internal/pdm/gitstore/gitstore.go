@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"parametron/internal/pdm/model"
+	"parametron/internal/pdm/refbarrier"
 )
 
 // InitBare initializes a bare Git repository at <gitRoot>/<repoID>.git with the
@@ -42,6 +43,8 @@ func InitBareAt(ctx context.Context, path, defaultBranch string) (string, error)
 }
 
 func initBareAtPath(ctx context.Context, path, parentDir, defaultBranch string) (string, error) {
+	release := refbarrier.RLock(filepath.Clean(parentDir))
+	defer release()
 	if _, err := os.Stat(path); err == nil {
 		return "", fmt.Errorf("bare repository already exists: %s", path)
 	} else if !os.IsNotExist(err) {
@@ -53,11 +56,19 @@ func initBareAtPath(ctx context.Context, path, parentDir, defaultBranch string) 
 	}
 
 	command := exec.CommandContext(ctx, "git", "init", "--bare", "--initial-branch="+defaultBranch, path)
-	command.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	command.Env = gitNoGCEnv()
 	output, err := command.CombinedOutput()
 	if err != nil {
 		_ = os.RemoveAll(path)
 		return "", fmt.Errorf("git init --bare: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	if _, err := runGit(ctx, path, nil, nil, "config", "gc.auto", "0"); err != nil {
+		_ = os.RemoveAll(path)
+		return "", fmt.Errorf("configure git no-gc: %w", err)
+	}
+	if _, err := runGit(ctx, path, nil, nil, "config", "maintenance.auto", "false"); err != nil {
+		_ = os.RemoveAll(path)
+		return "", fmt.Errorf("configure git no-maintenance: %w", err)
 	}
 	return path, nil
 }
