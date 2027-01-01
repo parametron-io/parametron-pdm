@@ -139,7 +139,7 @@ smtp_timeout: "20s"
 # smtp_port: 587
 # smtp_from: "parametron@acme.example"
 # smtp_username: "parametron"
-# smtp_password_file: "/run/secrets/smtp_password"
+# smtp_password_file: "/run/secrets/pdm_smtp_password"
 ```
 
 Environment variables use the `PDM_*` names for config keys, including:

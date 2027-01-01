@@ -27,13 +27,13 @@ services:
       # PDM_S3_BUCKET: "parametron-pdm"
       # PDM_S3_REGION: "us-east-1"
       # PDM_S3_ACCESS_KEY_ID: "parametron-pdm"
-      # PDM_S3_SECRET_ACCESS_KEY_FILE: "/run/secrets/s3-secret-access-key"
+      # PDM_S3_SECRET_ACCESS_KEY_FILE: "/run/secrets/pdm_s3_secret_access_key"
       # Optional server-wide email for admin status checks and test email:
       # PDM_SMTP_HOST: "smtp.acme.example"
       # PDM_SMTP_PORT: "587"
       # PDM_SMTP_FROM: "parametron@acme.example"
       # PDM_SMTP_USERNAME: "parametron"
-      # PDM_SMTP_PASSWORD_FILE: "/run/secrets/smtp_password"
+      # PDM_SMTP_PASSWORD_FILE: "/run/secrets/pdm_smtp_password"
     # Optional break-glass bootstrap token secret:
     # secrets:
     #   - pdm_bootstrap_token
@@ -60,6 +60,6 @@ volumes:
 #   pdm_bootstrap_token:
 #     file: ./secrets/bootstrap-token
 #   # pdm_s3_secret_access_key:
-#   #   file: ./secrets/s3-secret-access-key
+#   #   file: ./secrets/pdm_s3_secret_access_key
 #   # pdm_smtp_password:
-#   #   file: ./secrets/smtp_password
+#   #   file: ./secrets/pdm_smtp_password
