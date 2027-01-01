@@ -39,6 +39,9 @@ const (
 type writeParams struct {
 	actor            model.User
 	settings         *Settings
+	tasks            *Tasks
+	preserveTasks    bool
+	taskUpdate       func(*Tasks) error
 	logoMode         logoMode
 	logo             *logoInfo
 	checkRevision    bool
@@ -52,8 +55,41 @@ func (m *Manager) UpdateSettings(ctx context.Context, actor model.User, expected
 		return UpdateResult{}, err
 	}
 	return m.write(ctx, writeParams{
-		actor: actor, settings: &normalized, logoMode: logoPreserve,
+		actor: actor, settings: &normalized, preserveTasks: true, logoMode: logoPreserve,
 		checkRevision: true, expectedRevision: expectedRevision, skipIfSame: true,
+	})
+}
+
+// UpdateTasks validates and saves the task schedule section while preserving
+// all other server settings and the logo.
+func (m *Manager) UpdateTasks(ctx context.Context, actor model.User, tasks Tasks) (UpdateResult, error) {
+	normalized, err := ValidateTasks(tasks)
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	return m.write(ctx, writeParams{
+		actor: actor, tasks: &normalized, logoMode: logoPreserve, skipIfSame: true,
+	})
+}
+
+// UpdateTaskSchedule reads the current tasks inside the settings lock, changes
+// only taskID, validates the merged tasks, and writes one commit.
+func (m *Manager) UpdateTaskSchedule(ctx context.Context, actor model.User, taskID string, schedule TaskSchedule) (UpdateResult, error) {
+	return m.write(ctx, writeParams{
+		actor: actor, logoMode: logoPreserve, skipIfSame: true,
+		taskUpdate: func(tasks *Tasks) error {
+			switch taskID {
+			case model.TaskBackup:
+				tasks.Backup = schedule
+			case model.TaskCheckFiles:
+				tasks.CheckFiles = schedule
+			case model.TaskClearNotifications:
+				tasks.ClearNotifications = schedule
+			default:
+				return validationError("tasks."+taskID, "task schedule cannot be changed")
+			}
+			return nil
+		},
 	})
 }
 
@@ -118,6 +154,27 @@ func (m *Manager) write(ctx context.Context, params writeParams) (UpdateResult, 
 	normalized := cloneSettings(current.Settings)
 	if params.settings != nil {
 		normalized = cloneSettings(*params.settings)
+	}
+	if params.preserveTasks {
+		normalized.Tasks = current.Settings.Tasks
+	}
+	if params.tasks != nil {
+		tasksValue, validateErr := ValidateTasks(*params.tasks)
+		if validateErr != nil {
+			return UpdateResult{}, validateErr
+		}
+		normalized.Tasks = tasksValue
+	}
+	if params.taskUpdate != nil {
+		tasksValue := normalized.Tasks
+		if err := params.taskUpdate(&tasksValue); err != nil {
+			return UpdateResult{}, err
+		}
+		validated, err := ValidateTasks(tasksValue)
+		if err != nil {
+			return UpdateResult{}, err
+		}
+		normalized.Tasks = validated
 	}
 	var desiredLogo *logoInfo
 	switch params.logoMode {
@@ -371,6 +428,13 @@ func diffSettingsAndLogo(oldSettings, newSettings Settings, oldLogo, newLogo *lo
 	add("defaults.repository.main_branch", oldSettings.Defaults.Repository.MainBranch, newSettings.Defaults.Repository.MainBranch)
 	add("defaults.repository.max_file_mb", limitValue(oldSettings.Defaults.Repository.MaxFileMB), limitValue(newSettings.Defaults.Repository.MaxFileMB))
 	add("defaults.repository.delete_merged_branch", boolSettingValue(oldSettings.Defaults.Repository.DeleteMergedBranch, DefaultDeleteMergedBranch), boolSettingValue(newSettings.Defaults.Repository.DeleteMergedBranch, DefaultDeleteMergedBranch))
+	add("tasks.backup.every", oldSettings.Tasks.Backup.Every, newSettings.Tasks.Backup.Every)
+	add("tasks.backup.at", oldSettings.Tasks.Backup.At, newSettings.Tasks.Backup.At)
+	add("tasks.backup.keep", oldSettings.Tasks.Backup.Keep, newSettings.Tasks.Backup.Keep)
+	add("tasks.check_files.every", oldSettings.Tasks.CheckFiles.Every, newSettings.Tasks.CheckFiles.Every)
+	add("tasks.check_files.at", oldSettings.Tasks.CheckFiles.At, newSettings.Tasks.CheckFiles.At)
+	add("tasks.clear_notifications.every", oldSettings.Tasks.ClearNotifications.Every, newSettings.Tasks.ClearNotifications.Every)
+	add("tasks.clear_notifications.at", oldSettings.Tasks.ClearNotifications.At, newSettings.Tasks.ClearNotifications.At)
 	if !logoInfosEqual(oldLogo, newLogo) {
 		var oldValue, newValue any
 		if oldLogo != nil {
@@ -405,6 +469,9 @@ func settingsEqual(a, b Settings) bool {
 		a.Defaults.Repository.MainBranch != b.Defaults.Repository.MainBranch ||
 		!limitEqual(a.Defaults.Repository.MaxFileMB, b.Defaults.Repository.MaxFileMB) ||
 		boolSettingValue(a.Defaults.Repository.DeleteMergedBranch, DefaultDeleteMergedBranch) != boolSettingValue(b.Defaults.Repository.DeleteMergedBranch, DefaultDeleteMergedBranch) {
+		return false
+	}
+	if a.Tasks != b.Tasks {
 		return false
 	}
 	return true

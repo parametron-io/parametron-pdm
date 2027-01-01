@@ -1080,6 +1080,127 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/tasks:
+    get:
+      operationId: listAdminTasks
+      summary: Read the five fixed server tasks and their last runs
+      description: |-
+        Admin only. Returns the fixed tasks backup, recovery, notifications,
+        check_files, clear_notifications. Mutable tasks have schedule with
+        every (never|day|sunday), at (HH:MM in company.time_zone, UTC without
+        a company), and keep (1..30 for backup, null otherwise); fixed tasks
+        have schedule null. last_run is the newest completed run (stored for
+        the three mutable tasks, in memory only for recovery/notifications).
+        summary has size_bytes and kept for backup, files and damaged for
+        check_files, deleted for clear_notifications. backup reports
+        unavailable=no_backup_folder when PDM_BACKUP_DIR is missing/unset/not
+        writable. next_run_at is RFC3339 or null when never scheduled.
+      responses:
+        "200":
+          description: The five fixed tasks
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminTaskList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/tasks/{id}/run:
+    post:
+      operationId: runAdminTask
+      summary: Start one fixed task by hand
+      description: |-
+        Admin only. Starts the task asynchronously and returns 202. Same-task
+        concurrent run returns 409 task_running. backup returns 409
+        no_backup_folder when PDM_BACKUP_DIR is not available. backup and
+        check_files never run at the same time; the second waits. The backup
+        audit actor is the calling admin for manual runs (the server when a
+        schedule starts it).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [backup, recovery, notifications, check_files, clear_notifications]
+      responses:
+        "202":
+          description: Task run accepted
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: task_running or no_backup_folder
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/tasks/{id}/schedule:
+    put:
+      operationId: updateAdminTaskSchedule
+      summary: Update one mutable task schedule in server.yaml
+      description: |-
+        Admin only. Updates backup, check_files, or clear_notifications in one
+        server.yaml commit without changing other settings/logo. Fixed tasks
+        recovery/notifications return 409 task_fixed. every is never, day, or
+        sunday; at is HH:MM in company.time_zone (UTC without a company); keep
+        is required for backup (1..30) and not allowed for the other two.
+        A DST-skipped time runs once at the next valid instant; a repeated time
+        runs once. Saves the change with the acting admin audit event.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [backup, check_files, clear_notifications]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminTaskScheduleUpdateRequest"
+      responses:
+        "200":
+          description: Updated task state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminTask"
+        "400":
+          description: Invalid schedule (invalid_request)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Fixed task schedule (task_fixed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/admin/settings:
     get:
       operationId: getAdminSettings
@@ -7351,6 +7472,98 @@ components:
         next_before:
           type: integer
           nullable: true
+    AdminTaskSchedule:
+      type: object
+      required: [every, at, keep]
+      properties:
+        every:
+          type: string
+          enum: [never, day, sunday]
+        at:
+          type: string
+          pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+          description: Wall-clock time in company.time_zone (UTC without a company)
+        keep:
+          type: integer
+          minimum: 1
+          maximum: 30
+          nullable: true
+          description: Number of backup folders to keep (1..30, backup only; null for other tasks)
+    AdminTaskRun:
+      type: object
+      required: [started_at, finished_at, result, error, summary]
+      properties:
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+        result:
+          type: string
+          enum: [ok, failed]
+        error:
+          type: string
+          nullable: true
+          description: Stable error code such as not_enough_space or interrupted; null when ok
+        summary:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: size_bytes/kept for backup, files/damaged for check_files, deleted for clear_notifications, null for fixed tasks/failed runs
+    AdminTask:
+      type: object
+      required: [id, schedule, running, last_run, next_run_at, unavailable]
+      properties:
+        id:
+          type: string
+          enum: [backup, recovery, notifications, check_files, clear_notifications]
+        schedule:
+          allOf:
+            - $ref: "#/components/schemas/AdminTaskSchedule"
+          nullable: true
+          description: Mutable schedule object, or null for the two fixed tasks
+        running:
+          type: boolean
+          description: True while the task is executing or queued behind backup/check_files
+        last_run:
+          allOf:
+            - $ref: "#/components/schemas/AdminTaskRun"
+          nullable: true
+        next_run_at:
+          type: string
+          format: date-time
+          nullable: true
+        unavailable:
+          type: string
+          enum: [no_backup_folder]
+          nullable: true
+          description: Non-null only for backup when PDM_BACKUP_DIR is not available
+    AdminTaskList:
+      type: object
+      required: [tasks]
+      properties:
+        tasks:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminTask"
+    AdminTaskScheduleUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [every, at]
+      properties:
+        every:
+          type: string
+          enum: [never, day, sunday]
+        at:
+          type: string
+          pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+        keep:
+          type: integer
+          minimum: 1
+          maximum: 30
+          nullable: true
+          description: Required for backup; must be omitted or null for check_files/clear_notifications
     AdminServerStatus:
       type: object
       required: [version, commit, built_at, started_at, disk, memory, database, storage, email]

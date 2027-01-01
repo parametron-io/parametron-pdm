@@ -185,7 +185,7 @@ func copyPinnedDatabase(ctx context.Context, conn *sql.Conn, destPath string) er
 				_ = bck.Finish()
 				return err
 			}
-			more, err = bck.Step(-1)
+			more, err = bck.Step(1024)
 			if err != nil {
 				_ = bck.Finish()
 				return err
@@ -393,7 +393,7 @@ func copyOnlineObjects(ctx context.Context, stagingDir string, objects objstore.
 			return nil, writeBackupFailure(err, map[string]any{"sha256": sha})
 		}
 		hasher := sha256.New()
-		written, copyErr := io.Copy(io.MultiWriter(target, hasher), reader)
+		written, copyErr := copyWithContext(ctx, io.MultiWriter(target, hasher), reader)
 		reader.Close()
 		if copyErr == nil {
 			copyErr = target.Sync()
@@ -538,7 +538,7 @@ func copyOnlineRepository(ctx context.Context, sourceDir, stagingDir, relativeRe
 			return false, writeBackupFailure(err, map[string]any{"repo_id": repoID, "path": relative})
 		}
 		hasher := sha256.New()
-		written, copyErr := io.Copy(io.MultiWriter(target, hasher), source)
+		written, copyErr := copyWithContext(ctx, io.MultiWriter(target, hasher), source)
 		_ = source.Close()
 		if copyErr == nil {
 			copyErr = target.Sync()
@@ -561,6 +561,9 @@ func copyOnlineRepository(ctx context.Context, sourceDir, stagingDir, relativeRe
 	// Copy only the top-level files Git needs; hooks, logs, temporary and lock
 	// files are never copied. Refs and objects are handled separately.
 	for _, name := range []string{"HEAD", "config", "description"} {
+		if err := ctx.Err(); err != nil {
+			return RepositoryInventory{}, err
+		}
 		sourcePath := filepath.Join(sourceDir, name)
 		entryInfo, lstatErr := os.Lstat(sourcePath)
 		if lstatErr != nil {
@@ -643,6 +646,9 @@ func copyOnlineRepository(ctx context.Context, sourceDir, stagingDir, relativeRe
 			objEntries = nil
 		}
 		for _, objEntry := range objEntries {
+			if err := ctx.Err(); err != nil {
+				return RepositoryInventory{}, err
+			}
 			objName := objEntry.Name()
 			if shouldSkipRepoCopyName(objName) {
 				continue

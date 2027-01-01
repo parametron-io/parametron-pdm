@@ -203,3 +203,22 @@ backup, full Phase 3 state round-trip, corruption/missing/truncation cases for
 manifest/database/objects/git/keys/schema/references, target safety/force/
 idempotence/restartability, CLI JSON flows, and injectable in-memory
 ObjectStorage adapter restore.
+
+
+## Backups and disk failure
+
+The server's backup task writes to `PDM_BACKUP_DIR` (`/backups` in the image
+and Compose, second volume). **A backup on the same disk does not help when the
+disk breaks.** Copy the backup folder/volume regularly to another computer:
+
+```bash
+# rsync from a host-mounted backup folder
+rsync -a /backups/ backup-user@other-host:/srv/parametron-backups/
+# or archive the Compose backup volume
+docker run --rm -v parametron-pdm-backups:/backups:ro -v "$PWD:/out" alpine \
+  tar -C /backups -cf /out/parametron-backups.tar .
+```
+
+Task backups are `parametron-backup-<UTC>` folders; they restore with
+`parametron-pdm restore --backup-dir ... --data-dir ...`. See
+[Tasks and Self-Managed Backups](tasks.md).

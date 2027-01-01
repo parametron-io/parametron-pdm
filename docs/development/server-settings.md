@@ -193,3 +193,23 @@ change (without the field) restore unchanged on a server without settings.
 Verification rejects a backup that holds `server-config.git` without listing it,
 a listed repository that is missing, or per-file/ref/fsck mismatches like any
 other bare Git repository.
+
+
+## Tasks section
+
+`server.yaml` has an optional `tasks` section for the three configurable tasks
+built with built-in values that start nothing (`every: never`):
+
+```yaml
+tasks:
+  backup: { every: never, at: "02:30", keep: 7 }   # keep 1..30
+  check_files: { every: never, at: "03:00" }
+  clear_notifications: { every: never, at: "04:00" }
+```
+
+`every` accepts `never`, `day`, or `sunday`; `at` is `HH:MM` in
+`company.time_zone` (UTC without a company). Schedules are changed only through
+`PUT /api/v1/admin/tasks/{id}/schedule` (one commit, other settings/logo
+preserved, audited); `GET /api/v1/admin/tasks` reports them with run state and
+`next_run_at`. The admin settings PUT does not carry `tasks` and preserves the
+existing schedules. See [Tasks and Self-Managed Backups](tasks.md).

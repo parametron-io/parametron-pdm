@@ -76,7 +76,7 @@ cors_allowed_origins: ["https://studio.example"]  # exact origins or "*"
 ```bash
 PDM_CONFIG=pdm.yaml go run ./cmd/parametron-pdm
 # Equivalent env overrides (flags override env/file):
-# PDM_ADDR, PDM_DATA_DIR, PDM_DEPLOYMENT_MODE,
+# PDM_ADDR, PDM_DATA_DIR, PDM_BACKUP_DIR, PDM_DEPLOYMENT_MODE,
 # PDM_BOOTSTRAP_TOKEN_FILE / PDM_BOOTSTRAP_TOKEN,
 # PDM_RUNNER_TOKEN_FILE / PDM_RUNNER_TOKEN,
 # PDM_PRESIGN_KEY_FILE, PDM_NOTIFICATION_KEY_FILE,

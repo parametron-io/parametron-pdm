@@ -192,7 +192,7 @@ func TestSaveCreatesCommitWithAuthorAndHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read server.yaml: %v", err)
 	}
-	wantYAML := "version: 1\ncompany:\n  name: Acme Machinery\n  logo: logo.png\n  time_zone: Europe/Istanbul\ndefaults:\n  project:\n    approvals: 2\n    storage_limit_gb: 20\n    max_repositories: 50\n    visibility: private\n    ask_again: true\n  user:\n    role: member\n    max_projects: 5\n    min_password_length: 8\n    session_hours: 12\n    change_temporary_password: true\n  repository:\n    visibility: project\n    main_branch: main\n    max_file_mb: 500\n    delete_merged_branch: true\n"
+	wantYAML := "version: 1\ncompany:\n  name: Acme Machinery\n  logo: logo.png\n  time_zone: Europe/Istanbul\ndefaults:\n  project:\n    approvals: 2\n    storage_limit_gb: 20\n    max_repositories: 50\n    visibility: private\n    ask_again: true\n  user:\n    role: member\n    max_projects: 5\n    min_password_length: 8\n    session_hours: 12\n    change_temporary_password: true\n  repository:\n    visibility: project\n    main_branch: main\n    max_file_mb: 500\n    delete_merged_branch: true\ntasks:\n  backup:\n    every: never\n    at: \"02:30\"\n    keep: 7\n  check_files:\n    every: never\n    at: \"03:00\"\n  clear_notifications:\n    every: never\n    at: \"04:00\"\n"
 	if string(content) != wantYAML {
 		t.Fatalf("server.yaml = %q, want %q", string(content), wantYAML)
 	}

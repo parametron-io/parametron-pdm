@@ -228,7 +228,9 @@ for adapter behavior and migration steps.
   `PDM_S3_SECRET_ACCESS_KEY_FILE` / `PDM_S3_SESSION_TOKEN_FILE`, and
   `PDM_SMTP_PASSWORD_FILE`.
 - Configure the image with `PDM_ADDR` (default `:8080`), `PDM_DATA_DIR`
-  (default `/data`), and other existing `PDM_*` variables from the
+  (default `/data`), optional `PDM_BACKUP_DIR` (must be outside the data
+  folder; `/backups` is pre-created with UID/GID 10001), and other existing
+  `PDM_*` variables from the
   [Local Development](local-development.md) and
   [Production Operations Runbook](production-operations-runbook.md) references.
 - `parametron-runner` runs separately (its own process/container with the
@@ -345,3 +347,17 @@ S3 direct transfer, and `storage_unreachable` checks. The server image smoke
 check still verifies non-root UID `10001`, `/healthz` version, `/readyz`,
 `/data` persistence across container recreation, `backup` create/verify, and
 clean `SIGTERM` shutdown.
+
+
+## Backups volume
+
+The image creates `/backups` owned by UID/GID 10001 (without setting
+`PDM_BACKUP_DIR`, so a bare image run keeps backups unavailable).
+`compose.yaml` sets `PDM_BACKUP_DIR=/backups` and mounts the second named volume
+`parametron-pdm-backups:/backups` so backup folders survive container
+recreation and can be copied off the host. A backup on the same disk does not
+protect against disk failure; copy the volume/folder to another computer (see
+[docs/development/backup-restore-runbook.md]). To disable server backups, unset
+`PDM_BACKUP_DIR`; the server keeps working with the backup task
+`unavailable: no_backup_folder`. See
+[Backup and Restore Runbook](backup-restore-runbook.md).
