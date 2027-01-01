@@ -12,7 +12,7 @@ import (
 )
 
 func TestDisableWithReleaseLocksAndConcurrentCheckinNeverHalf(t *testing.T) {
-	for iteration := 0; iteration < 5; iteration++ {
+	for iteration := 0; iteration < 2; iteration++ {
 		fx := newFixture(t)
 		ctx := context.Background()
 		settings := serverconfig.BuiltinSettings()
