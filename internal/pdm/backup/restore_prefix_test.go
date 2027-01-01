@@ -30,8 +30,8 @@ func TestVerifyAndRestoreAcceptExactMigrationPrefixAndNextStartMigrates(t *testi
 	if _, err := db.ExecContext(ctx, `
 		ALTER TABLE projects DROP COLUMN last_change_at;
 		ALTER TABLE repositories DROP COLUMN last_change_at;
-		ALTER TABLE repositories DROP COLUMN size_git_bytes;
-		ALTER TABLE repositories DROP COLUMN size_bytes;
+		ALTER TABLE repositories DROP COLUMN size_measure_mark;
+		ALTER TABLE repositories DROP COLUMN git_size_bytes;
 		ALTER TABLE users DROP COLUMN last_sign_in_at;
 		ALTER TABLE users DROP COLUMN must_change_password;
 		ALTER TABLE users DROP COLUMN project_limit_own;

@@ -143,7 +143,6 @@ type ReleaseWorkItemParams struct {
 	ClosedAt                 string
 	UpdatedAt                time.Time
 	Objects                  []CheckinObject
-	GitSizeBytes             int64
 	ActorID                  int64
 	Origin                   audit.Origin
 	IPAddress                string
@@ -206,7 +205,7 @@ func (s *Store) ReleaseWorkItem(ctx context.Context, params ReleaseWorkItemParam
 			return fmt.Errorf("insert release lfs object: %w", err)
 		}
 	}
-	if err := updateRepositorySizeTx(ctx, tx, params.RepoID, params.GitSizeBytes, true, updatedAt); err != nil {
+	if err := markRepositoryForSizeMeasurementTx(ctx, tx, params.RepoID, true, updatedAt); err != nil {
 		return err
 	}
 	metadata := map[string]any{

@@ -841,12 +841,14 @@ paths:
       summary: Admin project detail with approvals, repository list, and checked-out users
       description: |-
         Admin only. Same project summary fields plus effective approvals and
-        ask_again as currently counted, and repository_list. size_bytes counts
-        what is stored for the repository: reachable Git object content plus
-        deduplicated durable file storage. A file shared by two repositories
-        counts in both, so the sum of repository sizes can be larger than the
-        project. Repository sizes are stored and updated on check-in, merge,
-        branch deletion, fork, and repository deletion.
+        ask_again as currently counted, and repository_list. size_bytes combines
+        stored Git disk usage (git rev-list --disk-usage --objects --all, measured
+        by a background worker after check-in/merge/fork/branch-deletion marks)
+        with the repository's deduplicated durable file-storage bytes summed with
+        SQL for this project's repositories only (attachments, job results,
+        records, and other files are reflected immediately). A file shared by two
+        repositories counts in both, so the sum of repository sizes can be larger
+        than the project.
       responses:
         "200":
           description: Admin project detail
@@ -6990,8 +6992,11 @@ components:
           minimum: 0
     AdminProjectCheckedOut:
       type: object
-      required: [user, since, disabled]
+      required: [user_id, user, since, disabled]
       properties:
+        user_id:
+          type: integer
+          description: User id accepted by the repository lock release endpoint
         user:
           type: string
           description: Username of the lock owner
@@ -7015,9 +7020,10 @@ components:
           type: integer
           minimum: 0
           description: |-
-            Stored repository size: reachable Git object content plus deduplicated
-            durable file storage. A file shared by two repositories counts in both,
-            so the sum can be larger than the project.
+            Repository size: stored Git disk usage (git rev-list --disk-usage
+            --objects --all) plus deduplicated durable file storage computed with
+            SQL for this project's repositories. A file shared by two repositories
+            counts in both, so the sum can be larger than the project.
         visibility:
           type: string
           enum: [private, internal, public]

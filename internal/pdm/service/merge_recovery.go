@@ -216,10 +216,6 @@ func (s *Service) finalizeMergeIntent(
 	if err := callHook("after_source_delete"); err != nil {
 		return model.WorkItem{}, err
 	}
-	mergeGitSize, err := gitstore.ReachableObjectSize(ctx, repoDir)
-	if err != nil {
-		return model.WorkItem{}, model.NewError("storage_failed", "measure repository size failed")
-	}
 
 	// 2. Mark the PR released exactly once.
 	pr, err := s.store.GetWorkItemByNumber(ctx, repo.ID, intent.WorkItemNumber)
@@ -230,7 +226,7 @@ func (s *Service) finalizeMergeIntent(
 	case "open":
 		if err := s.store.ReleaseWorkItem(ctx, store.ReleaseWorkItemParams{
 			WorkItemID: pr.ID, RepoID: repo.ID, Number: pr.Number, HeadSHA: intent.SourceHeadSHA,
-			ClosedAt: intent.MergedAt, UpdatedAt: mergedAt, Objects: objects, GitSizeBytes: mergeGitSize,
+			ClosedAt: intent.MergedAt, UpdatedAt: mergedAt, Objects: objects,
 			ActorID: intent.ActorID, Origin: auditOrigin(intent.Origin), IPAddress: intent.IPAddress,
 			ConflictResolution: intent.ConflictResolution, MergeCommitSHA: intent.MergeCommitSHA,
 			TargetBranch: intent.TargetBranch, SourceBranch: intent.SourceBranch,

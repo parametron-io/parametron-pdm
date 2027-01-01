@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -71,7 +72,12 @@ type AdminReleaseRepositoryLocksInput struct {
 	UserID int64 `json:"user_id"`
 }
 
-func (s *Service) repositoryGitSize(ctx context.Context, repoID int64) (int64, error) {
+const (
+	gitSizeWorkerPollInterval = 500 * time.Millisecond
+	gitSizeFailureRetryDelay  = time.Second
+)
+
+func (s *Service) measureRepositoryDiskUsage(ctx context.Context, repoID int64) (int64, error) {
 	repoDir := gitstore.BarePath(s.gitRoot, repoID)
 	if _, err := os.Stat(repoDir); err != nil {
 		if os.IsNotExist(err) {
@@ -79,50 +85,101 @@ func (s *Service) repositoryGitSize(ctx context.Context, repoID int64) (int64, e
 		}
 		return 0, err
 	}
-	return gitstore.ReachableObjectSize(ctx, repoDir)
+	return gitstore.RepositoryDiskUsage(ctx, repoDir)
 }
 
-func (s *Service) syncRepositorySize(ctx context.Context, repoID int64, gitSize int64, touchChange bool, now time.Time) error {
-	if err := s.store.UpdateRepositorySize(ctx, repoID, gitSize, touchChange, now); err != nil {
-		return model.NewError("storage_failed", "update repository size failed")
+// MeasureMarkedRepositories runs one synchronous pass over marked
+// repositories. Failures are logged and leave the repository marked.
+func (s *Service) MeasureMarkedRepositories(ctx context.Context) error {
+	if s.store == nil {
+		return nil
+	}
+	repos, err := s.store.ListMarkedRepositories(ctx)
+	if err != nil {
+		slog.Warn("list repositories needing size measurement failed", "error", err)
+		return err
+	}
+	for _, repo := range repos {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		size, measureErr := s.measureRepositoryDiskUsage(ctx, repo.ID)
+		if measureErr != nil {
+			slog.Warn("repository git size measurement failed", "repo_id", repo.ID, "error", measureErr)
+			continue
+		}
+		if _, storeErr := s.store.StoreRepositoryGitSize(ctx, repo.ID, size, repo.Mark); storeErr != nil {
+			slog.Warn("store repository git size failed", "repo_id", repo.ID, "error", storeErr)
+		}
 	}
 	return nil
 }
 
-func (s *Service) refreshRepositorySize(ctx context.Context, repoID int64, touchChange bool, now time.Time) error {
-	gitSize, err := s.repositoryGitSize(ctx, repoID)
-	if err != nil {
-		return model.NewError("storage_failed", "measure repository size failed")
-	}
-	return s.syncRepositorySize(ctx, repoID, gitSize, touchChange, now)
+// StartGitSizeWorker starts the single background worker that measures marked
+// repositories one after another, including repositories marked by a previous
+// process before startup.
+func (s *Service) StartGitSizeWorker(ctx context.Context) {
+	s.gitSizeWorkerWG.Add(1)
+	go func() {
+		defer s.gitSizeWorkerWG.Done()
+		s.runGitSizeWorker(ctx)
+	}()
 }
 
-func (s *Service) backfillRepositorySizes() int64 {
+// WaitGitSizeWorker waits until the background measurement worker exits.
+func (s *Service) WaitGitSizeWorker() {
+	s.gitSizeWorkerWG.Wait()
+}
+
+func (s *Service) runGitSizeWorker(ctx context.Context) {
 	if s.store == nil {
-		return 0
+		return
 	}
-	ctx := context.Background()
-	ids, err := s.store.RepositoryIDsNeedingGitSize(ctx)
-	if err != nil || len(ids) == 0 {
-		return 0
+	retryAfter := map[int64]time.Time{}
+	for {
+		repos, err := s.store.ListMarkedRepositories(ctx)
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Warn("list repositories needing size measurement failed", "error", err)
+			}
+		} else {
+			for _, repo := range repos {
+				if ctx.Err() != nil {
+					return
+				}
+				if until, ok := retryAfter[repo.ID]; ok && time.Now().UTC().Before(until) {
+					continue
+				}
+				size, measureErr := s.measureRepositoryDiskUsage(ctx, repo.ID)
+				if measureErr != nil {
+					if ctx.Err() == nil {
+						slog.Warn("repository git size measurement failed", "repo_id", repo.ID, "error", measureErr)
+					}
+					retryAfter[repo.ID] = time.Now().UTC().Add(gitSizeFailureRetryDelay)
+					continue
+				}
+				stored, storeErr := s.store.StoreRepositoryGitSize(ctx, repo.ID, size, repo.Mark)
+				if storeErr != nil {
+					if ctx.Err() == nil {
+						slog.Warn("store repository git size failed", "repo_id", repo.ID, "error", storeErr)
+					}
+					retryAfter[repo.ID] = time.Now().UTC().Add(gitSizeFailureRetryDelay)
+					continue
+				}
+				if !stored {
+					// A change arrived while measuring; measure again later.
+					retryAfter[repo.ID] = time.Now().UTC().Add(gitSizeWorkerPollInterval)
+					continue
+				}
+				delete(retryAfter, repo.ID)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(gitSizeWorkerPollInterval):
+		}
 	}
-	var measured int64
-	for _, id := range ids {
-		repoDir := gitstore.BarePath(s.gitRoot, id)
-		if _, statErr := os.Stat(repoDir); statErr != nil {
-			continue
-		}
-		size, sizeErr := gitstore.ReachableObjectSize(ctx, repoDir)
-		if sizeErr != nil {
-			continue
-		}
-		if err := s.store.BackfillRepositorySize(ctx, id, size); err != nil {
-			continue
-		}
-		measured++
-	}
-	_ = s.store.MarkMissingGitSizesZero(ctx)
-	return measured
 }
 
 // ListAdminProjects returns admin project summaries sorted by name with total.

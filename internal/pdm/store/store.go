@@ -103,7 +103,7 @@ func (s *Store) GetUserByUsername(ctx context.Context, username string) (model.U
 }
 
 const projectColumns = `id, slug, name, description, owner_id, visibility, config_repo_id, degraded_policy, storage_quota_bytes, max_repositories, archived_at, deleted_at, created_at, last_change_at`
-const repositoryColumns = `id, project_id, slug, name, description, default_branch, visibility, visibility_follows_project, max_file_bytes, delete_merged_branch, is_config_repo, forked_from_repo_id, forked_from_label, forked_from_sha, forked_from_source_deleted_at, archived_at, deleted_at, created_at, size_bytes, last_change_at`
+const repositoryColumns = `id, project_id, slug, name, description, default_branch, visibility, visibility_follows_project, max_file_bytes, delete_merged_branch, is_config_repo, forked_from_repo_id, forked_from_label, forked_from_sha, forked_from_source_deleted_at, archived_at, deleted_at, created_at, last_change_at`
 
 // CreateProjectParams carries the validated inputs for one project.
 type CreateProjectParams struct {
@@ -439,8 +439,8 @@ func (s *Store) CreateRepository(
 		maxFileArg = *params.MaxFileBytes
 	}
 	result, err := tx.ExecContext(ctx,
-		`INSERT INTO repositories (project_id, slug, name, description, default_branch, visibility, visibility_follows_project, max_file_bytes, delete_merged_branch, is_config_repo, size_git_bytes, created_at, last_change_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+		`INSERT INTO repositories (project_id, slug, name, description, default_branch, visibility, visibility_follows_project, max_file_bytes, delete_merged_branch, is_config_repo, size_measure_mark, created_at, last_change_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
 		projectID, params.Slug, repoName, repoDescription, params.DefaultBranch, string(params.Visibility), followsProject, maxFileArg, deleteMerged, isConfigRepo, createdAt, createdAt,
 	)
 	if err != nil {
@@ -454,8 +454,12 @@ func (s *Store) CreateRepository(
 		return model.Repository{}, fmt.Errorf("resolve repository id: %w", err)
 	}
 	if params.IsConfigRepo {
-		if _, err := tx.ExecContext(ctx, `UPDATE projects SET config_repo_id = ? WHERE id = ?`, id, projectID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE projects SET config_repo_id = ?, last_change_at = ? WHERE id = ?`, id, formatTimestamp(now), projectID); err != nil {
 			return model.Repository{}, fmt.Errorf("link project config repository: %w", err)
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `UPDATE projects SET last_change_at = ? WHERE id = ?`, formatTimestamp(now), projectID); err != nil {
+			return model.Repository{}, fmt.Errorf("update project last change: %w", err)
 		}
 	}
 
@@ -511,7 +515,7 @@ func (s *Store) GetRepositoryBySlug(ctx context.Context, projectSlug, repoSlug s
 		`SELECT r.id, r.project_id, r.slug, r.name, r.description, r.default_branch, r.visibility,
 		        r.visibility_follows_project, r.max_file_bytes, r.delete_merged_branch, r.is_config_repo,
 		        r.forked_from_repo_id, r.forked_from_label, r.forked_from_sha, r.forked_from_source_deleted_at,
-		        r.archived_at, r.deleted_at, r.created_at, r.size_bytes, r.last_change_at
+		        r.archived_at, r.deleted_at, r.created_at, r.last_change_at
 		 FROM repositories r
 		 JOIN projects p ON p.id = r.project_id
 		 WHERE p.slug = ? AND r.slug = ? AND p.deleted_at IS NULL AND r.deleted_at IS NULL`, projectSlug, repoSlug,
@@ -536,7 +540,7 @@ func (s *Store) ListRepositories(ctx context.Context, projectSlug string) ([]mod
 		`SELECT r.id, r.project_id, r.slug, r.name, r.description, r.default_branch, r.visibility,
 		        r.visibility_follows_project, r.max_file_bytes, r.delete_merged_branch, r.is_config_repo,
 		        r.forked_from_repo_id, r.forked_from_label, r.forked_from_sha, r.forked_from_source_deleted_at,
-		        r.archived_at, r.deleted_at, r.created_at, r.size_bytes, r.last_change_at
+		        r.archived_at, r.deleted_at, r.created_at, r.last_change_at
 		 FROM repositories r
 		 JOIN projects p ON p.id = r.project_id
 		 WHERE p.slug = ? AND p.deleted_at IS NULL AND r.deleted_at IS NULL
@@ -641,7 +645,6 @@ func scanRepository(row scanner) (model.Repository, error) {
 		&archivedAt,
 		&deletedAt,
 		&repository.CreatedAt,
-		&repository.SizeBytes,
 		&lastChangeAt,
 	); err != nil {
 		return model.Repository{}, err

@@ -49,8 +49,15 @@ func newFixture(t *testing.T) fixture {
 	objRoot := filepath.Join(dataDir, "objects")
 	objects := objstore.NewLocal(objRoot)
 	presigner := objstore.NewPresigner([]byte("0123456789abcdef0123456789abcdef"), objstore.DefaultPresignTTL)
+	svc := service.New(st, gitRoot, objects, presigner)
+	workerCtx, cancelWorker := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancelWorker()
+		svc.WaitGitSizeWorker()
+	})
+	svc.StartGitSizeWorker(workerCtx)
 	return fixture{
-		service:   service.New(st, gitRoot, objects, presigner),
+		service:   svc,
 		store:     st,
 		db:        db,
 		user:      user,

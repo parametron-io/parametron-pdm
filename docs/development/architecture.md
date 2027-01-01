@@ -132,16 +132,17 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   [ADR 0065](../decisions/0065-server-settings-http.md),
   [ADR 0066](../decisions/0066-repository-defaults-and-settings.md) and
   [Server-Wide Settings](server-settings.md).
-- Migration 0028 adds stored repository `size_bytes` (Git reachable object size
-  plus deduplicated durable file-storage bytes), `last_change_at` on projects
-  and repositories, and internal Git-size backfill state. Admin-only
-  `/api/v1/admin/projects` endpoints provide name-sorted project inventory
-  with owner/limits/storage/blocked-repository counts, per-repository details
-  and checked-out users, transactional PATCH of name/visibility/owner/limits
-  with active-owner checks, and per-repository release of a user's locks.
-  `size_bytes` is updated in check-in/merge transactions and on branch/repo
-  deletion; pre-update data is backfilled. See [Admin
-  Projects](admin-projects.md).
+- Migration 0028 adds stored Git disk usage (`git_size_bytes`), a pending
+  measurement mark counter (`size_measure_mark`), and `last_change_at` on
+  projects and repositories. Admin-only `/api/v1/admin/projects` endpoints
+  provide name-sorted project inventory with owner/limits/storage/blocked-
+  repository counts (page-scoped SQL file usage), per-repository details with
+  SQL file storage + stored Git disk usage and checked-out users (user_id,
+  user, since, disabled), transactional PATCH of name/visibility/owner/limits
+  with active-owner checks, and per-repository release of a user's locks. A
+  background worker measures marked repositories with `git rev-list
+  --disk-usage --objects --all`; mutations only mark in existing transactions
+  and failures retry later. See [Admin Projects](admin-projects.md).
 - Migration 0027 adds `users.last_sign_in_at` and
   `users.must_change_password`; admin-only `/api/v1/admin/users` routes expose
   account summaries/details, create with optional temporary-password email,

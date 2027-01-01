@@ -58,6 +58,7 @@ type Service struct {
 	storageTestActive bool
 	emailTestActive   bool
 	storageOpCh       chan struct{}
+	gitSizeWorkerWG   sync.WaitGroup
 
 	// mergeCrashHook is a test-only seam used to simulate process crashes at
 	// deterministic merge stages. Production code leaves it nil.
@@ -153,7 +154,6 @@ func NewWithObjectURLSignerAndNotificationKeyring(st *store.Store, gitRoot strin
 	}
 	svc.storageOpCh <- struct{}{}
 	svc.restoreEmailLastSentAt()
-	svc.backfillRepositorySizes()
 	return svc
 }
 

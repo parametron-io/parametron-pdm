@@ -1120,6 +1120,7 @@ type AdminProjectList struct {
 
 // AdminProjectCheckedOut is one active checked-out user on a repository.
 type AdminProjectCheckedOut struct {
+	UserID   int64  `json:"user_id"`
 	User     string `json:"user"`
 	Since    string `json:"since"`
 	Disabled bool   `json:"disabled"`
@@ -1378,7 +1379,6 @@ type Repository struct {
 	DeletedAt                 *string    `json:"deletedAt,omitempty"`
 	CreatedAt                 string     `json:"createdAt"`
 
-	SizeBytes    int64  `json:"-"`
 	LastChangeAt string `json:"-"`
 }
 

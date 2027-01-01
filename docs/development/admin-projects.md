@@ -21,7 +21,7 @@ All endpoints are admin-only: non-admin users (including project owners) get
   effective `approvals` and `ask_again`, and `repository_list`: `id`, `slug`,
   `name`, `size_bytes`, `visibility`, `visibility_follows_project`,
   `max_file_bytes`, `delete_merged_branch`, `archived`, `last_change_at`,
-  `checked_out` (`user`, `since`, `disabled`).
+  `checked_out` (`user_id`, `user`, `since`, `disabled`).
 - `PATCH /api/v1/admin/projects/{project}` — each optional: `name`,
   `visibility`, `owner_id`, `storage_limit_bytes`, `max_repositories` (both
   limits accept `null` for no limit). All fields apply in one transaction.
@@ -41,20 +41,28 @@ All endpoints are admin-only: non-admin users (including project owners) get
 
 - `storage_used_bytes` and `storage_limit_bytes` are project durable
   file-storage usage (deduplicated, excluding `.parametron` and deleted
-  repositories) and quota. Lists compute usage with SQL aggregates only; no Git
-  or object-storage call happens per row.
-- `size_bytes` counts what is stored for that repository: reachable Git object
-  content plus deduplicated durable file storage. A file shared by two
-  repositories counts in both, so the sum of repository sizes can be larger than
-  the project. Sizes are stored and updated on check-in, merge, branch deletion,
-  fork, and repository deletion; pre-update data is backfilled by migration and
-  startup Git measurement.
-- `last_change_at` is the last check-in, merge, or project/repository settings
-  change.
+  repositories) and quota. Lists sum files only for the projects on the requested
+  page using SQL; no Git or object-storage call happens per row.
+- `size_bytes` combines stored Git disk usage (`git rev-list --disk-usage
+  --objects --all`) with the repository's deduplicated durable file-storage
+  bytes summed with SQL for this project's repositories only. Attachments, job
+  result artifacts, records, and other file storage are reflected immediately.
+  A shared file counts in each repository, so the sum can exceed project usage.
+  Check-in, merge, fork, and branch deletion only mark the repository in their
+  transaction; a single background worker measures marked repositories one after
+  another (also after startup/update), stores the Git size, and clears the mark
+  only if no new change arrived during measurement. Failures log a warning and
+  leave the mark for retry later without failing or slowing mutations; the last
+  known Git size stays until the next successful measurement.
+- `last_change_at` is the last check-in, merge, project/repository settings
+  change, or new repository/fork.
 
 ## Verification
 
-A 500-project × 10-repository list test proves the admin project list answers in
-well under one second using stored/aggregated data. Transaction tests cover
-ownership transfer versus concurrent deactivation and lock release versus
-concurrent check-in.
+A 500-project × 10-repository × 100-file list test with a page of 50 proves the
+admin project list answers well under one second using SQL aggregation for only
+the page's projects. Transaction tests cover ownership transfer versus
+concurrent deactivation, lock release versus concurrent check-in, measurement
+failures not blocking check-in/merge/branch deletion and retrying later, mark
+counter behavior during measurement, immediate attachment/job-result size
+changes, and startup measurement retries.

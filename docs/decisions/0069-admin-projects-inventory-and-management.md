@@ -13,15 +13,23 @@ contract with Studio.
 
 ## Decision
 
-- Migration 0028 adds `projects.last_change_at`, `repositories.size_bytes`,
-  `repositories.size_git_bytes` (internal backfill marker), and
-  `repositories.last_change_at`. Existing repositories get their deduplicated
-  durable file-storage size and last relevant audit timestamp backfilled;
-  existing projects get their latest relevant project/repo audit timestamp
-  (falling back to `created_at`). Service startup backfills Git reachable object
-  size for repositories whose Git measurement is still missing (`size_git_bytes
-  IS NULL`) by checking the local bare repository path; repositories without a
-  local Git directory are marked zero without invoking Git.
+- Migration 0028 adds `projects.last_change_at`, `repositories.git_size_bytes`
+  (stored Git disk usage), `repositories.size_measure_mark` (pending
+  measurement counter), and `repositories.last_change_at`. Existing
+  repositories start marked for one background measurement; existing
+  repositories/projects get last relevant audit timestamp backfill (falling back
+  to `created_at`). File-storage bytes are not stored.
+- Check-in finalize, merge release, and fork mark the repository
+  (`size_measure_mark` increment) in their existing transactions; branch
+  deletion records `repo.branch_deleted` audit and marks in one transaction.
+  A single background worker measures marked repositories one after another
+  with `git rev-list --disk-usage --objects --all`, including repositories
+  marked before startup. A measurement writes `git_size_bytes` and clears the
+  mark only when the observed mark counter is unchanged; a change during
+  measurement keeps its mark for a later pass. Failures log a warning and leave
+  the repository marked for retry later, never failing or slowing check-in,
+  merge, fork, or branch deletion. The last known Git size stays visible until
+  the next successful measurement.
 - `GET /api/v1/admin/projects?limit&offset` is admin-only, sorted by name, with
   `total`, archived projects included. Each row exposes `id`, `slug`, `name`,
   `owner {id, username, disabled}`, `visibility`, `archived`, `repositories`
@@ -29,21 +37,20 @@ contract with Studio.
   `storage_limit_bytes`, `last_change_at`, and `blocked_repositories`
   (repositories with active locks owned by a deactivated user). Project
   `storage_used_bytes` is the existing deduplicated durable file-storage usage
-  (excluding `.parametron` and deleted repositories); the list is computed with
-  SQL aggregates and never performs a Git or object-storage call per row.
+  (excluding `.parametron` and deleted repositories) and is summed with SQL only
+  for the projects on the requested page; the list never performs a Git or
+  object-storage call per row.
 - `GET /api/v1/admin/projects/{project}` adds current effective `approvals` and
   `ask_again` plus `repository_list` with repository id/slug/name/`size_bytes`/
   visibility/following/file limit/branch cleanup/archived/`last_change_at` and
-  `checked_out` active locks grouped by user (`user`, `since`, `disabled`).
-  `size_bytes` is stored on the repository: Git reachable object content size
-  (commits, trees, blobs, each object once across refs) plus deduplicated
-  durable file-storage bytes for that repository. Shared files count in each
+  `checked_out` active locks grouped by user (`user_id`, `user`, `since`,
+  `disabled`). `size_bytes` combines stored `git_size_bytes` with the
+  repository's deduplicated durable file-storage bytes summed with SQL for this
+  project's repositories only (attachments, job result artifacts, records, and
+  other file storage are reflected immediately). A shared file counts in each
   repository, so the sum of repository sizes can exceed project usage.
-  `size_bytes` is updated in the check-in finalize and merge release
-  transactions using Git size measured after the ref update, on branch deletion,
-  and after fork; repository deletion removes the repository from project
-  counts/usage. `last_change_at` updates on check-in, merge, and project/repository
-  settings changes.
+  `last_change_at` updates on check-in, merge, project/repository settings, and
+  creating a repository or fork.
 - `PATCH /api/v1/admin/projects/{project}` accepts optional `name`,
   `visibility`, `owner_id`, `storage_limit_bytes`, and `max_repositories` (both
   limits accept `null` for no limit) and applies every field in one transaction.
@@ -73,11 +80,12 @@ contract with Studio.
 
 ## Consequences
 
-- Admin project lists stay fast independent of repository count and never touch
-  Git or object storage per row.
-- Sizes remain consistent after check-ins, merges, branch/repository deletion,
-  and for migrated pre-update data, with backfill cost bounded to existing
-  repositories that have a local Git directory.
+- Sizes and project last_change_at remain consistent after check-ins, merges,
+  branch/repository deletion, and for migrated pre-update data, with Git
+  measurement isolated in a background worker and file storage counted live.
+- Admin project lists stay fast with files in repositories because page usage
+  aggregates only page project ids; 500 projects × 10 repositories × 100 files
+  with a page of 50 answers well under one second.
 - Ownership transfers and deactivation are serialized atomically; lock release
   cannot leave a partial check-in state.
 
@@ -87,5 +95,8 @@ contract with Studio.
   and unauthenticated requests, visibility ceiling rollback, ownership transfer
   with immediate permission changes, disabled/server-account owners, concurrent
   owner update vs deactivation, lock release and concurrent check-in invariants,
-  check-in/merge/branch-delete/repository-delete sizes, Git backfill for
-  pre-update rows, and the 500×10 list timing test.
+  check-in/merge/branch-deletion succeeding and auditing while measurement fails,
+  retry after a failed first measurement on next start, mark counter preserved
+  across changes during measurement, immediate attachment/job-result size
+  changes, last_change_at on new repository/fork, storage backfill, and the
+  500×10×100 page-50 list timing test.

@@ -13,59 +13,20 @@ import (
 	"parametron/internal/pdm/model"
 )
 
-const repoDurableSizeUnion = `
-	SELECT l.sha256 AS sha256, l.size_bytes AS size_bytes
-	FROM lfs_objects l WHERE l.repo_id = %d
-	UNION ALL
-	SELECT a.sha256 AS sha256, a.size_bytes AS size_bytes
-	FROM artifacts a WHERE a.repo_id = %d
-	UNION ALL
-	SELECT p.manifest_sha256 AS sha256, length(CAST(p.manifest_json AS BLOB)) AS size_bytes
-	FROM record_packages p WHERE p.repo_id = %d
-	UNION ALL
-	SELECT n.payload_sha256 AS sha256, length(CAST(n.payload_json AS BLOB)) AS size_bytes
-	FROM normalized_records n WHERE n.repo_id = %d
-	UNION ALL
-	SELECT e.sha256 AS sha256, e.size_bytes AS size_bytes
-	FROM record_package_raw_evidence e WHERE e.repo_id = %d
-	UNION ALL
-	SELECT f.sha256 AS sha256, f.size_bytes AS size_bytes
-	FROM record_package_artifact_files f JOIN record_packages p ON p.id = f.package_id
-	WHERE p.repo_id = %d
-	UNION ALL
-	SELECT w.sha256 AS sha256, w.size_bytes AS size_bytes
-	FROM work_item_attachments w WHERE w.repo_id = %d`
-
-func repositoryFileStorageBytesWith(ctx context.Context, q quotaQueryer, repoID int64) (int64, error) {
-	union := fmt.Sprintf(repoDurableSizeUnion, repoID, repoID, repoID, repoID, repoID, repoID, repoID)
-	query := `SELECT COALESCE(SUM(size_bytes), 0) FROM (
-		SELECT sha256, MAX(size_bytes) AS size_bytes FROM (` + union + `) GROUP BY sha256
-	)`
-	var total int64
-	if err := q.QueryRowContext(ctx, query).Scan(&total); err != nil {
-		return 0, fmt.Errorf("sum repository file storage size: %w", err)
-	}
-	return total, nil
-}
-
-func updateRepositorySizeTx(ctx context.Context, tx *sql.Tx, repoID, gitSize int64, touchChange bool, changeAt string) error {
+func markRepositoryForSizeMeasurementTx(ctx context.Context, tx *sql.Tx, repoID int64, touchChange bool, changeAt string) error {
 	var projectID int64
 	if err := tx.QueryRowContext(ctx, `SELECT project_id FROM repositories WHERE id = ?`, repoID).Scan(&projectID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return model.ErrNotFound
 		}
-		return fmt.Errorf("load repository for size update: %w", err)
-	}
-	fileSize, err := repositoryFileStorageBytesWith(ctx, tx, repoID)
-	if err != nil {
-		return err
+		return fmt.Errorf("load repository for size mark: %w", err)
 	}
 	if touchChange {
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE repositories SET size_bytes = ?, size_git_bytes = ?, last_change_at = ? WHERE id = ?`,
-			fileSize+gitSize, gitSize, changeAt, repoID,
+			`UPDATE repositories SET size_measure_mark = size_measure_mark + 1, last_change_at = ? WHERE id = ?`,
+			changeAt, repoID,
 		); err != nil {
-			return fmt.Errorf("update repository size and change time: %w", err)
+			return fmt.Errorf("mark repository size and change time: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE projects SET last_change_at = ? WHERE id = ?`, changeAt, projectID); err != nil {
 			return fmt.Errorf("update project last change: %w", err)
@@ -73,129 +34,139 @@ func updateRepositorySizeTx(ctx context.Context, tx *sql.Tx, repoID, gitSize int
 		return nil
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE repositories SET size_bytes = ?, size_git_bytes = ? WHERE id = ?`,
-		fileSize+gitSize, gitSize, repoID,
+		`UPDATE repositories SET size_measure_mark = size_measure_mark + 1 WHERE id = ?`, repoID,
 	); err != nil {
-		return fmt.Errorf("update repository size: %w", err)
+		return fmt.Errorf("mark repository size: %w", err)
 	}
 	return nil
 }
 
-// UpdateRepositorySize recalculates stored repository file size and combines it
-// with the supplied reachable Git object size. touchChange also updates the
-// repository and project last_change_at timestamps.
-func (s *Store) UpdateRepositorySize(ctx context.Context, repoID, gitSize int64, touchChange bool, now time.Time) error {
-	if repoID <= 0 || gitSize < 0 {
-		return model.NewError("invalid_request", "repository id and git size are required")
-	}
-	if now.IsZero() {
-		now = timeNow()
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin repository size update: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := updateRepositorySizeTx(ctx, tx, repoID, gitSize, touchChange, formatTimestamp(now)); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit repository size update: %w", err)
-	}
-	return nil
+// MarkedRepositorySize identifies a repository and the measurement mark value
+// observed before measuring.
+type MarkedRepositorySize struct {
+	ID   int64
+	Mark int64
 }
 
-// RepositoryIDsNeedingGitSize returns repositories whose Git size has not yet
-// been backfilled or set.
-func (s *Store) RepositoryIDsNeedingGitSize(ctx context.Context) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM repositories WHERE size_git_bytes IS NULL ORDER BY id ASC`)
+// ListMarkedRepositories returns repositories waiting for a background Git
+// disk-usage measurement in deterministic id order.
+func (s *Store) ListMarkedRepositories(ctx context.Context) ([]MarkedRepositorySize, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, size_measure_mark FROM repositories
+		 WHERE deleted_at IS NULL AND size_measure_mark > 0 ORDER BY id ASC`)
 	if err != nil {
-		return nil, fmt.Errorf("list repositories needing size backfill: %w", err)
+		return nil, fmt.Errorf("list marked repositories: %w", err)
 	}
 	defer rows.Close()
-	ids := []int64{}
+	repos := []MarkedRepositorySize{}
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan repository size backfill id: %w", err)
+		var entry MarkedRepositorySize
+		if err := rows.Scan(&entry.ID, &entry.Mark); err != nil {
+			return nil, fmt.Errorf("scan marked repository: %w", err)
 		}
-		ids = append(ids, id)
+		repos = append(repos, entry)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate repository size backfill ids: %w", err)
+		return nil, fmt.Errorf("iterate marked repositories: %w", err)
 	}
-	return ids, nil
+	return repos, nil
 }
 
-// BackfillRepositorySize stores the measured Git size and SQL-derived file
-// storage size for one repository without changing last_change_at.
-func (s *Store) BackfillRepositorySize(ctx context.Context, repoID, gitSize int64) error {
-	if repoID <= 0 || gitSize < 0 {
-		return model.NewError("invalid_request", "repository id and git size are required")
+// StoreRepositoryGitSize stores a measured Git disk usage and clears the
+// measurement mark only when the mark is still the observed value. A mark
+// added while measuring stays pending for a later measurement.
+func (s *Store) StoreRepositoryGitSize(ctx context.Context, repoID, gitSize, observedMark int64) (bool, error) {
+	if repoID <= 0 || gitSize < 0 || observedMark <= 0 {
+		return false, model.NewError("invalid_request", "repository id, git size, and observed mark are required")
+	}
+	result, err := s.db.ExecContext(ctx,
+		`UPDATE repositories SET git_size_bytes = ?, size_measure_mark = 0
+		 WHERE id = ? AND deleted_at IS NULL AND size_measure_mark = ?`, gitSize, repoID, observedMark)
+	if err != nil {
+		return false, fmt.Errorf("store repository git size: %w", err)
+	}
+	affected, _ := result.RowsAffected()
+	return affected > 0, nil
+}
+
+// RecordBranchDeletedAndMarkSize records the branch deletion audit event and
+// marks the repository for background size measurement in one transaction.
+func (s *Store) RecordBranchDeletedAndMarkSize(ctx context.Context, event audit.Event, repoID int64) error {
+	if repoID <= 0 {
+		return model.NewError("invalid_request", "repository id is required")
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("begin repository size backfill: %w", err)
+		return fmt.Errorf("begin branch delete record: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := updateRepositorySizeTx(ctx, tx, repoID, gitSize, false, ""); err != nil {
+	if err := audit.Record(ctx, tx, event); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE repositories SET size_measure_mark = size_measure_mark + 1 WHERE id = ?`, repoID); err != nil {
+		return fmt.Errorf("mark repository after branch deletion: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit repository size backfill: %w", err)
+		return fmt.Errorf("commit branch delete record: %w", err)
 	}
 	return nil
 }
 
-// MarkMissingGitSizesZero marks repositories without a local Git directory as
-// measured with zero Git bytes.
-func (s *Store) MarkMissingGitSizesZero(ctx context.Context) error {
-	if _, err := s.db.ExecContext(ctx, `UPDATE repositories SET size_git_bytes = 0 WHERE size_git_bytes IS NULL`); err != nil {
-		return fmt.Errorf("mark missing git sizes zero: %w", err)
+func durableProjectUsageMap(ctx context.Context, q quotaQueryer, projectIDs []int64) (map[int64]int64, error) {
+	usage := map[int64]int64{}
+	if len(projectIDs) == 0 {
+		return usage, nil
 	}
-	return nil
-}
-
-func durableProjectUsageMap(ctx context.Context, q quotaQueryer) (map[int64]int64, error) {
+	placeholders := make([]string, len(projectIDs))
+	for i := range projectIDs {
+		placeholders[i] = "?"
+	}
+	args := make([]any, 0, len(projectIDs)*7)
+	for clause := 0; clause < 7; clause++ {
+		for _, id := range projectIDs {
+			args = append(args, id)
+		}
+	}
+	inClause := strings.Join(placeholders, ",")
 	query := `SELECT project_id, SUM(size_bytes) FROM (
 		SELECT project_id, sha256, MAX(size_bytes) AS size_bytes FROM (
 			SELECT r.project_id AS project_id, l.sha256 AS sha256, l.size_bytes AS size_bytes
 			FROM lfs_objects l JOIN repositories r ON r.id = l.repo_id
-			WHERE r.is_config_repo = 0 AND r.deleted_at IS NULL
+			WHERE r.project_id IN (` + inClause + `) AND r.is_config_repo = 0 AND r.deleted_at IS NULL
 			UNION ALL
 			SELECT r.project_id AS project_id, a.sha256 AS sha256, a.size_bytes AS size_bytes
 			FROM artifacts a JOIN repositories r ON r.id = a.repo_id
-			WHERE r.is_config_repo = 0 AND r.deleted_at IS NULL
+			WHERE r.project_id IN (` + inClause + `) AND r.is_config_repo = 0 AND r.deleted_at IS NULL
 			UNION ALL
 			SELECT r.project_id AS project_id, p.manifest_sha256 AS sha256, length(CAST(p.manifest_json AS BLOB)) AS size_bytes
 			FROM record_packages p JOIN repositories r ON r.id = p.repo_id
-			WHERE r.is_config_repo = 0 AND r.deleted_at IS NULL
+			WHERE r.project_id IN (` + inClause + `) AND r.is_config_repo = 0 AND r.deleted_at IS NULL
 			UNION ALL
 			SELECT r.project_id AS project_id, n.payload_sha256 AS sha256, length(CAST(n.payload_json AS BLOB)) AS size_bytes
 			FROM normalized_records n JOIN repositories r ON r.id = n.repo_id
-			WHERE r.is_config_repo = 0 AND r.deleted_at IS NULL
+			WHERE r.project_id IN (` + inClause + `) AND r.is_config_repo = 0 AND r.deleted_at IS NULL
 			UNION ALL
 			SELECT r.project_id AS project_id, e.sha256 AS sha256, e.size_bytes AS size_bytes
 			FROM record_package_raw_evidence e JOIN repositories r ON r.id = e.repo_id
-			WHERE r.is_config_repo = 0 AND r.deleted_at IS NULL
+			WHERE r.project_id IN (` + inClause + `) AND r.is_config_repo = 0 AND r.deleted_at IS NULL
 			UNION ALL
 			SELECT r.project_id AS project_id, f.sha256 AS sha256, f.size_bytes AS size_bytes
 			FROM record_package_artifact_files f
 			JOIN record_packages p ON p.id = f.package_id
 			JOIN repositories r ON r.id = p.repo_id
-			WHERE r.is_config_repo = 0 AND r.deleted_at IS NULL
+			WHERE r.project_id IN (` + inClause + `) AND r.is_config_repo = 0 AND r.deleted_at IS NULL
 			UNION ALL
 			SELECT r.project_id AS project_id, w.sha256 AS sha256, w.size_bytes AS size_bytes
 			FROM work_item_attachments w JOIN repositories r ON r.id = w.repo_id
-			WHERE r.is_config_repo = 0 AND r.deleted_at IS NULL
+			WHERE r.project_id IN (` + inClause + `) AND r.is_config_repo = 0 AND r.deleted_at IS NULL
 		) GROUP BY project_id, sha256
 	) GROUP BY project_id`
-	rows, err := q.QueryContext(ctx, query)
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("load project durable storage usage: %w", err)
 	}
 	defer rows.Close()
-	usage := map[int64]int64{}
 	for rows.Next() {
 		var projectID, bytes int64
 		if err := rows.Scan(&projectID, &bytes); err != nil {
@@ -290,7 +261,11 @@ func (s *Store) ListAdminProjects(ctx context.Context, limit, offset int, now ti
 		return nil, 0, fmt.Errorf("iterate admin projects: %w", err)
 	}
 	rows.Close()
-	usage, err := durableProjectUsageMap(ctx, s.db)
+	pageIDs := make([]int64, len(projects))
+	for i := range projects {
+		pageIDs[i] = projects[i].ID
+	}
+	usage, err := durableProjectUsageMap(ctx, s.db, pageIDs)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -317,14 +292,18 @@ func (s *Store) GetAdminProjectDetail(ctx context.Context, projectSlug string, n
 		}
 		return model.AdminProjectDetail{}, fmt.Errorf("load admin project detail: %w", err)
 	}
-	fileUsage, err := repositoryProjectFileUsage(ctx, s.db, summary.ID)
+	fileUsage, err := repositoryFileUsageForProjectMap(ctx, s.db, summary.ID)
 	if err != nil {
 		return model.AdminProjectDetail{}, err
 	}
-	summary.StorageUsedBytes = fileUsage
+	projectUsage, err := durableProjectUsageMap(ctx, s.db, []int64{summary.ID})
+	if err != nil {
+		return model.AdminProjectDetail{}, err
+	}
+	summary.StorageUsedBytes = projectUsage[summary.ID]
 
 	repoRows, err := s.db.QueryContext(ctx,
-		`SELECT r.id, r.slug, r.name, r.size_bytes, r.visibility, r.visibility_follows_project,
+		`SELECT r.id, r.slug, r.name, r.git_size_bytes, r.visibility, r.visibility_follows_project,
 		        r.max_file_bytes, r.delete_merged_branch, r.archived_at, r.last_change_at
 		 FROM repositories r JOIN projects p ON p.id = r.project_id
 		 WHERE p.slug = ? AND p.deleted_at IS NULL AND r.deleted_at IS NULL
@@ -335,15 +314,17 @@ func (s *Store) GetAdminProjectDetail(ctx context.Context, projectSlug string, n
 	repositories := make([]model.AdminProjectRepository, 0)
 	for repoRows.Next() {
 		var repo model.AdminProjectRepository
+		var gitBytes int64
 		var visibility string
 		var follows, deleteMerged int
 		var maxFile sql.NullInt64
 		var archivedAt, lastChange sql.NullString
-		if err := repoRows.Scan(&repo.ID, &repo.Slug, &repo.Name, &repo.SizeBytes, &visibility,
+		if err := repoRows.Scan(&repo.ID, &repo.Slug, &repo.Name, &gitBytes, &visibility,
 			&follows, &maxFile, &deleteMerged, &archivedAt, &lastChange); err != nil {
 			repoRows.Close()
 			return model.AdminProjectDetail{}, fmt.Errorf("scan admin project repository: %w", err)
 		}
+		repo.SizeBytes = gitBytes + fileUsage[repo.ID]
 		repo.Visibility = model.Visibility(visibility)
 		repo.VisibilityFollowsProject = follows != 0
 		repo.DeleteMergedBranch = deleteMerged != 0
@@ -366,7 +347,7 @@ func (s *Store) GetAdminProjectDetail(ctx context.Context, projectSlug string, n
 	repoRows.Close()
 
 	lockRows, err := s.db.QueryContext(ctx,
-		`SELECT l.repo_id, u.username, MIN(l.created_at),
+		`SELECT l.repo_id, u.id, u.username, MIN(l.created_at),
 		        CASE WHEN u.disabled_at IS NOT NULL THEN 1 ELSE 0 END
 		 FROM file_locks l
 		 JOIN repositories r ON r.id = l.repo_id
@@ -374,7 +355,7 @@ func (s *Store) GetAdminProjectDetail(ctx context.Context, projectSlug string, n
 		 JOIN users u ON u.id = l.owner_id
 		 WHERE p.slug = ? AND p.deleted_at IS NULL AND r.deleted_at IS NULL
 		   AND (l.expires_at IS NULL OR l.expires_at = '' OR l.expires_at > ?)
-		 GROUP BY l.repo_id, l.owner_id, u.username
+		 GROUP BY l.repo_id, l.owner_id, u.id, u.username
 		 ORDER BY l.repo_id ASC, u.username ASC`, projectSlug, formatTimestamp(now))
 	if err != nil {
 		return model.AdminProjectDetail{}, fmt.Errorf("list admin project checked out: %w", err)
@@ -384,7 +365,7 @@ func (s *Store) GetAdminProjectDetail(ctx context.Context, projectSlug string, n
 		var repoID int64
 		var entry model.AdminProjectCheckedOut
 		var disabled int
-		if err := lockRows.Scan(&repoID, &entry.User, &entry.Since, &disabled); err != nil {
+		if err := lockRows.Scan(&repoID, &entry.UserID, &entry.User, &entry.Since, &disabled); err != nil {
 			lockRows.Close()
 			return model.AdminProjectDetail{}, fmt.Errorf("scan admin project checked out: %w", err)
 		}
@@ -404,45 +385,57 @@ func (s *Store) GetAdminProjectDetail(ctx context.Context, projectSlug string, n
 	return model.AdminProjectDetail{AdminProjectSummary: summary, RepositoryList: repositories}, nil
 }
 
-func repositoryProjectFileUsage(ctx context.Context, q quotaQueryer, projectID int64) (int64, error) {
-	query := `SELECT COALESCE(SUM(size_bytes), 0) FROM (
-		SELECT sha256, MAX(size_bytes) AS size_bytes FROM (
-			SELECT l.sha256 AS sha256, l.size_bytes AS size_bytes
+func repositoryFileUsageForProjectMap(ctx context.Context, q quotaQueryer, projectID int64) (map[int64]int64, error) {
+	query := `SELECT repo_id, SUM(size_bytes) FROM (
+		SELECT repo_id, sha256, MAX(size_bytes) AS size_bytes FROM (
+			SELECT r.id AS repo_id, l.sha256 AS sha256, l.size_bytes AS size_bytes
 			FROM lfs_objects l JOIN repositories r ON r.id = l.repo_id
-			WHERE r.project_id = ? AND r.is_config_repo = 0 AND r.deleted_at IS NULL
+			WHERE r.project_id = ? AND r.deleted_at IS NULL
 			UNION ALL
-			SELECT a.sha256 AS sha256, a.size_bytes AS size_bytes
+			SELECT r.id AS repo_id, a.sha256 AS sha256, a.size_bytes AS size_bytes
 			FROM artifacts a JOIN repositories r ON r.id = a.repo_id
-			WHERE r.project_id = ? AND r.is_config_repo = 0 AND r.deleted_at IS NULL
+			WHERE r.project_id = ? AND r.deleted_at IS NULL
 			UNION ALL
-			SELECT p.manifest_sha256 AS sha256, length(CAST(p.manifest_json AS BLOB)) AS size_bytes
+			SELECT r.id AS repo_id, p.manifest_sha256 AS sha256, length(CAST(p.manifest_json AS BLOB)) AS size_bytes
 			FROM record_packages p JOIN repositories r ON r.id = p.repo_id
-			WHERE r.project_id = ? AND r.is_config_repo = 0 AND r.deleted_at IS NULL
+			WHERE r.project_id = ? AND r.deleted_at IS NULL
 			UNION ALL
-			SELECT n.payload_sha256 AS sha256, length(CAST(n.payload_json AS BLOB)) AS size_bytes
+			SELECT r.id AS repo_id, n.payload_sha256 AS sha256, length(CAST(n.payload_json AS BLOB)) AS size_bytes
 			FROM normalized_records n JOIN repositories r ON r.id = n.repo_id
-			WHERE r.project_id = ? AND r.is_config_repo = 0 AND r.deleted_at IS NULL
+			WHERE r.project_id = ? AND r.deleted_at IS NULL
 			UNION ALL
-			SELECT e.sha256 AS sha256, e.size_bytes AS size_bytes
+			SELECT r.id AS repo_id, e.sha256 AS sha256, e.size_bytes AS size_bytes
 			FROM record_package_raw_evidence e JOIN repositories r ON r.id = e.repo_id
-			WHERE r.project_id = ? AND r.is_config_repo = 0 AND r.deleted_at IS NULL
+			WHERE r.project_id = ? AND r.deleted_at IS NULL
 			UNION ALL
-			SELECT f.sha256 AS sha256, f.size_bytes AS size_bytes
+			SELECT r.id AS repo_id, f.sha256 AS sha256, f.size_bytes AS size_bytes
 			FROM record_package_artifact_files f
 			JOIN record_packages p ON p.id = f.package_id
 			JOIN repositories r ON r.id = p.repo_id
-			WHERE r.project_id = ? AND r.is_config_repo = 0 AND r.deleted_at IS NULL
+			WHERE r.project_id = ? AND r.deleted_at IS NULL
 			UNION ALL
-			SELECT w.sha256 AS sha256, w.size_bytes AS size_bytes
+			SELECT r.id AS repo_id, w.sha256 AS sha256, w.size_bytes AS size_bytes
 			FROM work_item_attachments w JOIN repositories r ON r.id = w.repo_id
-			WHERE r.project_id = ? AND r.is_config_repo = 0 AND r.deleted_at IS NULL
-		) GROUP BY sha256
-	)`
-	var total int64
-	if err := q.QueryRowContext(ctx, query, projectID, projectID, projectID, projectID, projectID, projectID, projectID).Scan(&total); err != nil {
-		return 0, fmt.Errorf("sum project file storage usage: %w", err)
+			WHERE r.project_id = ? AND r.deleted_at IS NULL
+		) GROUP BY repo_id, sha256
+	) GROUP BY repo_id`
+	rows, err := q.QueryContext(ctx, query, projectID, projectID, projectID, projectID, projectID, projectID, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("load project repository file storage usage: %w", err)
 	}
-	return total, nil
+	defer rows.Close()
+	usage := map[int64]int64{}
+	for rows.Next() {
+		var repoID, bytes int64
+		if err := rows.Scan(&repoID, &bytes); err != nil {
+			return nil, fmt.Errorf("scan project repository file storage usage: %w", err)
+		}
+		usage[repoID] = bytes
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate project repository file storage usage: %w", err)
+	}
+	return usage, nil
 }
 
 // AdminUpdateProjectParams carries admin project updates. Nil fields are

@@ -9,11 +9,10 @@ import (
 	"strings"
 )
 
-// ReachableObjectSize returns the total content size in bytes of all Git
-// objects reachable from refs (commits, trees, and blobs). Multiple refs share
-// each object once; unreachable objects and bare repository metadata are not
-// counted.
-func ReachableObjectSize(ctx context.Context, repoDir string) (int64, error) {
+// RepositoryDiskUsage returns Git's reported disk usage for objects reachable
+// from all refs using `git rev-list --disk-usage --objects --all`. A missing
+// local repository directory reports zero bytes.
+func RepositoryDiskUsage(ctx context.Context, repoDir string) (int64, error) {
 	if strings.TrimSpace(repoDir) == "" {
 		return 0, fmt.Errorf("repository directory is required")
 	}
@@ -23,46 +22,17 @@ func ReachableObjectSize(ctx context.Context, repoDir string) (int64, error) {
 		}
 		return 0, fmt.Errorf("stat repository directory: %w", err)
 	}
-	listed, err := runGit(ctx, repoDir, nil, nil, "rev-list", "--objects", "--all")
+	result, err := runGit(ctx, repoDir, nil, nil, "rev-list", "--disk-usage", "--objects", "--all")
 	if err != nil {
 		return 0, err
 	}
-	seen := map[string]struct{}{}
-	ids := make([]string, 0)
-	for _, line := range strings.Split(string(listed.stdout), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
-			continue
-		}
-		oid := fields[0]
-		if !gitObjectIDPattern.MatchString(oid) {
-			continue
-		}
-		if _, ok := seen[oid]; ok {
-			continue
-		}
-		seen[oid] = struct{}{}
-		ids = append(ids, oid)
-	}
-	if len(ids) == 0 {
+	text := strings.TrimSpace(string(result.stdout))
+	if text == "" {
 		return 0, nil
 	}
-	input := strings.Join(ids, "\n") + "\n"
-	checked, err := runGit(ctx, repoDir, nil, []byte(input), "cat-file", "--batch-check=%(objectsize)")
-	if err != nil {
-		return 0, err
+	size, err := strconv.ParseInt(text, 10, 64)
+	if err != nil || size < 0 {
+		return 0, fmt.Errorf("parse git disk usage %q", text)
 	}
-	var total int64
-	for _, line := range strings.Split(strings.TrimSpace(string(checked.stdout)), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		size, err := strconv.ParseInt(line, 10, 64)
-		if err != nil || size < 0 {
-			return 0, fmt.Errorf("parse git object size %q", line)
-		}
-		total += size
-	}
-	return total, nil
+	return size, nil
 }

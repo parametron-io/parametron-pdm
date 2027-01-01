@@ -432,7 +432,6 @@ type FinalizeCheckinParams struct {
 	Branch         string
 	Changes        []model.CheckinChange
 	Objects        []CheckinObject
-	GitSizeBytes   int64
 	ActorID        int64
 	Origin         audit.Origin
 	IPAddress      string
@@ -539,7 +538,7 @@ func (s *Store) FinalizeCheckin(ctx context.Context, params FinalizeCheckinParam
 	if err := releaseQuotaReservationsForObjectsTx(ctx, tx, projectID, quotaObjects); err != nil {
 		return err
 	}
-	if err := updateRepositorySizeTx(ctx, tx, params.RepoID, params.GitSizeBytes, true, createdAt); err != nil {
+	if err := markRepositoryForSizeMeasurementTx(ctx, tx, params.RepoID, true, createdAt); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx,

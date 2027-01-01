@@ -178,18 +178,17 @@ func TestAdminProjectsHTTPListDetailFieldsAndPermissions(t *testing.T) {
 	}
 	byUser := map[string]model.AdminProjectCheckedOut{}
 	for _, entry := range partA.CheckedOut {
-		if entry.Since == "" {
-			t.Fatalf("checked_out missing since: %+v", entry)
+		if entry.Since == "" || entry.UserID == 0 {
+			t.Fatalf("checked_out missing since/user_id: %+v", entry)
 		}
 		byUser[entry.User] = entry
 	}
-	if _, ok := byUser["alice"]; !ok || byUser["alice"].Disabled {
-		t.Fatalf("alice checked_out = %+v", byUser)
+	if byUser["alice"].UserID != aliceID || byUser["alice"].Disabled {
+		t.Fatalf("alice checked_out = %+v aliceID=%d", byUser["alice"], aliceID)
 	}
-	if _, ok := byUser["bob"]; !ok || !byUser["bob"].Disabled {
-		t.Fatalf("bob checked_out = %+v", byUser)
+	if byUser["bob"].UserID != bobID || !byUser["bob"].Disabled {
+		t.Fatalf("bob checked_out = %+v bobID=%d", byUser["bob"], bobID)
 	}
-	_ = aliceID
 	_ = daveID
 }
 
@@ -466,6 +465,9 @@ func TestAdminProjectsHTTPReleaseLocksAndRepositorySizeChanges(t *testing.T) {
 	}
 
 	// Size stays right after branch check-in, branch delete, and repository delete.
+	if err := env.service.MeasureMarkedRepositories(context.Background()); err != nil {
+		t.Fatalf("measure after seed: %v", err)
+	}
 	detail = adminProjectDetailHTTP(t, env, "work")
 	repoMain := findAdminProjectRepository(t, detail, "part-a")
 	if repoMain.SizeBytes <= int64(len(small)) {
@@ -507,12 +509,18 @@ func TestAdminProjectsHTTPReleaseLocksAndRepositorySizeChanges(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("feature checkin status=%d body=%s", rec.Code, rec.Body.String())
 	}
+	if err := env.service.MeasureMarkedRepositories(context.Background()); err != nil {
+		t.Fatalf("measure with branch: %v", err)
+	}
 	withBranch := findAdminProjectRepository(t, adminProjectDetailHTTP(t, env, "work"), "part-a").SizeBytes
 	if withBranch <= beforeBranch {
 		t.Fatalf("size with branch %d <= before %d", withBranch, beforeBranch)
 	}
 	if rec := env.request(t, http.MethodDelete, repoPath+"/branches/feature", aliceSession.Token, nil); rec.Code != http.StatusOK {
 		t.Fatalf("delete feature branch status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if err := env.service.MeasureMarkedRepositories(context.Background()); err != nil {
+		t.Fatalf("measure after branch delete: %v", err)
 	}
 	afterBranchDelete := findAdminProjectRepository(t, adminProjectDetailHTTP(t, env, "work"), "part-a").SizeBytes
 	if afterBranchDelete >= withBranch || afterBranchDelete < beforeBranch {
@@ -559,8 +567,8 @@ func TestAdminProjectsListPerformance500ProjectsWith10Repositories(t *testing.T)
 		t.Fatalf("prepare project insert: %v", err)
 	}
 	insertRepo, err := tx.PrepareContext(ctx, `INSERT INTO repositories
-		(project_id, slug, name, description, default_branch, visibility, visibility_follows_project, max_file_bytes, delete_merged_branch, is_config_repo, created_at, size_bytes, size_git_bytes, last_change_at)
-		VALUES (?, ?, ?, '', 'main', 'private', 0, NULL, 1, 0, ?, ?, 0, ?)`)
+		(project_id, slug, name, description, default_branch, visibility, visibility_follows_project, max_file_bytes, delete_merged_branch, is_config_repo, created_at, git_size_bytes, size_measure_mark, last_change_at)
+		VALUES (?, ?, ?, '', 'main', 'private', 0, NULL, 1, 0, ?, 0, 0, ?)`)
 	if err != nil {
 		t.Fatalf("prepare repo insert: %v", err)
 	}
@@ -575,14 +583,16 @@ func TestAdminProjectsListPerformance500ProjectsWith10Repositories(t *testing.T)
 		}
 		projectID, _ := res.LastInsertId()
 		for r := 0; r < 10; r++ {
-			res, err := insertRepo.ExecContext(ctx, projectID, fmt.Sprintf("repo-%02d", r), fmt.Sprintf("Repo %02d", r), now, int64(1024), now)
+			res, err := insertRepo.ExecContext(ctx, projectID, fmt.Sprintf("repo-%02d", r), fmt.Sprintf("Repo %02d", r), now, now)
 			if err != nil {
 				t.Fatalf("insert repo %d/%d: %v", p, r, err)
 			}
 			repoID, _ := res.LastInsertId()
-			sha := fmt.Sprintf("%064x", p*10+r+1)
-			if _, err := insertLFS.ExecContext(ctx, repoID, sha, 1024, sha[:2]+"/"+sha, now); err != nil {
-				t.Fatalf("insert lfs %d/%d: %v", p, r, err)
+			for f := 0; f < 100; f++ {
+				sha := fmt.Sprintf("%064x", p*1000+r*100+f+1)
+				if _, err := insertLFS.ExecContext(ctx, repoID, sha, 1024, sha[:2]+"/"+sha, now); err != nil {
+					t.Fatalf("insert lfs %d/%d/%d: %v", p, r, f, err)
+				}
 			}
 		}
 	}
@@ -593,7 +603,7 @@ func TestAdminProjectsListPerformance500ProjectsWith10Repositories(t *testing.T)
 		t.Fatalf("commit seed tx: %v", err)
 	}
 	start := time.Now()
-	rec := env.request(t, http.MethodGet, "/api/v1/admin/projects?limit=500", env.token, nil)
+	rec := env.request(t, http.MethodGet, "/api/v1/admin/projects?limit=50", env.token, nil)
 	elapsed := time.Since(start)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("performance list status=%d body=%s", rec.Code, rec.Body.String())
@@ -602,11 +612,16 @@ func TestAdminProjectsListPerformance500ProjectsWith10Repositories(t *testing.T)
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		t.Fatalf("decode performance list: %v", err)
 	}
-	if list.Total != 500 || len(list.Projects) != 500 {
+	if list.Total != 500 || len(list.Projects) != 50 {
 		t.Fatalf("performance list total=%d len=%d", list.Total, len(list.Projects))
 	}
-	if elapsed >= time.Second {
-		t.Fatalf("admin project list 500x10 took %v, want under 1s", elapsed)
+	for _, project := range list.Projects {
+		if project.StorageUsedBytes != 100*10*1024 {
+			t.Fatalf("page project storage_used_bytes=%d want %d", project.StorageUsedBytes, 100*10*1024)
+		}
 	}
-	t.Logf("500 projects x 10 repositories admin project list took %v", elapsed)
+	if elapsed >= time.Second {
+		t.Fatalf("admin project list page 50 of 500x10x100 took %v, want under 1s", elapsed)
+	}
+	t.Logf("admin project list page 50 of 500 projects x 10 repos x 100 files took %v", elapsed)
 }

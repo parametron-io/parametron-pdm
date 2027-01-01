@@ -68,29 +68,34 @@ func TestMigration0028BackfillsProjectRepositorySizesAndLastChange(t *testing.T)
 		t.Fatalf("Migrate: %v", err)
 	}
 	type repoMetrics struct {
-		size       int64
-		gitSize    sql.NullInt64
+		gitSize    int64
+		mark       int64
 		lastChange sql.NullString
 	}
 	repos := map[int64]repoMetrics{}
-	rows, err := db.QueryContext(ctx, `SELECT id, size_bytes, size_git_bytes, last_change_at FROM repositories ORDER BY id`)
+	rows, err := db.QueryContext(ctx, `SELECT id, git_size_bytes, size_measure_mark, last_change_at FROM repositories ORDER BY id`)
 	if err != nil {
 		t.Fatalf("query repositories: %v", err)
 	}
 	for rows.Next() {
 		var id int64
 		var m repoMetrics
-		if err := rows.Scan(&id, &m.size, &m.gitSize, &m.lastChange); err != nil {
+		if err := rows.Scan(&id, &m.gitSize, &m.mark, &m.lastChange); err != nil {
 			t.Fatalf("scan repository: %v", err)
 		}
 		repos[id] = m
 	}
 	rows.Close()
-	if repos[1].size != 100 || repos[1].gitSize.Valid || !repos[1].lastChange.Valid || repos[1].lastChange.String != "2027-01-01T10:00:00Z" {
-		t.Fatalf("repo 1 metrics = %+v", repos[1])
+	for _, id := range []int64{1, 2} {
+		if repos[id].gitSize != 0 || repos[id].mark != 1 {
+			t.Fatalf("repo %d metrics = %+v, want git size 0 and one measurement mark", id, repos[id])
+		}
 	}
-	if repos[2].size != 150 || repos[2].gitSize.Valid || !repos[2].lastChange.Valid || repos[2].lastChange.String != "2027-01-01T09:30:00Z" {
-		t.Fatalf("repo 2 metrics = %+v", repos[2])
+	if !repos[1].lastChange.Valid || repos[1].lastChange.String != "2027-01-01T10:00:00Z" {
+		t.Fatalf("repo 1 last_change = %v", repos[1].lastChange)
+	}
+	if !repos[2].lastChange.Valid || repos[2].lastChange.String != "2027-01-01T09:30:00Z" {
+		t.Fatalf("repo 2 last_change = %v", repos[2].lastChange)
 	}
 	var projectLast sql.NullString
 	if err := db.QueryRowContext(ctx, `SELECT last_change_at FROM projects WHERE id = 1`).Scan(&projectLast); err != nil {

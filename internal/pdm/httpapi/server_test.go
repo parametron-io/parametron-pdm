@@ -67,6 +67,12 @@ func newTestEnvWithAuthenticator(t *testing.T, authenticator func(token string) 
 	token := "test-token"
 	runnerToken := "runner-token"
 	svc := service.New(st, gitRoot, objects, presigner)
+	workerCtx, cancelWorker := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancelWorker()
+		svc.WaitGitSizeWorker()
+	})
+	svc.StartGitSizeWorker(workerCtx)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError + 100}))
 	manager := serverconfig.Load(context.Background(), dataDir, logger)
 	svc.ConfigureServerSettings(manager)
