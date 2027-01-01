@@ -34,10 +34,11 @@ defaults:
 - `defaults.project.approvals` is `0`–`3`.
 - `defaults.project.storage_limit_gb` (default `20`) and
   `defaults.project.max_repositories` (default `50`) and
-  `defaults.user.max_projects` (default `5`) each accept `1` or more or `null`
-  for no limit. `1` GB is `1024^3` bytes. `defaults.user.role` is `member`
-  (default) or `manager`. All four new keys are optional; a file without them
-  uses the built-in values above.
+  `defaults.user.max_projects` (default `5`) each accept `1` or more, or
+  `none` for no limit. Empty values and `null` are rejected; JSON requests keep
+  `null` for no limit. `1` GB is `1024^3` bytes. `defaults.user.role` is
+  `member` (default) or `manager`. All four new keys are optional; a file
+  without them uses the built-in values above.
 - Unknown keys and wrong values are rejected.
 
 ## Storage and history

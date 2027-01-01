@@ -77,8 +77,14 @@ func parseYAMLLimit(node *yaml.Node) (Limit, error) {
 	if node == nil || node.Kind == 0 {
 		return Limit{}, nil
 	}
-	if node.Kind == yaml.ScalarNode && node.Tag == "!!null" {
+	if node.Kind != yaml.ScalarNode {
+		return Limit{}, errors.New("limit must be an integer or none")
+	}
+	if node.Tag == "!!str" && node.Value == "none" {
 		return Limit{Set: true, Value: nil}, nil
+	}
+	if node.Tag == "!!null" || node.Tag == "!!str" {
+		return Limit{}, errors.New("limit must be an integer or none")
 	}
 	var value int64
 	if err := node.Decode(&value); err != nil {
@@ -348,7 +354,7 @@ func validateLimit(field string, limit Limit, defaultValue int64) (Limit, error)
 		return Limit{Set: true, Value: nil}, nil
 	}
 	if *limit.Value < 1 {
-		return Limit{}, validationError(field, field+" must be 1 or more, or null for no limit")
+		return Limit{}, validationError(field, field+" must be 1 or more, or none")
 	}
 	value := *limit.Value
 	return Limit{Set: true, Value: &value}, nil
@@ -618,22 +624,21 @@ type yamlDefaults struct {
 }
 
 type yamlProject struct {
-	Approvals       int    `yaml:"approvals"`
-	StorageLimitGB  *int64 `yaml:"storage_limit_gb"`
-	MaxRepositories *int64 `yaml:"max_repositories"`
+	Approvals       int `yaml:"approvals"`
+	StorageLimitGB  any `yaml:"storage_limit_gb"`
+	MaxRepositories any `yaml:"max_repositories"`
 }
 
 type yamlUser struct {
 	Role        model.Role `yaml:"role"`
-	MaxProjects *int64     `yaml:"max_projects"`
+	MaxProjects any        `yaml:"max_projects"`
 }
 
-func limitYAMLValue(limit Limit) *int64 {
+func limitYAMLValue(limit Limit) any {
 	if limit.Value == nil {
-		return nil
+		return "none"
 	}
-	value := *limit.Value
-	return &value
+	return *limit.Value
 }
 
 func serializeServerYAML(settings Settings, logoFilename string) ([]byte, error) {
@@ -711,11 +716,11 @@ func parseServerYAML(data []byte) (Settings, string, error) {
 	}
 	storageLimit, err := parseYAMLLimit(&raw.Defaults.Project.StorageLimitGB)
 	if err != nil {
-		return Settings{}, "", errors.New("defaults.project.storage_limit_gb must be an integer or null")
+		return Settings{}, "", errors.New("defaults.project.storage_limit_gb must be 1 or more, or none")
 	}
 	maxRepositories, err := parseYAMLLimit(&raw.Defaults.Project.MaxRepositories)
 	if err != nil {
-		return Settings{}, "", errors.New("defaults.project.max_repositories must be an integer or null")
+		return Settings{}, "", errors.New("defaults.project.max_repositories must be 1 or more, or none")
 	}
 	settings := Settings{Defaults: Defaults{
 		Project: ProjectDefaults{
@@ -736,7 +741,7 @@ func parseServerYAML(data []byte) (Settings, string, error) {
 		}
 		maxProjects, limitErr := parseYAMLLimit(&raw.Defaults.User.MaxProjects)
 		if limitErr != nil {
-			return Settings{}, "", errors.New("defaults.user.max_projects must be an integer or null")
+			return Settings{}, "", errors.New("defaults.user.max_projects must be 1 or more, or none")
 		}
 		settings.Defaults.User.MaxProjects = maxProjects
 	}

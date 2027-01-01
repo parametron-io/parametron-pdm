@@ -94,11 +94,13 @@ detailed decisions are recorded in [docs/decisions](../decisions/) and
   commit authored by the saving user; startup falls back to built-in values on
   missing/invalid `server.yaml` or drops only an invalid logo. New projects
   copy `defaults.project.approvals` into `.parametron` approval `needed`, plus
-  `storage_limit_gb` (default 20, null none) and `max_repositories` (default
-  50, null none) at creation; new users copy `defaults.user.role` (default
-  member) and use `defaults.user.max_projects` (default 5, null none). Existing
-  projects/users never change on later default updates. Hybrid backups include
-  it through an optional `server_config` manifest field while `format_version`
+  `storage_limit_gb` (default 20, `none` for no limit) and `max_repositories`
+  (default 50, `none` for no limit) at creation; new users copy
+  `defaults.user.role` (default member) and use `defaults.user.max_projects`
+  (default 5, `none` for no limit). Existing projects/users never change on
+  later default updates. Empty limit values and `null` are rejected in
+  `server.yaml`; JSON APIs keep `null` for no limit. Hybrid backups include it
+  through an optional `server_config` manifest field while `format_version`
   stays `"1"`. See
   [ADR 0056](../decisions/0056-server-settings-server-yaml.md),
   [ADR 0064](../decisions/0064-server-roles-and-limits.md) and

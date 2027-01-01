@@ -31,11 +31,12 @@ without changing permissions inside a project.
   `defaults.project.max_repositories` (built-in 50),
   `defaults.user.role` (built-in `member`, only `member` or `manager`), and
   `defaults.user.max_projects` (built-in 5). Each numeric limit accepts `1` or
-  more or explicit `null` for no limit; 1 GB is `1024^3` bytes. Existing files
-  without these keys behave with the built-in values. New projects copy the
-  storage limit and repository limit at creation; new users receive
-  `defaults.user.role`. Existing projects and users are never rewritten by a
-  later defaults change.
+  more or `none` for no limit; empty values and `null` are rejected in
+  `server.yaml` (JSON API requests keep `null` for no limit). `1` GB is
+  `1024^3` bytes. Existing files without these keys behave with the built-in
+  values. New projects copy the storage limit and repository limit at creation;
+  new users receive `defaults.user.role`. Existing projects and users are never
+  rewritten by a later defaults change.
 - Enforce limits atomically inside creation transactions: manager project
   creation counts non-deleted projects owned by the user (including archived
   and admin-assigned projects) and checks the user's own `project_limit` or the
@@ -83,8 +84,9 @@ without changing permissions inside a project.
 
 - `internal/pdm/storage` migration test: role backfill, existing quotas kept,
   existing projects have no repository limit.
-- `internal/pdm/serverconfig` tests: built-in defaults, omitted keys, explicit
-  `null` limits, strict validation and serialization.
+- `internal/pdm/serverconfig` tests: built-in defaults, omitted keys, `none`
+  limits, rejected empty/`null`/zero values, save-then-load with `none`, and
+  strict validation/serialization.
 - `internal/pdm/service` tests: defaults applied only to new projects/users and
   repository-limit counting for config/archived/deleted/forked repositories.
 - `internal/pdm/httpapi` tests: role matrix, status/error contracts, auth/me,
