@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -265,7 +264,7 @@ func TestAdminServerTestsConflictsAndStatusSafety(t *testing.T) {
 	// Storage test conflict and success.
 	svc2, _, _, admin2 := newAdminServerTestService(t)
 	local := objstore.NewLocal(filepath.Join(t.TempDir(), "objects"))
-	blocking := &blockingDeleteStore{Store: local, entered: make(chan struct{}), release: make(chan struct{})}
+	blocking := &blockingDeleteStore{Local: local, entered: make(chan struct{}), release: make(chan struct{})}
 	svc2.objects = blocking
 	storageDone := make(chan struct {
 		result model.AdminServerTestResult
@@ -300,33 +299,33 @@ func TestAdminServerTestsConflictsAndStatusSafety(t *testing.T) {
 	if err != nil || len(listed) != 0 {
 		t.Fatalf("storage test object listed = %+v err=%v", listed, err)
 	}
-	if _, err := local.Stat(ctx, objstore.ServerStorageTestSHA256); !errors.Is(err, objstore.ErrObjectNotFound) {
+	if _, err := local.ReadAdminStorageTestObject(ctx); !errors.Is(err, objstore.ErrObjectNotFound) {
 		t.Fatalf("storage test object left behind: %v", err)
 	}
 }
 
 type blockingDeleteStore struct {
-	objstore.Store
+	*objstore.Local
 	entered chan struct{}
 	release chan struct{}
 	once    sync.Once
 }
 
-func (b *blockingDeleteStore) Delete(ctx context.Context, digest string) error {
+func (b *blockingDeleteStore) DeleteAdminStorageTestObject(ctx context.Context) error {
 	b.once.Do(func() {
 		close(b.entered)
 		<-b.release
 	})
-	return b.Store.Delete(ctx, digest)
+	return b.Local.DeleteAdminStorageTestObject(ctx)
 }
 
 type failingStore struct {
-	objstore.Store
+	*objstore.Local
 	putErr error
 }
 
-func (f *failingStore) Put(ctx context.Context, digest string, reader io.Reader) (objstore.Info, error) {
-	return objstore.Info{}, f.putErr
+func (f *failingStore) PutAdminStorageTestObject(ctx context.Context, data []byte) error {
+	return f.putErr
 }
 
 func TestAdminServerStorageFailureStatusesAndCleanup(t *testing.T) {
@@ -334,7 +333,7 @@ func TestAdminServerStorageFailureStatusesAndCleanup(t *testing.T) {
 	svc, _, dir, admin := newAdminServerTestService(t)
 	meta := RequestMeta{Origin: audit.OriginAPI, IPAddress: "127.0.0.1"}
 	local := objstore.NewLocal(filepath.Join(dir, "objects"))
-	svc.objects = &failingStore{Store: local, putErr: &os.PathError{Op: "write", Path: "objects", Err: syscall.ENOSPC}}
+	svc.objects = &failingStore{Local: local, putErr: &os.PathError{Op: "write", Path: "objects", Err: syscall.ENOSPC}}
 	result, err := svc.TestAdminServerStorage(ctx, admin, meta)
 	if err != nil || result.OK || result.Error == nil || result.Error.Code != "storage_full" {
 		t.Fatalf("full storage result=%+v err=%v", result, err)
@@ -343,7 +342,7 @@ func TestAdminServerStorageFailureStatusesAndCleanup(t *testing.T) {
 	if status.Storage.Status != "not_working" || status.Storage.Error == nil || status.Storage.Error.Code != "storage_full" {
 		t.Fatalf("full storage status = %+v", status.Storage)
 	}
-	svc.objects = &failingStore{Store: local, putErr: &os.PathError{Op: "write", Path: "objects", Err: syscall.EROFS}}
+	svc.objects = &failingStore{Local: local, putErr: &os.PathError{Op: "write", Path: "objects", Err: syscall.EROFS}}
 	result, err = svc.TestAdminServerStorage(ctx, admin, meta)
 	if err != nil || result.OK || result.Error == nil || result.Error.Code != "storage_read_only" {
 		t.Fatalf("read-only storage result=%+v err=%v", result, err)
@@ -353,10 +352,11 @@ func TestAdminServerStorageFailureStatusesAndCleanup(t *testing.T) {
 		t.Fatalf("read-only storage status = %+v", status.Storage)
 	}
 
-	// Leftover test object is excluded from listing and cleaned by cleanup and recovery.
+	// Leftover test object is outside hash listing and cleaned by cleanup and
+	// by the storage check itself; recovery no longer performs that cleanup.
 	local = objstore.NewLocal(filepath.Join(dir, "objects"))
 	svc.objects = local
-	if _, err := local.Put(ctx, objstore.ServerStorageTestSHA256, strings.NewReader(objstore.ServerStorageTestContent)); err != nil {
+	if err := local.PutAdminStorageTestObject(ctx, []byte(objstore.ServerStorageTestContent)); err != nil {
 		t.Fatalf("seed leftover test object: %v", err)
 	}
 	listed, err := local.List(ctx)
@@ -366,25 +366,81 @@ func TestAdminServerStorageFailureStatusesAndCleanup(t *testing.T) {
 	if err := svc.CleanupServerStorageTestObject(ctx); err != nil {
 		t.Fatalf("CleanupServerStorageTestObject: %v", err)
 	}
-	if _, err := local.Stat(ctx, objstore.ServerStorageTestSHA256); !errors.Is(err, objstore.ErrObjectNotFound) {
+	if _, err := local.ReadAdminStorageTestObject(ctx); !errors.Is(err, objstore.ErrObjectNotFound) {
 		t.Fatalf("leftover not cleaned: %v", err)
 	}
-	if _, err := local.Put(ctx, objstore.ServerStorageTestSHA256, strings.NewReader(objstore.ServerStorageTestContent)); err != nil {
+	if err := local.PutAdminStorageTestObject(ctx, []byte(objstore.ServerStorageTestContent)); err != nil {
 		t.Fatalf("seed leftover test object 2: %v", err)
 	}
-	if _, err := svc.RunRecovery(ctx, RecoveryOptions{Now: time.Now().UTC(), IntentStaleAfter: time.Hour, OrphanGrace: time.Hour}); err != nil {
-		t.Fatalf("RunRecovery cleanup: %v", err)
+	if err := svc.CheckServerStorage(ctx); err != nil {
+		t.Fatalf("CheckServerStorage cleanup: %v", err)
 	}
-	if _, err := local.Stat(ctx, objstore.ServerStorageTestSHA256); !errors.Is(err, objstore.ErrObjectNotFound) {
-		t.Fatalf("recovery did not clean leftover: %v", err)
+	if _, err := local.ReadAdminStorageTestObject(ctx); !errors.Is(err, objstore.ErrObjectNotFound) {
+		t.Fatalf("storage check did not clean leftover: %v", err)
 	}
+}
+
+type errorEmailTransport struct {
+	err error
+}
+
+func (e errorEmailTransport) Send(ctx context.Context, message EmailMessage) error {
+	return e.err
+}
+
+func TestServerEmailRecipientRejectedKeepsWorkingAndRestoresLastSent(t *testing.T) {
+	ctx := context.Background()
+	svc, db, dir, admin := newAdminServerTestService(t)
+	meta := RequestMeta{Origin: audit.OriginAPI, IPAddress: "127.0.0.1"}
+	svc.ConfigureServerEmail(ServerEmailConfig{
+		Host: "smtp.example.test", Port: 587, From: "pdm@example.test",
+		Username: "pdm", Password: "smtp-secret", UseTLS: true,
+	})
+	svc.SetNotificationEmailTransport(&fakeServerEmailTransportForTest{})
+	result, err := svc.TestAdminServerEmail(ctx, admin, "to@example.test", meta)
+	if err != nil || !result.OK {
+		t.Fatalf("initial email test result=%+v err=%v", result, err)
+	}
+	before := svc.GetAdminServerStatus(ctx).Email
+	if before.Status != "working" || before.LastSentAt == nil {
+		t.Fatalf("email after success = %+v", before)
+	}
+	oldLastSent := *before.LastSentAt
+
+	svc.SetNotificationEmailTransport(errorEmailTransport{err: deliveryError("smtp_recipient_rejected", "email recipient was rejected")})
+	result, err = svc.TestAdminServerEmail(ctx, admin, "bad@example.test", meta)
+	if err != nil || result.OK || result.Error == nil || result.Error.Code != "smtp_recipient_rejected" {
+		t.Fatalf("recipient rejected test result=%+v err=%v", result, err)
+	}
+	after := svc.GetAdminServerStatus(ctx).Email
+	if after.Status != "working" || after.Error != nil || after.CheckedAt == nil ||
+		after.LastSentAt == nil || *after.LastSentAt != oldLastSent {
+		t.Fatalf("recipient rejected status = %+v", after)
+	}
+
+	// A fresh Service over the same database restores last_sent_at from the
+	// last successful server.email_tested audit event.
+	st2 := store.New(db)
+	objects2 := objstore.NewLocal(filepath.Join(dir, "objects"))
+	presigner2 := objstore.NewPresigner([]byte("0123456789abcdef0123456789abcdef"), objstore.DefaultPresignTTL)
+	svc2 := New(st2, filepath.Join(dir, "git"), objects2, presigner2)
+	restored := svc2.GetAdminServerStatus(ctx).Email
+	if restored.Status != "not_set_up" || restored.LastSentAt == nil || *restored.LastSentAt != oldLastSent {
+		t.Fatalf("restored last_sent status = %+v, want %s", restored, oldLastSent)
+	}
+}
+
+type fakeServerEmailTransportForTest struct{}
+
+func (fakeServerEmailTransportForTest) Send(ctx context.Context, message EmailMessage) error {
+	return nil
 }
 
 func TestGetAdminServerStatusNeverWaitsForStorageOrMail(t *testing.T) {
 	ctx := context.Background()
 	svc, _, _, _ := newAdminServerTestService(t)
 	blocking := &blockingDeleteStore{
-		Store:   objstore.NewLocal(filepath.Join(t.TempDir(), "objects")),
+		Local:   objstore.NewLocal(filepath.Join(t.TempDir(), "objects")),
 		entered: make(chan struct{}),
 		release: make(chan struct{}),
 	}

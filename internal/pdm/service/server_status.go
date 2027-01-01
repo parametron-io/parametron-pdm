@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"net"
 	"net/smtp"
@@ -52,7 +54,21 @@ func (s *Service) ConfigureServerEmail(config ServerEmailConfig) {
 	s.serverStatusMu.Lock()
 	s.serverEmail = config
 	s.emailStatus = adminCheckState{}
-	s.emailLastSentAt = nil
+	s.serverStatusMu.Unlock()
+}
+
+func (s *Service) restoreEmailLastSentAt() {
+	if s.store == nil {
+		return
+	}
+	lastSent, err := s.store.LatestServerEmailTestSuccess(context.Background())
+	if err != nil || lastSent == nil {
+		return
+	}
+	s.serverStatusMu.Lock()
+	if s.emailLastSentAt == nil {
+		s.emailLastSentAt = lastSent
+	}
 	s.serverStatusMu.Unlock()
 }
 
@@ -240,7 +256,7 @@ func (s *Service) GetAdminServerStatus(ctx context.Context) model.AdminServerSta
 
 	email := model.AdminServerEmail{
 		Status: "not_set_up", Host: "", Port: 0, Encryption: "none", From: "",
-		UsernameSet: false, PasswordSet: false, LastSentAt: nil, CheckedAt: nil, Error: nil,
+		UsernameSet: false, PasswordSet: false, LastSentAt: lastSentAt, CheckedAt: nil, Error: nil,
 	}
 	if emailConfig.Host != "" {
 		emailStatus := emailState.status
@@ -377,12 +393,19 @@ func readHostMemory() *model.AdminServerMemory {
 }
 
 func (s *Service) storageSelfTest(ctx context.Context) error {
-	const reserved = objstore.ServerStorageTestSHA256
-	const content = objstore.ServerStorageTestContent
+	content := []byte(objstore.ServerStorageTestContent)
+	tester, hasTester := s.objects.(objstore.AdminStorageTester)
+	legacyDigest := sha256.Sum256(content)
+	legacyKey := hex.EncodeToString(legacyDigest[:])
 	deleteObject := func() error {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		err := s.objects.Delete(cleanupCtx, reserved)
+		var err error
+		if hasTester {
+			err = tester.DeleteAdminStorageTestObject(cleanupCtx)
+		} else {
+			err = s.objects.Delete(cleanupCtx, legacyKey)
+		}
 		if errors.Is(err, objstore.ErrObjectNotFound) {
 			return nil
 		}
@@ -391,14 +414,27 @@ func (s *Service) storageSelfTest(ctx context.Context) error {
 	if err := deleteObject(); err != nil {
 		return err
 	}
+	put := func() error {
+		if hasTester {
+			return tester.PutAdminStorageTestObject(ctx, content)
+		}
+		_, err := s.objects.Put(ctx, legacyKey, strings.NewReader(objstore.ServerStorageTestContent))
+		return err
+	}
+	read := func() ([]byte, error) {
+		if hasTester {
+			return tester.ReadAdminStorageTestObject(ctx)
+		}
+		return s.objects.Read(ctx, legacyKey)
+	}
 	var mainErr error
-	if _, err := s.objects.Put(ctx, reserved, strings.NewReader(content)); err != nil {
+	if err := put(); err != nil {
 		mainErr = err
 	} else {
-		data, err := s.objects.Read(ctx, reserved)
+		data, err := read()
 		if err != nil {
 			mainErr = err
-		} else if string(data) != content {
+		} else if string(data) != objstore.ServerStorageTestContent {
 			mainErr = objstore.ErrObjectCorrupt
 		}
 	}
@@ -496,7 +532,7 @@ func serverEmailSafeError(err error) *model.AdminServerError {
 	return &model.AdminServerError{Code: code, Message: smtpSafeMessage(code)}
 }
 
-func (s *Service) updateEmailStatus(status string, safeErr *model.AdminServerError, sent bool) {
+func (s *Service) updateEmailStatus(status string, safeErr *model.AdminServerError, sent bool) string {
 	checkedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	s.serverStatusMu.Lock()
 	s.emailStatus = adminCheckState{status: status, checkedAt: &checkedAt, err: safeErr}
@@ -505,6 +541,7 @@ func (s *Service) updateEmailStatus(status string, safeErr *model.AdminServerErr
 		s.emailLastSentAt = &lastSent
 	}
 	s.serverStatusMu.Unlock()
+	return checkedAt
 }
 
 func (s *Service) checkSMTPConnection(ctx context.Context, config ServerEmailConfig) error {
@@ -671,14 +708,20 @@ func (s *Service) TestAdminServerEmail(ctx context.Context, actor model.User, to
 	})
 	duration := time.Since(start)
 	safeErr := serverEmailSafeError(sendErr)
+	sentAt := ""
 	if safeErr == nil {
-		s.updateEmailStatus("working", nil, true)
+		sentAt = s.updateEmailStatus("working", nil, true)
+	} else if safeErr.Code == "smtp_recipient_rejected" {
+		s.updateEmailStatus("working", nil, false)
 	} else {
 		s.updateEmailStatus("not_working", safeErr, false)
 	}
 	metadata := map[string]any{"ok": safeErr == nil, "duration_ms": duration.Milliseconds()}
 	if safeErr != nil {
 		metadata["error_code"] = safeErr.Code
+	}
+	if sentAt != "" {
+		metadata["sent_at"] = sentAt
 	}
 	if err := s.recordServerStatusAudit(ctx, actor, "server.email_tested", meta, metadata); err != nil {
 		return model.AdminServerTestResult{}, err
@@ -697,7 +740,13 @@ func (s *Service) CleanupServerStorageTestObject(ctx context.Context) error {
 		return err
 	}
 	defer s.releaseStorageOp()
-	err := s.objects.Delete(ctx, objstore.ServerStorageTestSHA256)
+	var err error
+	if tester, ok := s.objects.(objstore.AdminStorageTester); ok {
+		err = tester.DeleteAdminStorageTestObject(ctx)
+	} else {
+		digest := sha256.Sum256([]byte(objstore.ServerStorageTestContent))
+		err = s.objects.Delete(ctx, hex.EncodeToString(digest[:]))
+	}
 	if errors.Is(err, objstore.ErrObjectNotFound) {
 		return nil
 	}

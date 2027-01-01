@@ -39,11 +39,19 @@ secrets, or raw S3/mail-server error text.
   the admin endpoints run within 30 seconds and set `409 test_running` if the
   same test kind is already in flight.
 - `POST /api/v1/admin/server/storage/test` writes, reads back, compares, and
-  deletes a small reserved test object. The reserved digest is hidden from
-  object listing/backups/quota accounting and leftovers are removed at startup
-  and recovery. `POST /api/v1/admin/server/email/test` with `to` sends one short
-  email and returns `409 email_not_set_up` when email is not configured.
+  deletes a small reserved test object stored under a dedicated non-hash name
+  next to the hash prefix folders. It can never be a stored user file and is
+  naturally excluded from listings, backups, and quotas without special List
+  rules; leftovers are removed by the storage check itself (which runs at
+  startup in the background), not by `RunRecovery`.
+  `POST /api/v1/admin/server/email/test` with `to` sends one short email and
+  returns `409 email_not_set_up` when email is not configured. A recipient
+  refusal (`smtp_recipient_rejected`) returns `{ok:false,error}` but keeps the
+  email status `working` with `error: null` because connection/auth succeeded.
   Responses return `{ok: true, duration_ms}` or `{ok: false, error}`.
+- Successful server email test audit metadata records `sent_at`; at startup
+  `last_sent_at` is restored from the last successful `server.email_tested`
+  audit event (falling back to its `created_at`).
 - S3 and SMTP failures are mapped to deterministic secret-free codes/messages;
   raw provider/server error text is never returned, logged, or stored in audit
   metadata. Admin tests record `server.storage_tested` / `server.email_tested`
@@ -70,6 +78,9 @@ secrets, or raw S3/mail-server error text.
   unresponsive mail server, server without TLS, insecure `none` encryption,
   storage full/read-only/wrong-key classification, `test_running` and
   `email_not_set_up` conflicts, 30-second bounded tests, cached no-wait GET,
-  secret scanning of responses/logs/audit events, reserved test-object exclusion
-  and cleanup, and build-info injection.
+  secret scanning of responses/logs/audit events, a checked-in user file with
+  the test object's exact content surviving storage checks and backup,
+  non-hash reserved test-object exclusion and startup/check cleanup,
+  recipient-refused email keeping `working`, `last_sent_at` restoration, and
+  build-info injection.
 - CI image smoke verifies `/api/v1/admin/server` version, commit, and built_at.

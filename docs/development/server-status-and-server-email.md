@@ -75,8 +75,14 @@ Results are `{"ok":true,"duration_ms":...}` or
 `{"ok":false,"error":{"code":"...","message":"..."}}`. Email test without server
 email returns `409 email_not_set_up`.
 
-The storage test writes a reserved test object, reads and compares it, and
-deletes it. It never appears as stored content, in a backup, or in quotas, and
-leftovers are cleaned at startup and recovery. Error codes/messages from S3 and
-mail servers are deterministic and secret-free; passwords, keys, secrets, and
-raw provider/server error text never appear in answers, logs, or audit events.
+The storage test writes a reserved test object under a dedicated non-hash name
+next to the hash prefix folders, reads and compares it, and deletes it. It can
+never be a stored user file (a user file with the same content keeps working),
+never appears in listings, backups, or quotas, and leftovers are cleaned by the
+storage check itself at startup. A recipient-refused test email
+(`smtp_recipient_rejected`) returns `ok: false` while keeping email status
+`working` with `error: null`; `last_sent_at` is restored at startup from the
+last successful `server.email_tested` audit event. Error codes/messages from
+S3 and mail servers are deterministic and secret-free; passwords, keys,
+secrets, and raw provider/server error text never appear in answers, logs, or
+audit events.

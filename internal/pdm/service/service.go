@@ -152,12 +152,8 @@ func NewWithObjectURLSignerAndNotificationKeyring(st *store.Store, gitRoot strin
 		storageOpCh:              make(chan struct{}, 1),
 	}
 	svc.storageOpCh <- struct{}{}
+	svc.restoreEmailLastSentAt()
 	return svc
-}
-
-// Store exposes the underlying store for admin status queries.
-func (s *Service) storePing(ctx context.Context) error {
-	return s.store.Ping(ctx)
 }
 
 func (s *Service) ConfigureServerSettings(manager *serverconfig.Manager) {

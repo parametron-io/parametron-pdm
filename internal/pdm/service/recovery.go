@@ -158,7 +158,6 @@ func (s *Service) RunRecovery(ctx context.Context, opts RecoveryOptions) (Recove
 	result.MergesRecovered = mergesRecovered
 	result.MergesCancelled = mergesCancelled
 	result.MergesFailed = mergesFailed
-	_ = s.CleanupServerStorageTestObject(ctx)
 
 	referenced, err := s.store.ListReferencedObjectSHAs(ctx)
 	if err != nil {

@@ -1,6 +1,7 @@
 package objstore
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -52,6 +53,80 @@ func (s *S3) Describe() StorageDescription {
 		Type: "s3", Address: s.cfg.Endpoint, Bucket: s.cfg.Bucket,
 		AccessKeySet: strings.TrimSpace(s.cfg.AccessKeyID) != "",
 	}
+}
+
+func (s *S3) adminTestObjectURL() *url.URL {
+	u := &url.URL{Scheme: s.endpoint.Scheme}
+	if s.cfg.PathStyle {
+		u.Host = s.endpoint.Host
+		u.Path = "/" + s.cfg.Bucket + "/" + ServerStorageTestObjectName
+	} else {
+		u.Host = s.cfg.Bucket + "." + s.endpoint.Host
+		u.Path = "/" + ServerStorageTestObjectName
+	}
+	return u
+}
+
+// PutAdminStorageTestObject writes the reserved admin self-test object outside
+// the content-addressed hash namespace.
+func (s *S3) PutAdminStorageTestObject(ctx context.Context, data []byte) error {
+	sum := sha256.Sum256(data)
+	payloadHash := hex.EncodeToString(sum[:])
+	bodyFactory := func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(data)), nil
+	}
+	resp, err := s.doRequest(ctx, http.MethodPut, s.adminTestObjectURL(), bodyFactory, int64(len(data)), payloadHash, map[string]string{
+		"Content-Type": "application/octet-stream",
+	})
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return mapS3StatusError(resp)
+	}
+	return nil
+}
+
+// ReadAdminStorageTestObject reads the reserved admin self-test object.
+func (s *S3) ReadAdminStorageTestObject(ctx context.Context) ([]byte, error) {
+	resp, err := s.doRequest(ctx, http.MethodGet, s.adminTestObjectURL(), nil, 0, emptyPayloadSHA256, nil)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		resp.Body.Close()
+		return nil, ErrObjectNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		defer resp.Body.Close()
+		return nil, mapS3StatusError(resp)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return nil, fmt.Errorf("%w: read admin test object", ErrBackendUnavailable)
+	}
+	return data, nil
+}
+
+// DeleteAdminStorageTestObject removes the reserved admin self-test object.
+func (s *S3) DeleteAdminStorageTestObject(ctx context.Context) error {
+	resp, err := s.doRequest(ctx, http.MethodDelete, s.adminTestObjectURL(), nil, 0, emptyPayloadSHA256, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return ErrObjectNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return mapS3StatusError(resp)
+	}
+	return nil
 }
 
 type s3StatusError struct {
@@ -408,9 +483,6 @@ func (s *S3) List(ctx context.Context) ([]Info, error) {
 		for _, entry := range result.Contents {
 			parts := strings.Split(entry.Key, "/")
 			if len(parts) != 2 || len(parts[0]) != 2 || !digestPattern.MatchString(parts[1]) || parts[1][:2] != parts[0] {
-				continue
-			}
-			if IsServerStorageTestObject(parts[1]) {
 				continue
 			}
 			if entry.Size < 0 {

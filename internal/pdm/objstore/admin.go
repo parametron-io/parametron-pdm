@@ -24,20 +24,23 @@ type Describer interface {
 	Describe() StorageDescription
 }
 
-// ServerStorageTestSHA256 is the reserved content digest for the admin storage
-// self-test object. It is hidden from object listings, backups, and orphan
-// accounting, and leftover content is cleaned at startup and recovery.
-const ServerStorageTestSHA256 = "5eae1ae9abf5b91b4f3ed838e6716e69a285b7af63a7e17b9943484fa840d4e2"
+// AdminStorageTester is implemented by object stores that can store the
+// reserved admin self-test object outside the content-addressed user file
+// namespace.
+type AdminStorageTester interface {
+	PutAdminStorageTestObject(ctx context.Context, data []byte) error
+	ReadAdminStorageTestObject(ctx context.Context) ([]byte, error)
+	DeleteAdminStorageTestObject(ctx context.Context) error
+}
+
+// ServerStorageTestObjectName is the reserved non-hash object name used for
+// the admin storage self-test. It is stored next to the hash prefix folders and
+// can never be a stored user object name.
+const ServerStorageTestObjectName = ".parametron-server-storage-test"
 
 // ServerStorageTestContent is the small fixed payload written by the storage
 // self-test.
 const ServerStorageTestContent = "parametron-pdm-storage-self-test-v1\n"
-
-// IsServerStorageTestObject reports whether digest is the reserved admin
-// storage self-test digest.
-func IsServerStorageTestObject(digest string) bool {
-	return digest == ServerStorageTestSHA256
-}
 
 // ClassifyAdminError returns a deterministic secret-free code and short message
 // for object storage failures shown in admin status responses and audit data.

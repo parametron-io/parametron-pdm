@@ -63,6 +63,56 @@ func (l *Local) Describe() StorageDescription {
 	return StorageDescription{Type: "local"}
 }
 
+func (l *Local) adminTestPath() string {
+	return filepath.Join(l.root, ServerStorageTestObjectName)
+}
+
+// PutAdminStorageTestObject writes the reserved admin self-test object at the
+// object store root, outside the content-addressed hash namespace.
+func (l *Local) PutAdminStorageTestObject(ctx context.Context, data []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(l.root, 0o755); err != nil {
+		return fmt.Errorf("create admin test object root: %w", err)
+	}
+	path := l.adminTestPath()
+	_ = os.Remove(path)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return fmt.Errorf("write admin test object: %w", err)
+	}
+	return ctx.Err()
+}
+
+// ReadAdminStorageTestObject reads the reserved admin self-test object.
+func (l *Local) ReadAdminStorageTestObject(ctx context.Context) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(l.adminTestPath())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, ErrObjectNotFound
+		}
+		return nil, fmt.Errorf("read admin test object: %w", err)
+	}
+	return data, nil
+}
+
+// DeleteAdminStorageTestObject removes the reserved admin self-test object.
+func (l *Local) DeleteAdminStorageTestObject(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := os.Remove(l.adminTestPath()); err != nil {
+		if os.IsNotExist(err) {
+			return ErrObjectNotFound
+		}
+		return fmt.Errorf("delete admin test object: %w", err)
+	}
+	return nil
+}
+
 // NewLocal creates a local object store rooted at root.
 func NewLocal(root string) *Local {
 	return &Local{root: root}
@@ -247,7 +297,7 @@ func (l *Local) List(ctx context.Context) ([]Info, error) {
 			return nil, fmt.Errorf("list object prefix %q: %w", prefix.Name(), err)
 		}
 		for _, entry := range entries {
-			if entry.IsDir() || !digestPattern.MatchString(entry.Name()) || IsServerStorageTestObject(entry.Name()) {
+			if entry.IsDir() || !digestPattern.MatchString(entry.Name()) {
 				continue
 			}
 			info, err := entry.Info()

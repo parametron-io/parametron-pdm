@@ -7,12 +7,18 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"parametron/internal/pdm/backup"
 	"parametron/internal/pdm/model"
+	"parametron/internal/pdm/objstore"
+	"parametron/internal/pdm/serverconfig"
 	"parametron/internal/pdm/service"
 )
 
@@ -269,5 +275,69 @@ func TestAdminServerHTTPEmailTestStatusesConflictsAndSecretScan(t *testing.T) {
 	first := <-done
 	if first.code != http.StatusOK || !strings.Contains(first.body, `"ok":true`) {
 		t.Fatalf("first concurrent email test status=%d body=%s", first.code, first.body)
+	}
+}
+
+func TestAdminServerStorageCheckLeavesSameContentUserFileAndBackupWorks(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t)
+	settings := serverconfig.BuiltinSettings()
+	settings.Defaults.Project.Approvals = 0
+	if err := env.service.SaveServerSettings(ctx, env.user, settings, nil); err != nil {
+		t.Fatalf("SaveServerSettings: %v", err)
+	}
+	repoID := createRepoForAPI(t, env)
+	content := []byte(objstore.ServerStorageTestContent)
+	seedHTTPMainCommit(t, env, repoID, "docs/same.txt", "same-content-seed", content)
+	repoPath := "/api/v1/repos/" + strconv.FormatInt(repoID, 10)
+
+	download := func() {
+		t.Helper()
+		rec := env.request(t, http.MethodGet, repoPath+"/file-download?path=docs/same.txt", env.token, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("file download target status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var target model.RepoFileDownloadTarget
+		if err := json.Unmarshal(rec.Body.Bytes(), &target); err != nil {
+			t.Fatalf("decode download target: %v", err)
+		}
+		parsed, err := url.Parse(target.DownloadURL)
+		if err != nil {
+			t.Fatalf("parse download URL: %v", err)
+		}
+		contentRec := rawRequest(env, http.MethodGet, parsed.RequestURI(), nil)
+		if contentRec.Code != http.StatusOK || !bytes.Equal(contentRec.Body.Bytes(), content) {
+			t.Fatalf("file download status=%d body=%q", contentRec.Code, contentRec.Body.String())
+		}
+	}
+	download()
+
+	rec := env.request(t, http.MethodPost, "/api/v1/admin/server/storage/test", env.token, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("storage test status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if err := env.service.CheckServerStorage(ctx); err != nil {
+		t.Fatalf("CheckServerStorage: %v", err)
+	}
+	download()
+
+	backupDir := filepath.Join(t.TempDir(), "backup")
+	result, err := backup.Create(ctx, backup.CreateOptions{DataDir: env.dataDir, BackupDir: backupDir})
+	if err != nil {
+		t.Fatalf("backup create after same-content storage check: %v", err)
+	}
+	digest := shaHexHTTP(content)
+	found := false
+	for _, object := range result.Manifest.Objects {
+		if object.SHA256 == digest {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("backup manifest missing user object %s: %+v", digest, result.Manifest.Objects)
+	}
+	if _, err := backup.Verify(ctx, backup.VerifyOptions{BackupDir: backupDir}); err != nil {
+		t.Fatalf("backup verify: %v", err)
 	}
 }
