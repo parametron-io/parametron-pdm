@@ -39,6 +39,11 @@ type TaskScheduleInput struct {
 	Keep  *int
 }
 
+type pendingTaskCatchup struct {
+	occurrence time.Time
+	due        time.Time
+}
+
 type taskManager struct {
 	s *Service
 
@@ -52,12 +57,22 @@ type taskManager struct {
 	started        bool
 	stopping       bool
 	wg             sync.WaitGroup
-	pendingCatchup map[string]time.Time
+	pendingCatchup map[string]pendingTaskCatchup
 	wakeCh         chan struct{}
 	nowFn          func() time.Time
 
 	// createOnlineBackup is a test seam; production uses backup.CreateOnline.
 	createOnlineBackup func(context.Context, backup.OnlineCreateOptions) (backup.CreateResult, error)
+	// onlineBackupSize is a test seam; production uses backup.OnlineBackupDirectorySize.
+	onlineBackupSize func(string) (int64, error)
+
+	availMu        sync.Mutex
+	availDir       string
+	availCheckedAt time.Time
+	availValue     bool
+	availHas       bool
+	availProbeFunc func(string) bool
+	availTimeout   time.Duration
 }
 
 func newTaskManager(s *Service) *taskManager {
@@ -66,9 +81,10 @@ func newTaskManager(s *Service) *taskManager {
 		running:        map[string]context.CancelFunc{},
 		fixedLast:      map[string]*model.AdminTaskRun{},
 		storageSem:     make(chan struct{}, 1),
-		pendingCatchup: map[string]time.Time{},
+		pendingCatchup: map[string]pendingTaskCatchup{},
 		wakeCh:         make(chan struct{}, 1),
 		nowFn:          time.Now,
+		availTimeout:   5 * time.Second,
 	}
 }
 
@@ -92,17 +108,16 @@ func (tm *taskManager) now() time.Time {
 func (s *Service) ConfigureTaskBackupDir(dir string) {
 	tm := s.tasks()
 	tm.mu.Lock()
-	defer tm.mu.Unlock()
 	trimmed := strings.TrimSpace(dir)
 	if trimmed == "" {
 		tm.backupDir = ""
-		return
-	}
-	if abs, err := filepath.Abs(trimmed); err == nil {
+	} else if abs, err := filepath.Abs(trimmed); err == nil {
 		tm.backupDir = filepath.Clean(abs)
 	} else {
 		tm.backupDir = filepath.Clean(trimmed)
 	}
+	tm.mu.Unlock()
+	tm.invalidateAvailCache()
 }
 
 func (tm *taskManager) configuredBackupDir() string {
@@ -142,10 +157,67 @@ func backupDirWritable(dir string) bool {
 	return true
 }
 
-// BackupDirectoryAvailable reports whether the configured backup folder exists
-// and is writable right now.
+func (tm *taskManager) invalidateAvailCache() {
+	tm.availMu.Lock()
+	tm.availHas = false
+	tm.availDir = ""
+	tm.availMu.Unlock()
+}
+
+func (tm *taskManager) probeBackupDirTimed(ctx context.Context, dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	probe := tm.availProbeFunc
+	if probe == nil {
+		probe = backupDirWritable
+	}
+	timeout := tm.availTimeout
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	result := make(chan bool, 1)
+	go func() { result <- probe(dir) }()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case ok := <-result:
+		return ok
+	case <-timer.C:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (s *Service) backupAvailableFresh(ctx context.Context) bool {
+	tm := s.tasks()
+	return tm.probeBackupDirTimed(ctx, tm.configuredBackupDir())
+}
+
+func (s *Service) backupAvailableCached(ctx context.Context) bool {
+	tm := s.tasks()
+	dir := tm.configuredBackupDir()
+	tm.availMu.Lock()
+	if tm.availHas && tm.availDir == dir && tm.now().Sub(tm.availCheckedAt) < 30*time.Second {
+		value := tm.availValue
+		tm.availMu.Unlock()
+		return value
+	}
+	tm.availMu.Unlock()
+	value := tm.probeBackupDirTimed(ctx, dir)
+	tm.availMu.Lock()
+	tm.availDir = dir
+	tm.availCheckedAt = tm.now()
+	tm.availValue = value
+	tm.availHas = true
+	tm.availMu.Unlock()
+	return value
+}
+
+// BackupDirectoryAvailable probes the configured backup folder (5s timeout).
 func (s *Service) BackupDirectoryAvailable() bool {
-	return backupDirWritable(s.tasks().configuredBackupDir())
+	return s.backupAvailableFresh(context.Background())
 }
 
 func (s *Service) currentServerSettings() serverconfig.Settings {
@@ -262,7 +334,7 @@ func (s *Service) adminTaskView(ctx context.Context, taskID string, now time.Tim
 		LastRun:   lastRun,
 		NextRunAt: s.adminTaskNextRun(taskID, now),
 	}
-	if taskID == model.TaskBackup && !s.BackupDirectoryAvailable() {
+	if taskID == model.TaskBackup && !s.backupAvailableCached(ctx) {
 		code := "no_backup_folder"
 		task.Unavailable = &code
 	}
@@ -299,7 +371,7 @@ func (s *Service) RunAdminTask(ctx context.Context, actor model.User, taskID str
 	if !taskIDValid(taskID) {
 		return model.NewError("not_found", "task not found")
 	}
-	if taskID == model.TaskBackup && !s.BackupDirectoryAvailable() {
+	if taskID == model.TaskBackup && !s.backupAvailableFresh(ctx) {
 		return model.NewError("no_backup_folder", "backup folder is not available")
 	}
 	actorCopy := actor
@@ -338,14 +410,6 @@ func (s *Service) startTask(taskID string, actor *model.User, meta RequestMeta, 
 		if taskFixed(taskID) {
 			s.executeFixedTask(ctx, taskID, actor, meta, scheduled)
 			return
-		}
-		if taskID == model.TaskBackup || taskID == model.TaskCheckFiles {
-			select {
-			case tm.storageSem <- struct{}{}:
-				defer func() { <-tm.storageSem }()
-			case <-ctx.Done():
-				return
-			}
 		}
 		s.executeMutableTask(ctx, taskID, actor, meta, scheduled)
 	}()
@@ -408,20 +472,62 @@ type mutableTaskOutcome struct {
 func (s *Service) executeMutableTask(ctx context.Context, taskID string, actor *model.User, meta RequestMeta, scheduled bool) {
 	tm := s.tasks()
 	startedAt := tm.now()
-	dbCtx, cancel := taskDBContext(ctx)
-	runID, err := s.store.StartTaskRun(dbCtx, taskID, startedAt)
-	cancel()
-	if err != nil {
-		slog.Warn("start task run record failed", "task", taskID, "error", err)
-		return
+	runID := int64(0)
+	startRun := func() bool {
+		dbCtx, cancel := taskDBContext(ctx)
+		id, err := s.store.StartTaskRun(dbCtx, taskID, startedAt)
+		cancel()
+		if err != nil {
+			slog.Warn("start task run record failed", "task", taskID, "error", err)
+			return false
+		}
+		runID = id
+		return true
 	}
 	var outcome mutableTaskOutcome
+	acquireStorage := func() (func(), bool) {
+		select {
+		case tm.storageSem <- struct{}{}:
+			return func() { <-tm.storageSem }, true
+		case <-ctx.Done():
+			return nil, false
+		}
+	}
 	switch taskID {
 	case model.TaskBackup:
-		outcome = s.runBackupTask(ctx)
+		root, prepOutcome, ready := s.prepareBackupRun(ctx)
+		if !ready {
+			if !startRun() {
+				return
+			}
+			outcome = prepOutcome
+			break
+		}
+		release, ok := acquireStorage()
+		if !ok {
+			return
+		}
+		if !startRun() {
+			release()
+			return
+		}
+		outcome = s.runBackupTask(ctx, root)
+		release()
 	case model.TaskCheckFiles:
+		release, ok := acquireStorage()
+		if !ok {
+			return
+		}
+		if !startRun() {
+			release()
+			return
+		}
 		outcome = s.runCheckFilesTask(ctx)
+		release()
 	case model.TaskClearNotifications:
+		if !startRun() {
+			return
+		}
 		outcome = s.runClearNotificationsTask(ctx)
 	}
 	result := "ok"
@@ -456,11 +562,23 @@ func (s *Service) executeMutableTask(ctx context.Context, taskID string, actor *
 	finishCancel()
 }
 
-func (s *Service) runBackupTask(ctx context.Context) mutableTaskOutcome {
+func (s *Service) prepareBackupRun(ctx context.Context) (string, mutableTaskOutcome, bool) {
 	root := s.tasks().configuredBackupDir()
-	if !backupDirWritable(root) {
-		return mutableTaskOutcome{err: model.NewError("no_backup_folder", "backup folder is not available")}
+	if strings.TrimSpace(root) == "" {
+		return root, mutableTaskOutcome{err: model.NewError("no_backup_folder", "backup folder is not available")}, false
 	}
+	// Own half/staging folders are removed before the availability and space
+	// checks so a crashed large half backup cannot block later backups forever.
+	if _, cleanupErr := backup.RemoveStaleOnlineStaging(root); cleanupErr != nil {
+		slog.Warn("remove stale backup staging failed", "error", cleanupErr)
+	}
+	if !s.backupAvailableFresh(ctx) {
+		return root, mutableTaskOutcome{err: model.NewError("no_backup_folder", "backup folder is not available")}, false
+	}
+	return root, mutableTaskOutcome{}, true
+}
+
+func (s *Service) runBackupTask(ctx context.Context, root string) mutableTaskOutcome {
 	settings := s.currentServerSettings()
 	keep := settings.Tasks.Backup.Keep
 	if keep < serverconfig.MinTaskKeep || keep > serverconfig.MaxTaskKeep {
@@ -496,40 +614,30 @@ func (s *Service) runBackupTask(ctx context.Context) mutableTaskOutcome {
 			err:          err,
 		}
 	}
-	if _, verifyErr := backup.Verify(ctx, backup.VerifyOptions{BackupDir: backupDir}); verifyErr != nil {
-		s.removeNewBackupFolder(backupDir)
-		code := taskErrorCode(ctx, verifyErr)
+	// CreateOnline already verified the staged backup before promoting it; do
+	// not read/verify the whole backup a second time here.
+	measure := backup.OnlineBackupDirectorySize
+	if tm := s.tasks(); tm.onlineBackupSize != nil {
+		measure = tm.onlineBackupSize
+	}
+	sizeBytes, sizeErr := measure(backupDir)
+	if sizeErr != nil {
+		code := taskErrorCode(ctx, sizeErr)
 		return mutableTaskOutcome{
 			auditAction:  "backup.failed",
 			auditDetails: map[string]any{"code": code},
-			err:          verifyErr,
+			err:          model.NewError("storage_failed", "measure backup size failed"),
 		}
 	}
-	retention, cleanupErr := backup.CleanupOnlineBackupRoot(root, keep)
+	backupName := filepath.Base(backupDir)
+	retention, cleanupErr := backup.CleanupOnlineBackupRoot(root, keep, backupName)
 	if cleanupErr != nil {
 		slog.Warn("cleanup old backups failed", "error", cleanupErr)
-	}
-	sizeBytes, sizeErr := backup.OnlineBackupDirectorySize(backupDir)
-	if sizeErr != nil {
-		slog.Warn("measure backup size failed", "backupDir", backupDir, "error", sizeErr)
 	}
 	return mutableTaskOutcome{
 		summary:      map[string]any{"size_bytes": sizeBytes, "kept": retention.Kept},
 		auditAction:  "backup.created",
 		auditDetails: map[string]any{"inventoryHash": created.Manifest.InventoryHash, "formatVersion": created.Manifest.FormatVersion},
-	}
-}
-
-func (s *Service) removeNewBackupFolder(dir string) {
-	info, err := os.Lstat(dir)
-	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return
-	}
-	if !backup.OwnedOnlineBackupDirectory(dir) {
-		return
-	}
-	if err := os.RemoveAll(dir); err != nil {
-		slog.Warn("remove unverified backup folder failed", "dir", dir, "error", err)
 	}
 }
 
@@ -558,33 +666,59 @@ func (s *Service) runCheckFilesTask(ctx context.Context) mutableTaskOutcome {
 		shas = append(shas, sha)
 	}
 	sort.Strings(shas)
+	remoteStorage := serverStorageDescription(s.objects).Type != "local"
 	damaged := 0
 	for _, sha := range shas {
 		if err := ctx.Err(); err != nil {
 			return mutableTaskOutcome{err: err}
 		}
-		reader, openErr := s.objects.Open(ctx, sha)
-		if openErr != nil {
+		damagedFile := false
+		var lastErr error
+		for attempt := 0; attempt < 2; attempt++ {
+			if err := ctx.Err(); err != nil {
+				return mutableTaskOutcome{err: err}
+			}
+			reader, openErr := s.objects.Open(ctx, sha)
+			if openErr == nil {
+				hasher := sha256.New()
+				_, copyErr := copyHashWithContext(ctx, hasher, reader)
+				_ = reader.Close()
+				if copyErr == nil {
+					if hex.EncodeToString(hasher.Sum(nil)) != sha {
+						damagedFile = true
+					}
+					lastErr = nil
+					break
+				}
+				openErr = copyErr
+			}
 			if ctx.Err() != nil {
 				return mutableTaskOutcome{err: ctx.Err()}
 			}
-			if errors.Is(openErr, objstore.ErrObjectNotFound) || errors.Is(openErr, os.ErrPermission) {
-				damaged++
-				continue
+			if errors.Is(openErr, objstore.ErrObjectNotFound) {
+				// The normal orphan clean-up may remove an unused file between
+				// the list and the open. Ask the database again; only a file
+				// still needed is damaged.
+				fresh, refErr := s.store.ListReferencedObjectSHAs(ctx)
+				if refErr != nil {
+					return mutableTaskOutcome{err: model.NewError("storage_failed", "list object references failed")}
+				}
+				if _, needed := fresh[sha]; needed {
+					damagedFile = true
+				}
+				lastErr = nil
+				break
 			}
-			return mutableTaskOutcome{err: model.NewError("storage_failed", "open stored object failed")}
+			lastErr = openErr
 		}
-		hasher := sha256.New()
-		_, copyErr := copyHashWithContext(ctx, hasher, reader)
-		_ = reader.Close()
-		if copyErr != nil {
-			if ctx.Err() != nil {
-				return mutableTaskOutcome{err: ctx.Err()}
-			}
+		if damagedFile {
 			damaged++
 			continue
 		}
-		if hex.EncodeToString(hasher.Sum(nil)) != sha {
+		if lastErr != nil {
+			if remoteStorage {
+				return mutableTaskOutcome{err: model.NewError("storage_failed", "read stored object failed")}
+			}
 			damaged++
 		}
 	}
@@ -638,11 +772,29 @@ func (s *Service) executeFixedTask(ctx context.Context, taskID string, actor *mo
 	var err error
 	switch taskID {
 	case model.TaskRecovery:
-		_, err = s.RunRecovery(ctx, RecoveryOptions{
+		var result RecoveryResult
+		result, err = s.RunRecovery(ctx, RecoveryOptions{
 			Now: s.tasks().now(), IntentStaleAfter: taskStaleIntentAge, OrphanGrace: taskOrphanObjectGrace,
 		})
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Warn("recovery pass failed", "error", err)
+			}
+		} else {
+			logRecoveryResult(result)
+		}
 	case model.TaskNotifications:
-		_, err = s.DispatchNotifications(ctx, s.tasks().now(), taskNotificationBatch)
+		var result DispatchNotificationsResult
+		result, err = s.DispatchNotifications(ctx, s.tasks().now(), taskNotificationBatch)
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Warn("notification dispatch failed", "error", err)
+			}
+		} else if result.Dispatched > 0 || result.Failed > 0 {
+			slog.Info("notification dispatch pass",
+				"due", result.Due, "dispatched", result.Dispatched,
+				"notifications", result.Notifications, "failed", result.Failed)
+		}
 	}
 	if ctx.Err() != nil {
 		err = ctx.Err()
@@ -810,12 +962,14 @@ func (s *Service) prepareMissedScheduledRuns(ctx context.Context, startupNow tim
 			missed = true
 		}
 		if missed {
+			// Do not mark the occurrence handled yet: that happens when the
+			// catch-up run actually starts. A restart before then keeps it missed.
 			tm.mu.Lock()
-			tm.pendingCatchup[taskID] = startupNow.Add(taskMissedCatchupDelay)
-			tm.mu.Unlock()
-			if err := s.store.SetTaskScheduleState(ctx, taskID, startupNow); err != nil {
-				slog.Warn("store task schedule state failed", "task", taskID, "error", err)
+			tm.pendingCatchup[taskID] = pendingTaskCatchup{
+				occurrence: latest,
+				due:        startupNow.Add(taskMissedCatchupDelay),
 			}
+			tm.mu.Unlock()
 			continue
 		}
 		if !hasReference {
@@ -852,11 +1006,10 @@ func (s *Service) tickScheduledRuns(ctx context.Context, now time.Time) {
 			tm.mu.Unlock()
 			continue
 		}
-		// Catch-up after a missed run starts once, ten minutes after startup.
 		tm.mu.Lock()
-		catchupAt, hasCatchup := tm.pendingCatchup[taskID]
+		pending, hasPending := tm.pendingCatchup[taskID]
 		tm.mu.Unlock()
-		if hasCatchup && !nowUTC.Before(catchupAt) {
+		if hasPending && !nowUTC.Before(pending.due) {
 			if err := s.startTask(taskID, nil, RequestMeta{}, true); err == nil {
 				tm.mu.Lock()
 				delete(tm.pendingCatchup, taskID)
@@ -878,11 +1031,23 @@ func (s *Service) tickScheduledRuns(ctx context.Context, now time.Time) {
 		if !ok || (hasState && !latest.After(lastHandled)) {
 			continue
 		}
+		if hasPending {
+			// While a missed catch-up is waiting, only a newer normal
+			// occurrence may run; it cancels the waiting catch-up.
+			if !latest.After(pending.occurrence) {
+				continue
+			}
+		}
 		if err := s.startTask(taskID, nil, RequestMeta{}, true); err != nil {
 			if model.Code(err) != "task_running" {
 				slog.Warn("start scheduled task failed", "task", taskID, "error", err)
 			}
 			continue
+		}
+		if hasPending {
+			tm.mu.Lock()
+			delete(tm.pendingCatchup, taskID)
+			tm.mu.Unlock()
 		}
 		if err := s.store.SetTaskScheduleState(ctx, taskID, latest); err != nil {
 			slog.Warn("store task schedule state failed", "task", taskID, "error", err)
@@ -921,16 +1086,11 @@ func (s *Service) UpdateAdminTaskSchedule(ctx context.Context, actor model.User,
 	} else if input.Keep != nil {
 		return model.AdminTask{}, model.NewErrorWithDetails("invalid_request", "keep is only allowed for backup", map[string]any{"field": "keep"})
 	}
-	tasks := s.serverConfig.Settings().Tasks
-	switch taskID {
-	case model.TaskBackup:
-		tasks.Backup = serverconfig.TaskSchedule{Every: every, At: at, Keep: *input.Keep}
-	case model.TaskCheckFiles:
-		tasks.CheckFiles = serverconfig.TaskSchedule{Every: every, At: at}
-	case model.TaskClearNotifications:
-		tasks.ClearNotifications = serverconfig.TaskSchedule{Every: every, At: at}
+	schedule := serverconfig.TaskSchedule{Every: every, At: at}
+	if taskID == model.TaskBackup {
+		schedule.Keep = *input.Keep
 	}
-	result, err := s.serverConfig.UpdateTasks(ctx, actor, tasks)
+	result, err := s.serverConfig.UpdateTaskSchedule(ctx, actor, taskID, schedule)
 	if err != nil {
 		return model.AdminTask{}, err
 	}
@@ -951,10 +1111,35 @@ func (s *Service) UpdateAdminTaskSchedule(ctx context.Context, actor model.User,
 	return s.adminTaskView(ctx, taskID, s.tasks().now())
 }
 
-func (s *Service) runStartupRecovery(ctx context.Context, now time.Time) {
-	if _, err := s.RunRecovery(ctx, RecoveryOptions{
-		Now: now, IntentStaleAfter: taskStaleIntentAge, OrphanGrace: taskOrphanObjectGrace,
-	}); err != nil && ctx.Err() == nil {
-		slog.Warn("initial recovery pass failed", "error", err)
+func logRecoveryResult(result RecoveryResult) {
+	if result.ExpiredLocks > 0 || result.IntentsCommitted > 0 || result.IntentsFailed > 0 || result.OrphanObjectsDeleted > 0 ||
+		result.RunnersMarkedStale > 0 || result.RunnersMarkedOffline > 0 || result.JobsRequeued > 0 || result.JobsFailed > 0 ||
+		result.MergesRecovered > 0 || result.MergesCancelled > 0 || result.MergesFailed > 0 {
+		slog.Info("recovery pass",
+			"expiredLocks", result.ExpiredLocks,
+			"intentsCommitted", result.IntentsCommitted,
+			"intentsFailed", result.IntentsFailed,
+			"orphanObjectsDeleted", result.OrphanObjectsDeleted,
+			"runnersMarkedStale", result.RunnersMarkedStale,
+			"runnersMarkedOffline", result.RunnersMarkedOffline,
+			"jobsRequeued", result.JobsRequeued,
+			"jobsFailed", result.JobsFailed,
+			"mergesRecovered", result.MergesRecovered,
+			"mergesCancelled", result.MergesCancelled,
+			"mergesFailed", result.MergesFailed,
+		)
 	}
+}
+
+func (s *Service) runStartupRecovery(ctx context.Context, now time.Time) {
+	result, err := s.RunRecovery(ctx, RecoveryOptions{
+		Now: now, IntentStaleAfter: taskStaleIntentAge, OrphanGrace: taskOrphanObjectGrace,
+	})
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("initial recovery pass failed", "error", err)
+		}
+		return
+	}
+	logRecoveryResult(result)
 }

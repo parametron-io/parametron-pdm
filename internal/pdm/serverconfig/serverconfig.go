@@ -18,7 +18,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -654,19 +653,27 @@ func ValidateTasks(tasks Tasks) (Tasks, error) {
 	return Tasks{Backup: backup, CheckFiles: checkFiles, ClearNotifications: clearNotifications}, nil
 }
 
-func validTaskAt(value string) bool {
+// ParseTaskAt parses HH:MM using ASCII digits only (no sign or whitespace).
+func ParseTaskAt(value string) (int, int, bool) {
 	if len(value) != 5 || value[2] != ':' {
-		return false
+		return 0, 0, false
 	}
-	hour, err := strconv.Atoi(value[:2])
-	if err != nil || hour < 0 || hour > 23 {
-		return false
+	for _, index := range []int{0, 1, 3, 4} {
+		if value[index] < '0' || value[index] > '9' {
+			return 0, 0, false
+		}
 	}
-	minute, err := strconv.Atoi(value[3:])
-	if err != nil || minute < 0 || minute > 59 {
-		return false
+	hour := int(value[0]-'0')*10 + int(value[1]-'0')
+	minute := int(value[3]-'0')*10 + int(value[4]-'0')
+	if hour > 23 || minute > 59 {
+		return 0, 0, false
 	}
-	return true
+	return hour, minute, true
+}
+
+func validTaskAt(value string) bool {
+	_, _, ok := ParseTaskAt(value)
+	return ok
 }
 
 func validateLimit(field string, limit Limit, defaultValue int64) (Limit, error) {

@@ -128,6 +128,40 @@ func TestTaskScheduleDSTSkippedAndRepeatedRunsOnce(t *testing.T) {
 	if !ok || nextSunday.In(loc).Weekday() != time.Sunday {
 		t.Fatalf("sunday next = %v ok=%v", nextSunday, ok)
 	}
+
+	// Cairo: DST gap at midnight 2027-04-30 00:00 -> 01:00; daily 00:30 still
+	// runs once at the first valid instant after the gap.
+	cairo, err := time.LoadLocation("Africa/Cairo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cairoDaily := serverconfig.TaskSchedule{Every: "day", At: "00:30"}
+	cairoNext, ok := NextTaskOccurrence(time.Date(2027, 4, 29, 12, 0, 0, 0, cairo), cairoDaily, cairo)
+	if !ok {
+		t.Fatal("no Cairo occurrence")
+	}
+	cairoLocal := cairoNext.In(cairo)
+	if cairoLocal.Year() != 2027 || cairoLocal.Month() != time.April || cairoLocal.Day() != 30 ||
+		cairoLocal.Hour() != 1 || cairoLocal.Minute() != 0 {
+		t.Fatalf("Cairo 2027-04-30 00:30 occurrence = %v (local %v), want 2027-04-30 01:00 local", cairoNext, cairoLocal)
+	}
+
+	// Santiago: DST gap at midnight Sunday 2027-09-05 00:00 -> 01:00; weekly
+	// Sunday 00:30 must run that week once, not skip to the next Sunday.
+	santiago, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	santiagoSunday := serverconfig.TaskSchedule{Every: "sunday", At: "00:30"}
+	santiagoNext, ok := NextTaskOccurrence(time.Date(2027, 8, 30, 12, 0, 0, 0, santiago), santiagoSunday, santiago)
+	if !ok {
+		t.Fatal("no Santiago occurrence")
+	}
+	santiagoLocal := santiagoNext.In(santiago)
+	if santiagoLocal.Year() != 2027 || santiagoLocal.Month() != time.September || santiagoLocal.Day() != 5 ||
+		santiagoLocal.Hour() != 1 || santiagoLocal.Minute() != 0 || santiagoLocal.Weekday() != time.Sunday {
+		t.Fatalf("Santiago 2027-09-05 00:30 occurrence = %v (local %v), want 2027-09-05 01:00 local Sunday", santiagoNext, santiagoLocal)
+	}
 }
 
 func TestMissedScheduledRunStartsOnceTenMinutesAfterStartup(t *testing.T) {
@@ -145,8 +179,8 @@ func TestMissedScheduledRunStartsOnceTenMinutesAfterStartup(t *testing.T) {
 	tm.mu.Lock()
 	catchup, pending := tm.pendingCatchup[model.TaskClearNotifications]
 	tm.mu.Unlock()
-	if !pending || !catchup.Equal(startup.Add(10*time.Minute)) {
-		t.Fatalf("catch-up pending=%v at=%v, want startup+10m", pending, catchup)
+	if !pending || !catchup.due.Equal(startup.Add(10*time.Minute)) {
+		t.Fatalf("catch-up pending=%v at=%v, want startup+10m", pending, catchup.due)
 	}
 	fx.svc.tickScheduledRuns(ctx, startup.Add(9*time.Minute))
 	if fx.svc.taskIsRunning(model.TaskClearNotifications) {

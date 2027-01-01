@@ -40,6 +40,8 @@ type writeParams struct {
 	actor            model.User
 	settings         *Settings
 	tasks            *Tasks
+	preserveTasks    bool
+	taskUpdate       func(*Tasks) error
 	logoMode         logoMode
 	logo             *logoInfo
 	checkRevision    bool
@@ -53,7 +55,7 @@ func (m *Manager) UpdateSettings(ctx context.Context, actor model.User, expected
 		return UpdateResult{}, err
 	}
 	return m.write(ctx, writeParams{
-		actor: actor, settings: &normalized, logoMode: logoPreserve,
+		actor: actor, settings: &normalized, preserveTasks: true, logoMode: logoPreserve,
 		checkRevision: true, expectedRevision: expectedRevision, skipIfSame: true,
 	})
 }
@@ -67,6 +69,27 @@ func (m *Manager) UpdateTasks(ctx context.Context, actor model.User, tasks Tasks
 	}
 	return m.write(ctx, writeParams{
 		actor: actor, tasks: &normalized, logoMode: logoPreserve, skipIfSame: true,
+	})
+}
+
+// UpdateTaskSchedule reads the current tasks inside the settings lock, changes
+// only taskID, validates the merged tasks, and writes one commit.
+func (m *Manager) UpdateTaskSchedule(ctx context.Context, actor model.User, taskID string, schedule TaskSchedule) (UpdateResult, error) {
+	return m.write(ctx, writeParams{
+		actor: actor, logoMode: logoPreserve, skipIfSame: true,
+		taskUpdate: func(tasks *Tasks) error {
+			switch taskID {
+			case model.TaskBackup:
+				tasks.Backup = schedule
+			case model.TaskCheckFiles:
+				tasks.CheckFiles = schedule
+			case model.TaskClearNotifications:
+				tasks.ClearNotifications = schedule
+			default:
+				return validationError("tasks."+taskID, "task schedule cannot be changed")
+			}
+			return nil
+		},
 	})
 }
 
@@ -132,12 +155,26 @@ func (m *Manager) write(ctx context.Context, params writeParams) (UpdateResult, 
 	if params.settings != nil {
 		normalized = cloneSettings(*params.settings)
 	}
+	if params.preserveTasks {
+		normalized.Tasks = current.Settings.Tasks
+	}
 	if params.tasks != nil {
 		tasksValue, validateErr := ValidateTasks(*params.tasks)
 		if validateErr != nil {
 			return UpdateResult{}, validateErr
 		}
 		normalized.Tasks = tasksValue
+	}
+	if params.taskUpdate != nil {
+		tasksValue := normalized.Tasks
+		if err := params.taskUpdate(&tasksValue); err != nil {
+			return UpdateResult{}, err
+		}
+		validated, err := ValidateTasks(tasksValue)
+		if err != nil {
+			return UpdateResult{}, err
+		}
+		normalized.Tasks = validated
 	}
 	var desiredLogo *logoInfo
 	switch params.logoMode {

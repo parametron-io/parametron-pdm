@@ -29,7 +29,7 @@ func NextTaskOccurrence(after time.Time, schedule serverconfig.TaskSchedule, loc
 	if loc == nil {
 		loc = time.UTC
 	}
-	hour, minute, ok := parseScheduleAt(schedule.At)
+	hour, minute, ok := serverconfig.ParseTaskAt(schedule.At)
 	if !ok {
 		return time.Time{}, false
 	}
@@ -61,7 +61,7 @@ func LatestTaskOccurrence(at time.Time, schedule serverconfig.TaskSchedule, loc 
 	if loc == nil {
 		loc = time.UTC
 	}
-	hour, minute, ok := parseScheduleAt(schedule.At)
+	hour, minute, ok := serverconfig.ParseTaskAt(schedule.At)
 	if !ok {
 		return time.Time{}, false
 	}
@@ -84,21 +84,6 @@ func LatestTaskOccurrence(at time.Time, schedule serverconfig.TaskSchedule, loc 
 	return time.Time{}, false
 }
 
-func parseScheduleAt(at string) (int, int, bool) {
-	if len(at) != 5 || at[2] != ':' {
-		return 0, 0, false
-	}
-	hour := int(at[0]-'0')*10 + int(at[1]-'0')
-	minute := int(at[3]-'0')*10 + int(at[4]-'0')
-	if at[0] < '0' || at[0] > '9' || at[1] < '0' || at[1] > '9' || at[3] < '0' || at[3] > '9' || at[4] < '0' || at[4] > '9' {
-		return 0, 0, false
-	}
-	if hour < 0 || hour > 23 || minute < 0 || minute > 59 {
-		return 0, 0, false
-	}
-	return hour, minute, true
-}
-
 func sameLocalDate(value time.Time, year int, month time.Month, day int) bool {
 	return value.Year() == year && value.Month() == month && value.Day() == day
 }
@@ -112,22 +97,41 @@ func localWallMinutes(value time.Time) int {
 // when the wall time is skipped.
 func taskOccurrenceOnDate(year int, month time.Month, day, hour, minute int, loc *time.Location) (time.Time, bool) {
 	nominal := time.Date(year, month, day, hour, minute, 0, 0, time.UTC)
-	dayStartLocal := time.Date(year, month, day, 0, 0, 0, 0, loc)
-	limit := dayStartLocal.Add(60 * time.Hour)
-	offsets := map[int]bool{}
-	cur := dayStartLocal.Add(-36 * time.Hour)
-	for i := 0; i < 32; i++ {
+	offsetSet := map[int]bool{}
+	gapBoundary := time.Time{}
+	windowStart := nominal.Add(-72 * time.Hour)
+	windowEnd := nominal.Add(72 * time.Hour)
+	scheduledWall := nominal
+	cur := windowStart.In(loc)
+	for i := 0; i < 64; i++ {
 		_, offset := cur.Zone()
-		offsets[offset] = true
-		_, end := cur.ZoneBounds()
-		if end.IsZero() || end.After(limit) {
+		offsetSet[offset] = true
+		_, boundary := cur.ZoneBounds()
+		if boundary.IsZero() || boundary.After(windowEnd) {
 			break
 		}
-		cur = end
+		if !boundary.After(cur) {
+			break
+		}
+		_, offsetBefore := boundary.Add(-time.Second).In(loc).Zone()
+		_, offsetAfter := boundary.In(loc).Zone()
+		if offsetAfter == offsetBefore {
+			_, offsetAfter = boundary.Add(time.Second).In(loc).Zone()
+		}
+		if offsetAfter > offsetBefore && gapBoundary.IsZero() {
+			beforeLocal := boundary.Add(-time.Second).In(loc)
+			afterLocal := boundary.In(loc)
+			beforeWall := time.Date(beforeLocal.Year(), beforeLocal.Month(), beforeLocal.Day(), beforeLocal.Hour(), beforeLocal.Minute(), beforeLocal.Second(), 0, time.UTC)
+			afterWall := time.Date(afterLocal.Year(), afterLocal.Month(), afterLocal.Day(), afterLocal.Hour(), afterLocal.Minute(), afterLocal.Second(), 0, time.UTC)
+			if beforeWall.Before(scheduledWall) && scheduledWall.Before(afterWall) {
+				gapBoundary = boundary
+			}
+		}
+		cur = boundary.In(loc)
 	}
 	candidates := make([]time.Time, 0, 2)
 	seen := map[int64]bool{}
-	for offset := range offsets {
+	for offset := range offsetSet {
 		candidate := nominal.Add(-time.Duration(offset) * time.Second)
 		local := candidate.In(loc)
 		if !sameLocalDate(local, year, month, day) || local.Hour() != hour || local.Minute() != minute {
@@ -142,27 +146,8 @@ func taskOccurrenceOnDate(year int, month time.Month, day, hour, minute int, loc
 		sort.Slice(candidates, func(i, j int) bool { return candidates[i].Before(candidates[j]) })
 		return candidates[0], true
 	}
-
-	// No valid instant: the wall time was skipped by a forward clock change.
-	// Run once at the transition instant where the clock jumps past it.
-	dayEndLocal := dayStartLocal.AddDate(0, 0, 1)
-	for cur := dayStartLocal; cur.Before(dayEndLocal); {
-		_, offsetBefore := cur.Zone()
-		_, boundary := cur.ZoneBounds()
-		if boundary.IsZero() || !boundary.Before(dayEndLocal) {
-			break
-		}
-		_, offsetAfter := boundary.Add(time.Second).In(loc).Zone()
-		if offsetAfter > offsetBefore {
-			beforeLocal := boundary.Add(-time.Second).In(loc)
-			afterLocal := boundary.In(loc)
-			scheduled := hour*60 + minute
-			if sameLocalDate(beforeLocal, year, month, day) && sameLocalDate(afterLocal, year, month, day) &&
-				localWallMinutes(beforeLocal) < scheduled && scheduled < localWallMinutes(afterLocal) {
-				return boundary, true
-			}
-		}
-		cur = boundary
+	if !gapBoundary.IsZero() {
+		return gapBoundary, true
 	}
 	return time.Time{}, false
 }

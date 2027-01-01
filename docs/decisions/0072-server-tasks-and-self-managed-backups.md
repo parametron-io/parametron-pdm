@@ -33,12 +33,18 @@ saved with `PUT /api/v1/admin/tasks/{id}/schedule` in one commit, preserving
 other settings/logo, and audited as `server.settings_updated` with the acting
 admin. Fixed tasks return `409 task_fixed`.
 
-Wall-clock occurrence calculation runs once for a DST-skipped time at the
-first valid instant after the gap and once for a repeated time (the earliest
+Wall-clock occurrence calculation uses one digits-only `HH:MM` parser for
+`server.yaml` validation and scheduling (`+1:00` is rejected), runs once for a
+DST-skipped time at the first valid instant after the gap (including midnight
+gaps such as Cairo/Santiago) and once for a repeated time (the earliest
 occurrence on that local date). `task_schedule_state` persists the last handled
-occurrence per mutable task; when an occurrence was missed while the server was
-off, one catch-up run starts ten minutes after the next startup and then normal
-scheduling resumes.
+occurrence per mutable task. A missed occurrence is not marked handled at
+startup: the catch-up is recorded in memory for ten minutes after startup,
+survives a second restart, and is marked handled only when the run actually
+starts. A normal scheduled run that occurs before the waiting catch-up starts
+cancels the waiting catch-up. Schedule changes read current tasks inside the
+settings lock and change only that task; the full settings save preserves the
+tasks it finds inside the lock.
 
 ### Backup configuration and execution
 
@@ -47,6 +53,8 @@ folder. If it is inside the data folder or contains it, server startup fails
 with an explanation. Missing/unset/not-writable does not stop the server: a
 warning is logged and the backup task reports `unavailable: no_backup_folder`;
 manual runs return `409 no_backup_folder` and scheduling retries availability.
+GET task availability uses the 30-second cache; manual/scheduled runs perform a
+fresh timed probe (5s) before starting.
 The Docker image creates `/backups` owned by UID/GID 10001 and Compose mounts a
 second volume there.
 
@@ -110,7 +118,14 @@ clear-notifications age/read filters, last-30 history and startup interrupted
 marking, queued backup/check_files serialization, and graceful stop of a
 running backup with staging cleanup and `interrupted`. HTTP tests cover auth,
 list shape, schedule commit/audit, error codes, fixed-task memory-only runs,
-and manual backup success.
+and manual backup success. Review follow-up tests cover: stale half backup
+removal before the create/space check, keep protecting the new backup even
+against later-named folders, unreadable size failing the run, check_files
+missing re-check and local/remote retry semantics, concurrent schedule updates
+with in-lock settings task preservation, digits-only `HH:MM` parsing, missed
+run state surviving restart until start, normal run cancelling a waiting
+catch-up, Cairo/Santiago midnight DST gaps, and the 30s availability cache with
+a timed hanging probe.
 
 ## Related
 

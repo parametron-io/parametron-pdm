@@ -63,10 +63,44 @@ func validBackupMarker(dir string) bool {
 	return string(data) == onlineMarkerContent
 }
 
+// RemoveStaleOnlineStaging removes only owned half/staging folders (strict
+// staging name, real directory not symlink, exact owned marker). It is meant
+// to run before a new backup's free-space estimate so an old half backup cannot
+// block later backups forever. Finished backups are never touched here.
+func RemoveStaleOnlineStaging(root string) (int, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("read backup root: %w", err)
+	}
+	removed := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if !onlineStagingFolderPattern.MatchString(name) {
+			continue
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		path := filepath.Join(root, name)
+		if !OwnedOnlineBackupDirectory(path) {
+			continue
+		}
+		if err := os.RemoveAll(path); err != nil {
+			return removed, fmt.Errorf("remove stale staging backup: %w", err)
+		}
+		removed++
+	}
+	return removed, nil
+}
+
 // CleanupOnlineBackupRoot removes only owned stale staging folders and older
-// owned completed backups beyond keep, keeping the newest keep folders. The
-// caller must invoke it only after the newly created backup has been verified.
-func CleanupOnlineBackupRoot(root string, keep int) (BackupRetentionResult, error) {
+// owned completed backups beyond keep, protecting the just-created backup so
+// it always stays and counts as one of keep. Folders are deleted only after the
+// new backup has been verified by the caller.
+func CleanupOnlineBackupRoot(root string, keep int, protectedName string) (BackupRetentionResult, error) {
 	if keep < 1 {
 		keep = 1
 	}
@@ -80,6 +114,7 @@ func CleanupOnlineBackupRoot(root string, keep int) (BackupRetentionResult, erro
 		at   time.Time
 	}
 	finals := make([]ownedFinal, 0)
+	protectedPresent := false
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.Type()&os.ModeSymlink != 0 {
@@ -102,6 +137,9 @@ func CleanupOnlineBackupRoot(root string, keep int) (BackupRetentionResult, erro
 		if !OwnedOnlineBackupDirectory(path) {
 			continue
 		}
+		if protectedName != "" && name == protectedName {
+			protectedPresent = true
+		}
 		parsed, err := time.Parse(OnlineBackupTimeLayout, match[1])
 		if err != nil {
 			continue
@@ -114,13 +152,28 @@ func CleanupOnlineBackupRoot(root string, keep int) (BackupRetentionResult, erro
 		}
 		return finals[i].at.After(finals[j].at)
 	})
-	if len(finals) <= keep {
-		result.Kept = len(finals)
-		return result, nil
+	othersAllowed := keep
+	if protectedPresent && protectedName != "" {
+		othersAllowed = keep - 1
 	}
-	result.Kept = keep
-	for _, old := range finals[keep:] {
-		path := filepath.Join(root, old.name)
+	if othersAllowed < 0 {
+		othersAllowed = 0
+	}
+	kept := map[string]bool{}
+	if protectedPresent && protectedName != "" {
+		kept[protectedName] = true
+	}
+	others := 0
+	for _, final := range finals {
+		if final.name == protectedName {
+			continue
+		}
+		if others < othersAllowed {
+			kept[final.name] = true
+			others++
+			continue
+		}
+		path := filepath.Join(root, final.name)
 		info, lstatErr := os.Lstat(path)
 		if lstatErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			continue
@@ -133,6 +186,7 @@ func CleanupOnlineBackupRoot(root string, keep int) (BackupRetentionResult, erro
 		}
 		result.Deleted++
 	}
+	result.Kept = len(kept)
 	return result, nil
 }
 
