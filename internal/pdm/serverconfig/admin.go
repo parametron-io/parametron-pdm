@@ -137,7 +137,10 @@ func (m *Manager) write(ctx context.Context, params writeParams) (UpdateResult, 
 	}
 	currentLogo := snapshotLogoInfo(current)
 	changes := diffSettingsAndLogo(current.Settings, normalized, currentLogo, desiredLogo)
-	if params.skipIfSame && settingsEqual(current.Settings, normalized) && logoInfosEqual(currentLogo, desiredLogo) {
+	m.mu.RLock()
+	needsRewrite := m.needsRewrite
+	m.mu.RUnlock()
+	if params.skipIfSame && !needsRewrite && settingsEqual(current.Settings, normalized) && logoInfosEqual(currentLogo, desiredLogo) {
 		return UpdateResult{Snapshot: current, Changed: false, Changes: map[string]KeyChange{}}, nil
 	}
 
@@ -265,6 +268,7 @@ func (m *Manager) write(ctx context.Context, params writeParams) (UpdateResult, 
 	}
 	m.mu.Lock()
 	m.snapshot = snapshot
+	m.needsRewrite = false
 	m.mu.Unlock()
 	return UpdateResult{Snapshot: m.Snapshot(), Changed: true, Changes: changes}, nil
 }
@@ -362,6 +366,10 @@ func diffSettingsAndLogo(oldSettings, newSettings Settings, oldLogo, newLogo *lo
 	add("defaults.user.max_projects", limitValue(oldSettings.Defaults.User.MaxProjects), limitValue(newSettings.Defaults.User.MaxProjects))
 	add("defaults.user.min_password_length", intSettingValue(oldSettings.Defaults.User.MinPasswordLength, DefaultMinPasswordLength), intSettingValue(newSettings.Defaults.User.MinPasswordLength, DefaultMinPasswordLength))
 	add("defaults.user.session_hours", intSettingValue(oldSettings.Defaults.User.SessionHours, DefaultSessionHours), intSettingValue(newSettings.Defaults.User.SessionHours, DefaultSessionHours))
+	add("defaults.repository.visibility", oldSettings.Defaults.Repository.Visibility, newSettings.Defaults.Repository.Visibility)
+	add("defaults.repository.main_branch", oldSettings.Defaults.Repository.MainBranch, newSettings.Defaults.Repository.MainBranch)
+	add("defaults.repository.max_file_mb", limitValue(oldSettings.Defaults.Repository.MaxFileMB), limitValue(newSettings.Defaults.Repository.MaxFileMB))
+	add("defaults.repository.delete_merged_branch", boolSettingValue(oldSettings.Defaults.Repository.DeleteMergedBranch, DefaultDeleteMergedBranch), boolSettingValue(newSettings.Defaults.Repository.DeleteMergedBranch, DefaultDeleteMergedBranch))
 	if !logoInfosEqual(oldLogo, newLogo) {
 		var oldValue, newValue any
 		if oldLogo != nil {
@@ -390,7 +398,11 @@ func settingsEqual(a, b Settings) bool {
 		a.Defaults.User.Role != b.Defaults.User.Role ||
 		!limitEqual(a.Defaults.User.MaxProjects, b.Defaults.User.MaxProjects) ||
 		intSettingValue(a.Defaults.User.MinPasswordLength, DefaultMinPasswordLength) != intSettingValue(b.Defaults.User.MinPasswordLength, DefaultMinPasswordLength) ||
-		intSettingValue(a.Defaults.User.SessionHours, DefaultSessionHours) != intSettingValue(b.Defaults.User.SessionHours, DefaultSessionHours) {
+		intSettingValue(a.Defaults.User.SessionHours, DefaultSessionHours) != intSettingValue(b.Defaults.User.SessionHours, DefaultSessionHours) ||
+		a.Defaults.Repository.Visibility != b.Defaults.Repository.Visibility ||
+		a.Defaults.Repository.MainBranch != b.Defaults.Repository.MainBranch ||
+		!limitEqual(a.Defaults.Repository.MaxFileMB, b.Defaults.Repository.MaxFileMB) ||
+		boolSettingValue(a.Defaults.Repository.DeleteMergedBranch, DefaultDeleteMergedBranch) != boolSettingValue(b.Defaults.Repository.DeleteMergedBranch, DefaultDeleteMergedBranch) {
 		return false
 	}
 	return true

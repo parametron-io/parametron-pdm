@@ -290,11 +290,7 @@ func (s *Service) CreateRepository(
 	if err := model.ValidateSlug(input.Slug); err != nil {
 		return model.Repository{}, err
 	}
-	visibility, err := model.ParseVisibility(input.Visibility)
-	if err != nil {
-		return model.Repository{}, err
-	}
-	_, access, err := s.getProjectForActor(ctx, actor, projectSlug)
+	project, access, err := s.getProjectForActor(ctx, actor, projectSlug)
 	if err != nil {
 		return model.Repository{}, err
 	}
@@ -304,18 +300,39 @@ func (s *Service) CreateRepository(
 	if !access.Visible || !access.allows(PermissionRepoAdmin) {
 		return model.Repository{}, model.ErrForbidden
 	}
+	repoDefaults := s.serverDefaults().Repository
+	defaultBranch := strings.TrimSpace(repoDefaults.MainBranch)
+	if defaultBranch == "" {
+		defaultBranch = serverconfig.DefaultMainBranch
+	}
+	visibility := model.VisibilityPrivate
+	visibilityFollowsProject := false
+	if strings.TrimSpace(input.Visibility) != "" {
+		visibility, err = model.ParseVisibility(input.Visibility)
+		if err != nil {
+			return model.Repository{}, err
+		}
+	} else if repoDefaults.Visibility == "project" {
+		visibility = project.Visibility
+		visibilityFollowsProject = true
+	}
+	maxFileBytes := s.defaultMaxFileBytes()
+	deleteMergedBranch := s.defaultDeleteMergedBranch()
 
 	createdPath := ""
 	repository, err := s.store.CreateRepository(ctx, store.CreateRepositoryParams{
-		ProjectSlug:   projectSlug,
-		Slug:          input.Slug,
-		DefaultBranch: "main",
-		Visibility:    visibility,
-		ActorID:       actor.ID,
-		Origin:        meta.Origin,
-		IPAddress:     meta.IPAddress,
+		ProjectSlug:              projectSlug,
+		Slug:                     input.Slug,
+		DefaultBranch:            defaultBranch,
+		Visibility:               visibility,
+		VisibilityFollowsProject: visibilityFollowsProject,
+		MaxFileBytes:             maxFileBytes,
+		DeleteMergedBranch:       deleteMergedBranch,
+		ActorID:                  actor.ID,
+		Origin:                   meta.Origin,
+		IPAddress:                meta.IPAddress,
 	}, func(repoID int64) error {
-		path, initErr := gitstore.InitBare(ctx, s.gitRoot, repoID, "main")
+		path, initErr := gitstore.InitBare(ctx, s.gitRoot, repoID, defaultBranch)
 		if initErr != nil {
 			return model.NewError("storage_failed", "bare git repository initialization failed")
 		}

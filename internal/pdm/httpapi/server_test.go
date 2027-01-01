@@ -298,6 +298,17 @@ func TestCreateProjectRejectsInvalidInputAndConflicts(t *testing.T) {
 	}
 }
 
+func repositoryValuesEqual(a, b model.Repository) bool {
+	if (a.MaxFileBytes == nil) != (b.MaxFileBytes == nil) {
+		return false
+	}
+	if a.MaxFileBytes != nil && *a.MaxFileBytes != *b.MaxFileBytes {
+		return false
+	}
+	a.MaxFileBytes, b.MaxFileBytes = nil, nil
+	return a == b
+}
+
 func TestCreateRepositoryInitializesBareGitAndDefaultsToPrivate(t *testing.T) {
 	env := newTestEnv(t)
 	rec := env.request(t, http.MethodPost, "/api/v1/projects", env.token, map[string]any{
@@ -321,8 +332,10 @@ func TestCreateRepositoryInitializesBareGitAndDefaultsToPrivate(t *testing.T) {
 	}
 	repository := decodeRepository(t, rec)
 	if repository.ID == 0 || repository.ProjectID != project.ID || repository.Slug != "part-x" ||
-		repository.DefaultBranch != "main" || repository.Visibility != model.VisibilityPrivate ||
-		repository.IsConfigRepo || repository.CreatedAt == "" {
+		repository.DefaultBranch != "main" || repository.Visibility != model.VisibilityInternal ||
+		!repository.VisibilityFollowsProject || repository.MaxFileBytes == nil ||
+		*repository.MaxFileBytes != serverconfig.DefaultMaxFileMB*serverconfig.BytesPerMB ||
+		!repository.DeleteMergedBranch || repository.IsConfigRepo || repository.CreatedAt == "" {
 		t.Fatalf("unexpected repository: %+v", repository)
 	}
 
@@ -342,7 +355,7 @@ func TestCreateRepositoryInitializesBareGitAndDefaultsToPrivate(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get repo status = %d, want 200", rec.Code)
 	}
-	if got := decodeRepository(t, rec); got != repository {
+	if got := decodeRepository(t, rec); !repositoryValuesEqual(got, repository) {
 		t.Fatalf("get repo %+v != created %+v", got, repository)
 	}
 
@@ -355,7 +368,7 @@ func TestCreateRepositoryInitializesBareGitAndDefaultsToPrivate(t *testing.T) {
 		t.Fatalf("decode repo list: %v", err)
 	}
 	if len(list.Repositories) != 2 || !list.Repositories[0].IsConfigRepo || list.Repositories[0].Slug != model.ConfigRepoSlug ||
-		list.Repositories[1] != repository {
+		!repositoryValuesEqual(list.Repositories[1], repository) {
 		t.Fatalf("unexpected repositories: %+v", list.Repositories)
 	}
 

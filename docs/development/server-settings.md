@@ -26,6 +26,11 @@ defaults:
     max_projects: 5
     min_password_length: 8
     session_hours: 12
+  repository:
+    visibility: project
+    main_branch: main
+    max_file_mb: 500
+    delete_merged_branch: true
 ```
 
 - `version` must be `1`.
@@ -47,6 +52,13 @@ defaults:
   `defaults.user.min_password_length` is `8`–`64` (default `8`); and
   `defaults.user.session_hours` is `12`, `168`, or `720` (default `12`). All
   new keys are optional; a file without them uses the built-in values above.
+- `defaults.repository.visibility` is `project` (default) or `private`;
+  `defaults.repository.main_branch` is a valid branch name (default `main`);
+  `defaults.repository.max_file_mb` is `1` or more, or `none` for no limit
+  (default `500`; `1 MB` is `1024^2` bytes); and
+  `defaults.repository.delete_merged_branch` is a boolean defaulting to `true`.
+  In `PUT /api/v1/admin/settings` these four keys are required like all other
+  settings keys; in `server.yaml` they stay optional.
 - Number settings take whole numbers only in both `server.yaml` and JSON;
   fractional values such as `1.5` are rejected.
 - Unknown keys and wrong values are rejected.
@@ -110,6 +122,8 @@ PDM caches the last valid settings in memory:
 - Missing repository, an empty repository directory, or a repository without a
   commit: built-in values (no company, approvals `1`).
 - Unreadable or invalid `server.yaml`: log an error and use built-in values.
+  The next save always writes a valid file even when the values equal the
+  built-in fallback.
 - Missing or invalid logo only: log an error, keep company and defaults, drop
   the logo.
 
@@ -140,6 +154,30 @@ password set after the change (existing passwords keep working; the
 sessions keep their stored expiry. See
 [ADR 0064](../decisions/0064-server-roles-and-limits.md) and
 [ADR 0065](../decisions/0065-server-settings-http.md).
+
+## Repository defaults
+
+New non-config repositories copy all four `defaults.repository` keys:
+`main_branch` becomes `default_branch`; visibility `project` follows the
+project now and after later project visibility changes
+(`visibility_follows_project: true`), while `private` stays private; `max_file_mb`
+becomes `max_file_bytes` (`none` -> null/no limit); and `delete_merged_branch`
+controls source branch deletion after merges and during interrupted-merge
+recovery. Explicit create-request visibility uses that visibility and stops
+following. `.parametron` always uses `main`, has no file limit, keeps merged
+branch deletion enabled, and is not affected by these defaults. Existing
+repositories are migrated with no file limit, merged branches deleted, and
+follow enabled only when their non-private visibility already equals their
+project visibility, so nothing becomes more visible. Admin-only
+`PATCH /api/v1/projects/{project}/repos/{repo}` can change
+`visibility_follows_project`, `max_file_bytes`, and `delete_merged_branch`
+(`visibility` together with `visibility_follows_project: true` is
+`400 invalid_request`; `visibility` alone stops following). Check-ins with a
+file above `max_file_bytes` return `413 file_too_large` with `path`,
+`size_bytes`, and `limit_bytes`; upload targets reject a known oversize before
+upload starts, and check-in refuses before any commit. Existing files and
+merges of them keep working. See
+[ADR 0066](../decisions/0066-repository-defaults-and-settings.md).
 
 ## Backup and restore
 

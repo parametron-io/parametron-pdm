@@ -1,8 +1,12 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"parametron/internal/pdm/model"
@@ -17,13 +21,51 @@ type UpdateProjectInput struct {
 	Visibility  *string `json:"visibility,omitempty"`
 }
 
+// OptionalInt64 distinguishes an omitted JSON field from explicit null.
+type OptionalInt64 struct {
+	Set   bool
+	Value *int64
+}
+
+func (o *OptionalInt64) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	trimmed := bytes.TrimSpace(data)
+	if string(trimmed) == "null" {
+		o.Value = nil
+		return nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.UseNumber()
+	var raw any
+	if err := decoder.Decode(&raw); err != nil {
+		return errors.New("max_file_bytes must be a whole number or null")
+	}
+	number, ok := raw.(json.Number)
+	if !ok {
+		return errors.New("max_file_bytes must be a whole number or null")
+	}
+	text := number.String()
+	if strings.ContainsAny(text, ".eE") {
+		return errors.New("max_file_bytes must be a whole number or null")
+	}
+	value, err := json.Number(text).Int64()
+	if err != nil {
+		return errors.New("max_file_bytes must be a whole number or null")
+	}
+	o.Value = &value
+	return nil
+}
+
 // UpdateRepositoryInput is the API input for repository lifecycle metadata
-// updates.
+// updates and admin-only repository settings.
 type UpdateRepositoryInput struct {
-	Slug        *string `json:"slug,omitempty"`
-	Name        *string `json:"name,omitempty"`
-	Description *string `json:"description,omitempty"`
-	Visibility  *string `json:"visibility,omitempty"`
+	Slug                     *string       `json:"slug,omitempty"`
+	Name                     *string       `json:"name,omitempty"`
+	Description              *string       `json:"description,omitempty"`
+	Visibility               *string       `json:"visibility,omitempty"`
+	VisibilityFollowsProject *bool         `json:"visibility_follows_project,omitempty"`
+	MaxFileBytes             OptionalInt64 `json:"max_file_bytes"`
+	DeleteMergedBranch       *bool         `json:"delete_merged_branch,omitempty"`
 }
 
 // LifecycleDeleteInput carries explicit deletion confirmation/force flags.
@@ -93,7 +135,30 @@ func updateRepositoryDiff(before, after model.Repository) map[string]any {
 	if before.Visibility != after.Visibility {
 		changes["visibility"] = map[string]any{"old": string(before.Visibility), "new": string(after.Visibility)}
 	}
+	if before.VisibilityFollowsProject != after.VisibilityFollowsProject {
+		changes["visibility_follows_project"] = map[string]any{"old": before.VisibilityFollowsProject, "new": after.VisibilityFollowsProject}
+	}
+	if !int64ValuesEqual(before.MaxFileBytes, after.MaxFileBytes) {
+		changes["max_file_bytes"] = map[string]any{"old": int64Value(before.MaxFileBytes), "new": int64Value(after.MaxFileBytes)}
+	}
+	if before.DeleteMergedBranch != after.DeleteMergedBranch {
+		changes["delete_merged_branch"] = map[string]any{"old": before.DeleteMergedBranch, "new": after.DeleteMergedBranch}
+	}
 	return changes
+}
+
+func int64ValuesEqual(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func int64Value(value *int64) any {
+	if value == nil {
+		return nil
+	}
+	return *value
 }
 
 func (s *Service) enqueueProjectLifecycleEvent(ctx context.Context, projectID, repoID, actorID int64, eventType, targetType string, targetID int64, summary string, diff map[string]any, now time.Time) {
@@ -205,12 +270,26 @@ func (s *Service) UpdateRepository(ctx context.Context, actor model.User, projec
 	if decision.Archived {
 		return model.Repository{}, model.ErrRepositoryArchived
 	}
-	if input.Slug == nil && input.Name == nil && input.Description == nil && input.Visibility == nil {
+	if input.Slug == nil && input.Name == nil && input.Description == nil && input.Visibility == nil &&
+		input.VisibilityFollowsProject == nil && !input.MaxFileBytes.Set && input.DeleteMergedBranch == nil {
 		return model.Repository{}, model.NewError("invalid_request", "at least one lifecycle field is required")
+	}
+	if !actor.IsInstanceAdmin && (input.VisibilityFollowsProject != nil || input.MaxFileBytes.Set || input.DeleteMergedBranch != nil) {
+		return model.Repository{}, model.ErrForbidden
+	}
+	if input.Visibility != nil && input.VisibilityFollowsProject != nil && *input.VisibilityFollowsProject {
+		return model.Repository{}, model.NewError("invalid_request", "visibility and visibility_follows_project cannot be combined when visibility_follows_project is true")
+	}
+	if input.MaxFileBytes.Set && input.MaxFileBytes.Value != nil && *input.MaxFileBytes.Value < 1 {
+		return model.Repository{}, model.NewError("invalid_request", "max_file_bytes must be 1 or more, or null for no limit")
 	}
 	params := store.UpdateRepositoryLifecycleParams{
 		RepoID: repo.ID, Slug: input.Slug, Name: input.Name, Description: input.Description,
-		ActorID: actor.ID, Origin: normalizeMetaOrigin(meta), IPAddress: meta.IPAddress, Now: time.Now().UTC(),
+		VisibilityFollowsProject: input.VisibilityFollowsProject,
+		MaxFileBytesSet:          input.MaxFileBytes.Set,
+		MaxFileBytes:             input.MaxFileBytes.Value,
+		DeleteMergedBranch:       input.DeleteMergedBranch,
+		ActorID:                  actor.ID, Origin: normalizeMetaOrigin(meta), IPAddress: meta.IPAddress, Now: time.Now().UTC(),
 	}
 	if input.Visibility != nil {
 		visibility, err := model.ParseVisibility(*input.Visibility)

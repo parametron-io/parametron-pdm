@@ -34,9 +34,17 @@ type adminUserDefaultsJSON struct {
 	SessionHours      int    `json:"session_hours"`
 }
 
+type adminRepositoryDefaultsJSON struct {
+	Visibility         string `json:"visibility"`
+	MainBranch         string `json:"main_branch"`
+	MaxFileMB          *int64 `json:"max_file_mb"`
+	DeleteMergedBranch bool   `json:"delete_merged_branch"`
+}
+
 type adminDefaultsJSON struct {
-	Project adminProjectDefaultsJSON `json:"project"`
-	User    adminUserDefaultsJSON    `json:"user"`
+	Project    adminProjectDefaultsJSON    `json:"project"`
+	User       adminUserDefaultsJSON       `json:"user"`
+	Repository adminRepositoryDefaultsJSON `json:"repository"`
 }
 
 type adminSettingsJSON struct {
@@ -82,6 +90,18 @@ func adminSettingsResponseFromView(view service.ServerSettingsView) adminSetting
 	if role == "" {
 		role = serverconfig.DefaultUserRole
 	}
+	repoVisibility := settings.Defaults.Repository.Visibility
+	if repoVisibility == "" {
+		repoVisibility = serverconfig.DefaultRepositoryVisibility
+	}
+	mainBranch := settings.Defaults.Repository.MainBranch
+	if mainBranch == "" {
+		mainBranch = serverconfig.DefaultMainBranch
+	}
+	deleteMergedBranch := serverconfig.DefaultDeleteMergedBranch
+	if settings.Defaults.Repository.DeleteMergedBranch != nil {
+		deleteMergedBranch = *settings.Defaults.Repository.DeleteMergedBranch
+	}
 	var company *adminCompanyJSON
 	if settings.Company != nil {
 		company = &adminCompanyJSON{Name: settings.Company.Name, TimeZone: settings.Company.TimeZone}
@@ -109,6 +129,12 @@ func adminSettingsResponseFromView(view service.ServerSettingsView) adminSetting
 					MaxProjects:       copyLimitPointer(settings.Defaults.User.MaxProjects),
 					MinPasswordLength: minPasswordLength,
 					SessionHours:      sessionHours,
+				},
+				Repository: adminRepositoryDefaultsJSON{
+					Visibility:         repoVisibility,
+					MainBranch:         mainBranch,
+					MaxFileMB:          copyLimitPointer(settings.Defaults.Repository.MaxFileMB),
+					DeleteMergedBranch: deleteMergedBranch,
 				},
 			},
 		},
@@ -426,7 +452,7 @@ func parseAdminSettingsJSON(raw json.RawMessage) (serverconfig.Settings, error) 
 	if err != nil {
 		return serverconfig.Settings{}, err
 	}
-	if err := checkAllowedJSONKeys(defaultsObject, "defaults", map[string]struct{}{"project": {}, "user": {}}, nil); err != nil {
+	if err := checkAllowedJSONKeys(defaultsObject, "defaults", map[string]struct{}{"project": {}, "user": {}, "repository": {}}, nil); err != nil {
 		return serverconfig.Settings{}, err
 	}
 	projectRaw, err := requireJSONKey(defaultsObject, "project", "defaults.project")
@@ -547,11 +573,68 @@ func parseAdminSettingsJSON(raw json.RawMessage) (serverconfig.Settings, error) 
 		return serverconfig.Settings{}, invalidSettings("defaults.user.session_hours", "must be a whole number (12, 168, or 720)")
 	}
 	user.SessionHours = &sessionValue
+	repository := serverconfig.RepositoryDefaults{}
+	repositoryRaw, err := requireJSONKey(defaultsObject, "repository", "defaults.repository")
+	if err != nil {
+		return serverconfig.Settings{}, err
+	}
+	repositoryObject, err := parseJSONObjectRaw(repositoryRaw, "defaults.repository")
+	if err != nil {
+		return serverconfig.Settings{}, err
+	}
+	if err := checkAllowedJSONKeys(repositoryObject, "defaults.repository", map[string]struct{}{
+		"visibility": {}, "main_branch": {}, "max_file_mb": {}, "delete_merged_branch": {},
+	}, nil); err != nil {
+		return serverconfig.Settings{}, err
+	}
+	repoVisibilityRaw, err := requireJSONKey(repositoryObject, "visibility", "defaults.repository.visibility")
+	if err != nil {
+		return serverconfig.Settings{}, err
+	}
+	repoVisibilityValue, err := parseStringRaw(repoVisibilityRaw)
+	if err != nil {
+		return serverconfig.Settings{}, invalidSettings("defaults.repository.visibility", "must be a string")
+	}
+	if repoVisibilityValue == "" {
+		return serverconfig.Settings{}, invalidSettings("defaults.repository.visibility", "must be project or private")
+	}
+	repository.Visibility = repoVisibilityValue
+	mainBranchRaw, err := requireJSONKey(repositoryObject, "main_branch", "defaults.repository.main_branch")
+	if err != nil {
+		return serverconfig.Settings{}, err
+	}
+	mainBranchValue, err := parseStringRaw(mainBranchRaw)
+	if err != nil {
+		return serverconfig.Settings{}, invalidSettings("defaults.repository.main_branch", "must be a string")
+	}
+	if err := model.ValidateBranchName(mainBranchValue); err != nil {
+		return serverconfig.Settings{}, invalidSettings("defaults.repository.main_branch", "must be a valid branch name")
+	}
+	repository.MainBranch = mainBranchValue
+	maxFileMBRaw, err := requireJSONKey(repositoryObject, "max_file_mb", "defaults.repository.max_file_mb")
+	if err != nil {
+		return serverconfig.Settings{}, err
+	}
+	maxFileMB, err := parseJSONLimitValue(maxFileMBRaw, "defaults.repository.max_file_mb")
+	if err != nil {
+		return serverconfig.Settings{}, err
+	}
+	repository.MaxFileMB = maxFileMB
+	deleteMergedRaw, err := requireJSONKey(repositoryObject, "delete_merged_branch", "defaults.repository.delete_merged_branch")
+	if err != nil {
+		return serverconfig.Settings{}, err
+	}
+	deleteMergedValue, err := parseBoolRaw(deleteMergedRaw)
+	if err != nil {
+		return serverconfig.Settings{}, invalidSettings("defaults.repository.delete_merged_branch", "must be true or false")
+	}
+	repository.DeleteMergedBranch = &deleteMergedValue
 	return serverconfig.Settings{
 		Company: company,
 		Defaults: serverconfig.Defaults{
-			Project: project,
-			User:    user,
+			Project:    project,
+			User:       user,
+			Repository: repository,
 		},
 	}, nil
 }

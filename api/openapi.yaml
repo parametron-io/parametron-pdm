@@ -1084,12 +1084,18 @@ paths:
           $ref: "#/components/responses/NotFound"
     post:
       operationId: createRepository
-      summary: Create a repository and initialize its bare Git repository on main
+      summary: Create a repository and initialize its bare Git repository on the configured main branch
       description: |
         Creates the repository row, initializes `<data-dir>/git/<repo-id>.git`
-        as a bare Git repository on branch `main`, and records a `repo.created`
-        audit event in the same transaction. Visibility defaults to `private`
-        and cannot be broader than the project visibility.
+        as a bare Git repository on `defaults.repository.main_branch`, and
+        records a `repo.created` audit event in the same transaction. New
+        non-config repositories copy all four repository defaults:
+        visibility (`project` follows the project now and later; `private`
+        stays private), main_branch, max_file_mb (converted to max_file_bytes),
+        and delete_merged_branch. Explicit visibility uses that visibility and
+        stops following. Visibility cannot be broader than the project
+        visibility. `.parametron` always uses main, has no file limit, and is
+        not affected.
       requestBody:
         required: true
         content:
@@ -1143,15 +1149,18 @@ paths:
           $ref: "#/components/responses/NotFound"
     patch:
       operationId: updateRepository
-      summary: Update repository slug/name/description/visibility (active repositories)
+      summary: Update repository slug/name/description/visibility and repository settings (active repositories)
       description: |
         Requires visible repository + repo:admin ceiling. At least one field is
         required; archived repository/project refuses 409 repository_archived/
         project_archived. Slug unique per project (repository_exists), name/
         description validated, visibility cannot exceed project ceiling.
-        Config repository .parametron slug/name cannot be changed
-        (409 config_repo_protected). Records repo.updated audit and best-effort
-        repo.updated notification event.
+        visibility together with visibility_follows_project=true is 400
+        invalid_request; visibility alone stops following. visibility_follows_project,
+        max_file_bytes (number or null for no limit), and delete_merged_branch are
+        admin only. Config repository .parametron slug/name cannot be changed and
+        repository setting fields are protected (409 config_repo_protected).
+        Records repo.updated audit and best-effort repo.updated notification event.
       requestBody:
         required: true
         content:
@@ -1170,7 +1179,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          description: repo:admin ceiling required (forbidden)
+          description: repo:admin ceiling required; visibility_follows_project, max_file_bytes, and delete_merged_branch additionally require the server admin role (forbidden)
           content:
             application/json:
               schema:
@@ -4010,6 +4019,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: Check-in file exceeds repository max_file_bytes (`file_too_large` with details path, size_bytes, limit_bytes); refused before any commit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/repos/{repo}/objects:
     parameters:
       - $ref: "#/components/parameters/repoId"
@@ -4038,6 +4053,12 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: Existing object size mismatch (`object_conflict`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: Size exceeds repository max_file_bytes before upload starts (`file_too_large` with details path "", size_bytes, limit_bytes)
           content:
             application/json:
               schema:
@@ -6175,7 +6196,7 @@ components:
             - $ref: "#/components/schemas/AdminCompanySettings"
         defaults:
           type: object
-          required: [project, user]
+          required: [project, user, repository]
           properties:
             project:
               type: object
@@ -6216,6 +6237,25 @@ components:
                 session_hours:
                   type: integer
                   enum: [12, 168, 720]
+            repository:
+              type: object
+              required: [visibility, main_branch, max_file_mb, delete_merged_branch]
+              properties:
+                visibility:
+                  type: string
+                  enum: [project, private]
+                  description: New repository visibility default; project follows the project visibility
+                main_branch:
+                  type: string
+                  description: New non-config repository main branch name (existing branch-name rules)
+                max_file_mb:
+                  type: integer
+                  minimum: 1
+                  nullable: true
+                  description: New repository maximum file size in MiB; null means none
+                delete_merged_branch:
+                  type: boolean
+                  description: Delete the source branch after merge for new repositories
     AdminCompanySettings:
       type: object
       required: [name, time_zone]
@@ -6446,7 +6486,7 @@ components:
           format: date-time
     Repository:
       type: object
-      required: [id, projectId, slug, defaultBranch, visibility, isConfigRepo, createdAt]
+      required: [id, projectId, slug, defaultBranch, visibility, visibility_follows_project, max_file_bytes, delete_merged_branch, isConfigRepo, createdAt]
       properties:
         id:
           type: integer
@@ -6461,9 +6501,20 @@ components:
           type: string
         defaultBranch:
           type: string
-          const: main
+          description: Main branch of this repository (defaults.repository.main_branch at creation; .parametron always uses main)
         visibility:
           $ref: "#/components/schemas/Visibility"
+        visibility_follows_project:
+          type: boolean
+          description: Repository visibility follows the project now and after project visibility changes
+        max_file_bytes:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: Maximum file size in bytes for check-ins; null means no limit (.parametron always null)
+        delete_merged_branch:
+          type: boolean
+          description: Delete the source branch after a merge (and during interrupted-merge recovery)
         isConfigRepo:
           type: boolean
         forkedFromRepoId:
@@ -6522,6 +6573,17 @@ components:
           maxLength: 2048
         visibility:
           $ref: "#/components/schemas/Visibility"
+        visibility_follows_project:
+          type: boolean
+          description: Admin only. Follow project visibility now and later; cannot be combined with visibility when true
+        max_file_bytes:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: Admin only. Maximum check-in file size in bytes; null means no limit
+        delete_merged_branch:
+          type: boolean
+          description: Admin only. Delete the source branch after merge and during interrupted-merge recovery
     LifecycleDeleteRequest:
       type: object
       additionalProperties: false
