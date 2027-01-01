@@ -3,6 +3,8 @@
 FROM golang:1.26-alpine AS builder
 
 ARG PDM_VERSION=dev
+ARG PDM_COMMIT=unknown
+ARG PDM_BUILT_AT=
 
 WORKDIR /src
 
@@ -13,7 +15,7 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
     -trimpath \
-    -ldflags "-s -w -X parametron/internal/pdm/httpapi.Version=${PDM_VERSION}" \
+    -ldflags "-s -w -X parametron/internal/pdm/httpapi.Version=${PDM_VERSION} -X parametron/internal/pdm/httpapi.Commit=${PDM_COMMIT} -X parametron/internal/pdm/httpapi.BuiltAt=${PDM_BUILT_AT}" \
     -o /out/parametron-pdm \
     ./cmd/parametron-pdm
 

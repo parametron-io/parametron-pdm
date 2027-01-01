@@ -264,16 +264,18 @@ func TestConfigureNotificationDeliveryPolicyAndCAFile(t *testing.T) {
 }
 
 type fakeSMTPConfig struct {
-	cert      tls.Certificate
-	certPEM   []byte
-	port      int
-	startTLS  bool
-	silent    bool
-	listener  net.Listener
-	mu        sync.Mutex
-	messages  []string
-	cmdLines  []string
-	closeOnce sync.Once
+	cert        tls.Certificate
+	certPEM     []byte
+	port        int
+	startTLS    bool
+	silent      bool
+	rejectAuth  bool
+	authMessage string
+	listener    net.Listener
+	mu          sync.Mutex
+	messages    []string
+	cmdLines    []string
+	closeOnce   sync.Once
 }
 
 func generateSMTPTestCertificate(t *testing.T) (tls.Certificate, []byte, string) {
@@ -376,6 +378,14 @@ func (f *fakeSMTPConfig) handle(conn net.Conn) {
 			reader = bufio.NewReader(conn)
 			tlsActive = true
 		case strings.HasPrefix(upper, "AUTH PLAIN"):
+			if f.rejectAuth {
+				message := f.authMessage
+				if message == "" {
+					message = "5.7.8 Authentication credentials invalid"
+				}
+				_, _ = fmt.Fprintf(conn, "535 %s\r\n", message)
+				continue
+			}
 			_, _ = fmt.Fprintf(conn, "235 2.7.0 Authentication successful\r\n")
 		case strings.HasPrefix(upper, "MAIL FROM"):
 			_, _ = fmt.Fprintf(conn, "250 2.1.0 OK\r\n")

@@ -95,6 +95,8 @@ are maintained in `parametron-docs`:
 | Server roles and project, repository, and storage limits | [ADR 0064](../decisions/0064-server-roles-and-limits.md) |
 | Server settings admin HTTP API and additional defaults | [ADR 0065](../decisions/0065-server-settings-http.md) |
 | Repository defaults, visibility following, file limits, and merged branch cleanup | [ADR 0066](../decisions/0066-repository-defaults-and-settings.md) |
+| Admin server status, storage self-test, and server-wide email | [ADR 0067](../decisions/0067-server-status-and-server-email.md) |
+| Admin server status and server-wide email | [Server Status and Server-Wide Email](server-status-and-server-email.md) |
 | Server-wide settings file and behavior | [Server-Wide Settings](server-settings.md) |
 | Production validation targets and CI stages | [Production Validation](production-validation.md) |
 | Read-only repository browsing, commit history, and diffs | [ADR 0031](../decisions/0031-read-only-repository-browsing.md) |

@@ -58,6 +58,11 @@ type Local struct {
 	root string
 }
 
+// Describe reports the safe local backend description.
+func (l *Local) Describe() StorageDescription {
+	return StorageDescription{Type: "local"}
+}
+
 // NewLocal creates a local object store rooted at root.
 func NewLocal(root string) *Local {
 	return &Local{root: root}
@@ -242,7 +247,7 @@ func (l *Local) List(ctx context.Context) ([]Info, error) {
 			return nil, fmt.Errorf("list object prefix %q: %w", prefix.Name(), err)
 		}
 		for _, entry := range entries {
-			if entry.IsDir() || !digestPattern.MatchString(entry.Name()) {
+			if entry.IsDir() || !digestPattern.MatchString(entry.Name()) || IsServerStorageTestObject(entry.Name()) {
 				continue
 			}
 			info, err := entry.Info()

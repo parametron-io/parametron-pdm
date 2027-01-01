@@ -21,10 +21,13 @@ import (
 	"parametron/internal/pdm/storage"
 )
 
-// Version is the PDM server version reported by the health endpoint. It is a
-// package var (default "dev") so release builds can inject it with
-// -ldflags "-X parametron/internal/pdm/httpapi.Version=0.1.0".
-var Version = "dev"
+// Version, Commit, and BuiltAt are injected at build time with
+// -ldflags "-X parametron/internal/pdm/httpapi.Version=... -X ...Commit=... -X ...BuiltAt=...".
+var (
+	Version = "dev"
+	Commit  = "unknown"
+	BuiltAt = ""
+)
 
 const (
 	maxRequestBodyBytes            = 64 << 20
@@ -173,6 +176,9 @@ func newHandler(cfg Config) (*Handler, http.Handler) {
 	mux.Handle("GET /api/v1/users", h.authenticate(http.HandlerFunc(h.listUsers)))
 	mux.Handle("GET /api/v1/users/{id}", h.authenticate(http.HandlerFunc(h.getUser)))
 	mux.Handle("PATCH /api/v1/admin/users/{id}", h.authenticate(http.HandlerFunc(h.updateAdminUser)))
+	mux.Handle("GET /api/v1/admin/server", h.authenticate(http.HandlerFunc(h.getAdminServer)))
+	mux.Handle("POST /api/v1/admin/server/storage/test", h.authenticate(http.HandlerFunc(h.testAdminServerStorage)))
+	mux.Handle("POST /api/v1/admin/server/email/test", h.authenticate(http.HandlerFunc(h.testAdminServerEmail)))
 	mux.Handle("GET /api/v1/admin/settings", h.authenticate(http.HandlerFunc(h.getAdminSettings)))
 	mux.Handle("PUT /api/v1/admin/settings", h.authenticate(http.HandlerFunc(h.putAdminSettings)))
 	mux.Handle("PUT /api/v1/admin/settings/logo", h.authenticate(http.HandlerFunc(h.putAdminSettingsLogo)))
@@ -1194,6 +1200,7 @@ func statusForCode(code string) int {
 		"force_required", "config_repo_protected", "project_archived", "repository_archived", "repository_read_only", "merge_in_progress",
 		"setup_already_done", "project_limit_reached", "repository_limit_reached", "user_disabled", "server_account",
 		"settings_changed", "settings_busy",
+		"email_not_set_up", "test_running",
 		"repository_has_active_locks", "repository_has_active_jobs", "repository_has_open_pull_requests",
 		"project_has_active_locks", "project_has_active_jobs", "project_has_open_pull_requests":
 		return http.StatusConflict

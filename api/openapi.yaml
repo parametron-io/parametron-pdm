@@ -658,6 +658,104 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/server:
+    get:
+      operationId: getAdminServer
+      summary: Read admin-only server status from cached checks
+      description: |-
+        Admin only. Never waits for object storage or the mail server; returns the
+        last cached storage/email check state plus build info, disk/memory usage,
+        database state/size, and database-derived storage used bytes. Secrets are
+        never returned; errors contain only a safe code and short message.
+      responses:
+        "200":
+          description: Admin server status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminServerStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/server/storage/test:
+    post:
+      operationId: testAdminServerStorage
+      summary: Run the admin object storage write/read/compare/delete self-test
+      description: |-
+        Admin only. Writes a small reserved test object, reads it back, compares,
+        and deletes it within 30 seconds, updating storage status/checked_at/error.
+        The test object never appears as stored content, in backups, or in quotas;
+        leftovers are cleaned at startup/recovery. A concurrent storage test returns
+        409 test_running. Records an audit event for the acting admin.
+      responses:
+        "200":
+          description: Storage test result (ok true with duration_ms, or ok false with safe error)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminServerTestResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Another storage test is running (test_running)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/server/email/test:
+    post:
+      operationId: testAdminServerEmail
+      summary: Send one short server test email
+      description: |-
+        Admin only. Sends one short email to `to` using the server-wide SMTP
+        configuration within 30 seconds, updating email status/checked_at/error and
+        last_sent_at on success. Without server email returns 409 email_not_set_up.
+        A concurrent email test returns 409 test_running. Server/mail error text and
+        configured secrets never appear in responses, logs, or audit events.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminServerEmailTestRequest"
+      responses:
+        "200":
+          description: Email test result (ok true with duration_ms, or ok false with safe error)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminServerTestResult"
+        "400":
+          description: Invalid request or recipient (invalid_request)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Email not configured or another email test is running (email_not_set_up, test_running)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/users/{id}:
     parameters:
       - name: id
@@ -6168,6 +6266,157 @@ components:
         projects_owned:
           type: integer
           minimum: 0
+    AdminServerStatus:
+      type: object
+      required: [version, commit, built_at, started_at, disk, memory, database, storage, email]
+      properties:
+        version:
+          type: string
+        commit:
+          type: string
+        built_at:
+          type: string
+        started_at:
+          type: string
+          format: date-time
+        disk:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/AdminServerDisk"
+        memory:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/AdminServerMemory"
+        database:
+          $ref: "#/components/schemas/AdminServerDatabase"
+        storage:
+          $ref: "#/components/schemas/AdminServerStorage"
+        email:
+          $ref: "#/components/schemas/AdminServerEmail"
+    AdminServerDisk:
+      type: object
+      required: [used_bytes, total_bytes]
+      properties:
+        used_bytes:
+          type: integer
+          minimum: 0
+        total_bytes:
+          type: integer
+          minimum: 0
+    AdminServerMemory:
+      type: object
+      required: [used_bytes, total_bytes]
+      properties:
+        used_bytes:
+          type: integer
+          minimum: 0
+        total_bytes:
+          type: integer
+          minimum: 0
+    AdminServerDatabase:
+      type: object
+      required: [status, type, size_bytes]
+      properties:
+        status:
+          type: string
+          enum: [working, not_working]
+        type:
+          type: string
+          enum: [sqlite]
+        size_bytes:
+          type: integer
+          minimum: 0
+    AdminServerStorage:
+      type: object
+      required: [status, type, address, bucket, access_key_set, used_bytes, checked_at, error]
+      properties:
+        status:
+          type: string
+          enum: [working, not_working, not_checked]
+        type:
+          type: string
+          enum: [s3, local]
+        address:
+          type: string
+          nullable: true
+        bucket:
+          type: string
+          nullable: true
+        access_key_set:
+          type: boolean
+        used_bytes:
+          type: integer
+          minimum: 0
+          description: Durable object bytes from the database, never object listing
+        checked_at:
+          type: string
+          format: date-time
+          nullable: true
+        error:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/AdminServerError"
+    AdminServerEmail:
+      type: object
+      required: [status, host, port, encryption, from, username_set, password_set, last_sent_at, checked_at, error]
+      properties:
+        status:
+          type: string
+          enum: [working, not_working, not_checked, not_set_up]
+        host:
+          type: string
+        port:
+          type: integer
+        encryption:
+          type: string
+          enum: [starttls, tls, none]
+        from:
+          type: string
+        username_set:
+          type: boolean
+        password_set:
+          type: boolean
+        last_sent_at:
+          type: string
+          format: date-time
+          nullable: true
+        checked_at:
+          type: string
+          format: date-time
+          nullable: true
+        error:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/AdminServerError"
+    AdminServerError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+    AdminServerTestResult:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+        duration_ms:
+          type: integer
+          minimum: 0
+        error:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/AdminServerError"
+    AdminServerEmailTestRequest:
+      type: object
+      additionalProperties: false
+      required: [to]
+      properties:
+        to:
+          type: string
+          format: email
     AdminSettingsResponse:
       type: object
       required: [revision, settings, has_logo, text]

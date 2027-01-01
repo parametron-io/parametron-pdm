@@ -46,6 +46,14 @@ type S3 struct {
 	retryBaseDelay time.Duration
 }
 
+// Describe reports the safe S3 backend description without credentials.
+func (s *S3) Describe() StorageDescription {
+	return StorageDescription{
+		Type: "s3", Address: s.cfg.Endpoint, Bucket: s.cfg.Bucket,
+		AccessKeySet: strings.TrimSpace(s.cfg.AccessKeyID) != "",
+	}
+}
+
 type s3StatusError struct {
 	Status  int
 	Code    string
@@ -402,6 +410,9 @@ func (s *S3) List(ctx context.Context) ([]Info, error) {
 			if len(parts) != 2 || len(parts[0]) != 2 || !digestPattern.MatchString(parts[1]) || parts[1][:2] != parts[0] {
 				continue
 			}
+			if IsServerStorageTestObject(parts[1]) {
+				continue
+			}
 			if entry.Size < 0 {
 				return nil, fmt.Errorf("%w: s3 list returned negative object size", ErrBackendFailure)
 			}
@@ -437,9 +448,9 @@ func mapS3StatusError(resp *http.Response) error {
 	}
 	statusErr := &s3StatusError{Status: resp.StatusCode, Code: code, Message: message}
 	if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-		return fmt.Errorf("%w: %v", ErrBackendUnavailable, statusErr)
+		return fmt.Errorf("%w: %w", ErrBackendUnavailable, statusErr)
 	}
-	return fmt.Errorf("%w: %v", ErrBackendFailure, statusErr)
+	return fmt.Errorf("%w: %w", ErrBackendFailure, statusErr)
 }
 
 func isRetryableStatus(status int) bool {

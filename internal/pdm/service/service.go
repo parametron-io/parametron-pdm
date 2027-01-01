@@ -49,6 +49,16 @@ type Service struct {
 	jobLeaseDuration         time.Duration
 	staleJobPolicy           string
 
+	startedAt         time.Time
+	serverStatusMu    sync.Mutex
+	serverEmail       ServerEmailConfig
+	storageStatus     adminCheckState
+	emailStatus       adminCheckState
+	emailLastSentAt   *string
+	storageTestActive bool
+	emailTestActive   bool
+	storageOpCh       chan struct{}
+
 	// mergeCrashHook is a test-only seam used to simulate process crashes at
 	// deterministic merge stages. Production code leaves it nil.
 	mergeCrashHook             func(stage string) error
@@ -120,7 +130,7 @@ func NewWithObjectURLSignerAndNotificationKeyring(st *store.Store, gitRoot strin
 	if urlSigner == nil {
 		urlSigner = presigner
 	}
-	return &Service{
+	svc := &Service{
 		store:                    st,
 		gitRoot:                  gitRoot,
 		objects:                  objects,
@@ -138,7 +148,16 @@ func NewWithObjectURLSignerAndNotificationKeyring(st *store.Store, gitRoot strin
 		runnerOfflineAfter:       defaultRunnerOfflineAfter,
 		jobLeaseDuration:         JobTokenTTL,
 		staleJobPolicy:           string(store.StaleJobPolicyRequeue),
+		startedAt:                time.Now().UTC(),
+		storageOpCh:              make(chan struct{}, 1),
 	}
+	svc.storageOpCh <- struct{}{}
+	return svc
+}
+
+// Store exposes the underlying store for admin status queries.
+func (s *Service) storePing(ctx context.Context) error {
+	return s.store.Ping(ctx)
 }
 
 func (s *Service) ConfigureServerSettings(manager *serverconfig.Manager) {

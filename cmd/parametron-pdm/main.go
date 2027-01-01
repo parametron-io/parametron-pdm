@@ -149,10 +149,16 @@ func run(args []string) error {
 	}); err != nil {
 		return fmt.Errorf("configure notification delivery: %w", err)
 	}
+	pdmService.ConfigureServerEmail(service.ServerEmailConfig{
+		Host: cfg.SMTPHost, Port: cfg.SMTPPort, From: cfg.SMTPFrom,
+		Username: cfg.SMTPUsername, Password: cfg.SMTPPassword,
+		UseTLS: !cfg.SMTPAllowInsecure,
+	})
 	// Run one recovery pass synchronously before accepting requests so
 	// interrupted merges/locks are reconciled first; problematic records are
 	// logged and skipped inside RunRecovery and never block startup.
 	runInitialRecovery(ctx, pdmService)
+	pdmService.StartAdminServerChecks(ctx)
 	go runRecoveryLoop(ctx, pdmService)
 	go runNotificationLoop(ctx, pdmService)
 
