@@ -147,8 +147,8 @@ func TestAdminJobsHTTPListFieldsFiltersPaginationAndPermissions(t *testing.T) {
 		t.Fatalf("status counts = %+v", counts)
 	}
 	for _, job := range list.Jobs {
-		if job.Project.ID != project.ID || job.Project.Slug != "gearbox" || job.Project.Name != "Gearbox" ||
-			job.Repository.ID != repo.ID || job.Repository.Slug != "housing" || job.Repository.Name != "housing" ||
+		if job.Project.ID != project.ID || job.Project.Slug != "gearbox" || job.Project.Name != "Gearbox" || job.Project.Deleted ||
+			job.Repository.ID != repo.ID || job.Repository.Slug != "housing" || job.Repository.Name != "housing" || job.Repository.Deleted ||
 			job.WorkflowName != "ci" || job.CommitSHA == "" || job.CreatedAt == "" {
 			t.Fatalf("job refs/metadata = %+v", job)
 		}
@@ -200,17 +200,63 @@ func TestAdminJobsHTTPListFieldsFiltersPaginationAndPermissions(t *testing.T) {
 		t.Fatalf("jobs status filter = %+v", filtered)
 	}
 
-	// Cancel and try again through existing job endpoints as admin.
-	rec = env.request(t, http.MethodPost, "/api/v1/jobs/"+strconv.FormatInt(jobQueued, 10)+"/cancel", env.token, map[string]any{"reason": "admin cancel"})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("admin cancel status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	rec = env.request(t, http.MethodPost, "/api/v1/jobs/"+strconv.FormatInt(jobQueued, 10)+"/retry", env.token, map[string]any{"reason": "admin retry"})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("admin retry status=%d body=%s", rec.Code, rec.Body.String())
+	// Cancel and try again through existing job endpoints as admin; every true
+	// can_cancel/can_retry is accepted by the existing request.
+	for _, job := range list.Jobs {
+		if job.CanCancel {
+			if rec := env.request(t, http.MethodPost, "/api/v1/jobs/"+strconv.FormatInt(job.ID, 10)+"/cancel", env.token, map[string]any{"reason": "admin cancel"}); rec.Code != http.StatusOK {
+				t.Fatalf("can_cancel job %d rejected: status=%d body=%s", job.ID, rec.Code, rec.Body.String())
+			}
+		}
+		if job.CanRetry {
+			if rec := env.request(t, http.MethodPost, "/api/v1/jobs/"+strconv.FormatInt(job.ID, 10)+"/retry", env.token, map[string]any{"reason": "admin retry"}); rec.Code != http.StatusOK {
+				t.Fatalf("can_retry job %d rejected: status=%d body=%s", job.ID, rec.Code, rec.Body.String())
+			}
+		}
 	}
 
-	// Jobs of a deleted project/repository remain listed with their identity.
+	// Archived project/repository jobs expose false can_cancel/can_retry.
+	rec = env.request(t, http.MethodPost, "/api/v1/projects", env.token, map[string]any{"slug": "archproj", "name": "Archived Project"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create archived project status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = env.request(t, http.MethodPost, "/api/v1/projects/archproj/repos", env.token, map[string]any{"slug": "archrepo"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create archived repo status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	archRepo := decodeRepository(t, rec)
+	archQueued := insertJobForTest(t, env, archRepo.ID, strings.Repeat("2", 40), "queued", nil, nil, "2027-01-01T11:10:00Z", nil, nil)
+	archFailed := insertJobForTest(t, env, archRepo.ID, strings.Repeat("3", 40), "failed", nil, &failedJSON, "2027-01-01T11:11:00Z", &started, &finished)
+	if rec := env.request(t, http.MethodPost, "/api/v1/projects/archproj/archive", env.token, nil); rec.Code != http.StatusOK {
+		t.Fatalf("archive project status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = env.request(t, http.MethodPost, "/api/v1/projects", env.token, map[string]any{"slug": "repoarchproj", "name": "Repo Archive Project"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create repo archive project status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = env.request(t, http.MethodPost, "/api/v1/projects/repoarchproj/repos", env.token, map[string]any{"slug": "closerepo"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create repo archive repo status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	repoArchRepo := decodeRepository(t, rec)
+	repoArchFailed := insertJobForTest(t, env, repoArchRepo.ID, strings.Repeat("4", 40), "failed", nil, &failedJSON, "2027-01-01T11:12:00Z", &started, &finished)
+	if rec := env.request(t, http.MethodPost, "/api/v1/projects/repoarchproj/repos/closerepo/archive", env.token, nil); rec.Code != http.StatusOK {
+		t.Fatalf("archive repo status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	archList := adminJobsListHTTP(t, env, "/api/v1/admin/jobs?limit=50")
+	archByID := map[int64]model.AdminJob{}
+	for _, job := range archList.Jobs {
+		archByID[job.ID] = job
+	}
+	for _, id := range []int64{archQueued, archFailed, repoArchFailed} {
+		job := archByID[id]
+		if job.CanCancel || job.CanRetry || job.Project.Deleted || job.Repository.Deleted {
+			t.Fatalf("archived job %d flags = %+v", id, job)
+		}
+	}
+
+	// Jobs of a deleted project/repository remain listed with their identity and
+	// deleted=true, with can_cancel/can_retry false.
 	rec = env.request(t, http.MethodPost, "/api/v1/projects", env.token, map[string]any{"slug": "oldproj", "name": "Old Project"})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create old project status=%d body=%s", rec.Code, rec.Body.String())
@@ -222,22 +268,24 @@ func TestAdminJobsHTTPListFieldsFiltersPaginationAndPermissions(t *testing.T) {
 	}
 	oldRepo := decodeRepository(t, rec)
 	oldJob := insertJobForTest(t, env, oldRepo.ID, "1111111111111111111111111111111111111111", "passed", nil, nil, "2027-01-01T11:00:00Z", &started, &finished)
+	oldFailed := insertJobForTest(t, env, oldRepo.ID, strings.Repeat("5", 40), "failed", nil, &failedJSON, "2027-01-01T11:01:00Z", &started, &finished)
 	if rec := env.request(t, http.MethodDelete, "/api/v1/projects/oldproj?confirm=true&force=true", env.token, nil); rec.Code != http.StatusOK {
 		t.Fatalf("delete old project status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	afterDelete := adminJobsListHTTP(t, env, "/api/v1/admin/jobs?limit=50")
 	foundOld := false
 	for _, job := range afterDelete.Jobs {
-		if job.ID == oldJob {
+		if job.ID == oldJob || job.ID == oldFailed {
 			foundOld = true
-			if job.Project.ID != oldProject.ID || job.Project.Name != "Old Project" ||
-				job.Repository.ID != oldRepo.ID || job.Repository.Name != "oldrepo" {
-				t.Fatalf("deleted job refs = %+v", job)
+			if job.Project.ID != oldProject.ID || job.Project.Name != "Old Project" || !job.Project.Deleted ||
+				job.Repository.ID != oldRepo.ID || job.Repository.Name != "oldrepo" || !job.Repository.Deleted ||
+				job.CanCancel || job.CanRetry {
+				t.Fatalf("deleted job refs/flags = %+v", job)
 			}
 		}
 	}
 	if !foundOld {
-		t.Fatalf("job %d of deleted project missing from admin list", oldJob)
+		t.Fatalf("jobs of deleted project missing from admin list")
 	}
 }
 
@@ -328,7 +376,10 @@ func TestAdminActivityHTTPGroupsDetailsSearchFiltersDeletedAndPermissions(t *tes
 		"userId": adminID, "username": "admin", "changes": map[string]any{"logo": map[string]any{"old": true, "new": false}},
 	}, "2027-01-01T09:05:00Z")
 	insertAuditEventForTest(t, env, "notification.dispatched", nil, "project", &project.ID, map[string]any{"recipientCount": 1}, "2027-01-01T09:06:00Z")
-	insertAuditEventForTest(t, env, "runner.online", nil, "system", nil, map[string]any{"runnerId": 1}, "2027-01-01T09:07:00Z")
+	runnerOnline := insertAuditEventForTest(t, env, "runner.online", nil, "system", nil, map[string]any{
+		"runnerId": 1, "name": "runner-a", "previousState": "offline", "state": "online",
+	}, "2027-01-01T09:07:00Z")
+	insertAuditEventForTest(t, env, "runner.heartbeat", nil, "system", nil, map[string]any{"runnerId": 1}, "2027-01-01T09:07:30Z")
 	insertAuditEventForTest(t, env, "repo.lock_renewed", &bobID, "repo", &repo.ID, map[string]any{"paths": []string{"a.txt"}}, "2027-01-01T09:08:00Z")
 	unknownID := insertAuditEventForTest(t, env, "custom.unknown_action", nil, "system", nil, map[string]any{
 		"secret": "do-not-show", "note": "hidden too",
@@ -336,6 +387,28 @@ func TestAdminActivityHTTPGroupsDetailsSearchFiltersDeletedAndPermissions(t *tes
 	serverTested := insertAuditEventForTest(t, env, "server.storage_tested", nil, "system", nil, map[string]any{
 		"ok": true, "duration_ms": 12, "error_code": nil,
 	}, "2027-01-01T09:10:00Z")
+	userUpdated := insertAuditEventForTest(t, env, "auth.user_updated", &adminID, "system", nil, map[string]any{
+		"userId": aliceID, "username": "alice", "oldRole": "member", "role": "manager", "projectLimit": 5,
+	}, "2027-01-01T09:10:30Z")
+	rec = env.request(t, http.MethodPost, "/api/v1/projects", env.token, map[string]any{"slug": "cark-unitesi", "name": "Çark Ünitesi"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create Unicode project status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	unicodeProject := decodeProject(t, rec)
+	rec = env.request(t, http.MethodPost, "/api/v1/projects/cark-unitesi/repos", env.token, map[string]any{"slug": "unite"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create Unicode repo status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	unicodeRepo := decodeRepository(t, rec)
+	if _, err := env.db.ExecContext(context.Background(), `UPDATE repositories SET name = 'Ünite' WHERE id = ?`, unicodeRepo.ID); err != nil {
+		t.Fatalf("rename Unicode repo: %v", err)
+	}
+	unicodeEvent := insertAuditEventForTest(t, env, "project.updated", &aliceID, "project", &unicodeProject.ID, map[string]any{
+		"projectId": unicodeProject.ID, "changes": map[string]any{},
+	}, "2027-01-01T09:10:40Z")
+	unicodeRepoEvent := insertAuditEventForTest(t, env, "repo.checkin", &aliceID, "repo", &unicodeRepo.ID, map[string]any{
+		"commitSha": "unicode-commit", "branch": "main", "paths": []string{"ç.txt"},
+	}, "2027-01-01T09:10:45Z")
 	deletedEvent := insertAuditEventForTest(t, env, "repo.checkin", &aliceID, "repo", &deletedRepo.ID, map[string]any{
 		"commitSha": "deleted-commit", "branch": "main", "paths": []string{"old.txt"},
 	}, "2027-01-01T09:11:00Z")
@@ -366,8 +439,7 @@ func TestAdminActivityHTTPGroupsDetailsSearchFiltersDeletedAndPermissions(t *tes
 	byID := map[int64]model.AdminActivityEvent{}
 	for _, event := range all.Events {
 		byID[event.ID] = event
-		if event.Action == "notification.dispatched" || event.Action == "runner.online" ||
-			event.Action == "repo.lock_renewed" || event.Action == "runner.heartbeat" {
+		if event.Action == "notification.dispatched" || event.Action == "repo.lock_renewed" || event.Action == "runner.heartbeat" {
 			t.Fatalf("technical action leaked into activity: %+v", event)
 		}
 		if event.Action == "repo.lock_renewed" {
@@ -397,7 +469,7 @@ func TestAdminActivityHTTPGroupsDetailsSearchFiltersDeletedAndPermissions(t *tes
 	}
 	projEvent := byID[projectUpdated]
 	if projEvent.Group != "projects" || projEvent.Actor == nil || projEvent.Actor.Username != "alice" ||
-		projEvent.Project == nil || projEvent.Project.ID != project.ID || projEvent.Project.Name != "Gearbox" ||
+		projEvent.Project == nil || projEvent.Project.ID != project.ID || projEvent.Project.Name != "Gearbox" || projEvent.Project.Deleted ||
 		projEvent.Repository != nil {
 		t.Fatalf("project event = %+v", projEvent)
 	}
@@ -406,8 +478,8 @@ func TestAdminActivityHTTPGroupsDetailsSearchFiltersDeletedAndPermissions(t *tes
 	}
 	checkinEvent := byID[repoCheckin]
 	if checkinEvent.Group != "projects" || checkinEvent.Actor == nil || checkinEvent.Actor.Username != "bob" ||
-		checkinEvent.Project == nil || checkinEvent.Project.Name != "Gearbox" ||
-		checkinEvent.Repository == nil || checkinEvent.Repository.ID != repo.ID || checkinEvent.Repository.Name != "housing" {
+		checkinEvent.Project == nil || checkinEvent.Project.Name != "Gearbox" || checkinEvent.Project.Deleted ||
+		checkinEvent.Repository == nil || checkinEvent.Repository.ID != repo.ID || checkinEvent.Repository.Name != "housing" || checkinEvent.Repository.Deleted {
 		t.Fatalf("repo event = %+v", checkinEvent)
 	}
 	if checkinEvent.Details["commitSha"] != "abc123" || checkinEvent.Details["branch"] != "main" {
@@ -438,10 +510,21 @@ func TestAdminActivityHTTPGroupsDetailsSearchFiltersDeletedAndPermissions(t *tes
 	if serverTestEvent.Group != "server" || serverTestEvent.Actor != nil {
 		t.Fatalf("server-tested event = %+v", serverTestEvent)
 	}
+	onlineEvent := byID[runnerOnline]
+	if onlineEvent.Group != "server" || onlineEvent.Actor != nil || onlineEvent.Details["state"] != "online" {
+		t.Fatalf("runner.online event must be shown = %+v", onlineEvent)
+	}
+	updatedEvent := byID[userUpdated]
+	if updatedEvent.Group != "users" || updatedEvent.Details["oldRole"] != "member" || updatedEvent.Details["role"] != "manager" {
+		t.Fatalf("auth.user_updated oldRole details = %+v", updatedEvent.Details)
+	}
+	if _, ok := updatedEvent.Details["token"]; ok {
+		t.Fatalf("auth.user_updated leaked token: %+v", updatedEvent.Details)
+	}
 	deletedEventOut := byID[deletedEvent]
 	if deletedEventOut.Group != "projects" || deletedEventOut.Project == nil || deletedEventOut.Project.ID != deletedProject.ID ||
-		deletedEventOut.Project.Name != "Deleted Project" || deletedEventOut.Repository == nil ||
-		deletedEventOut.Repository.ID != deletedRepo.ID || deletedEventOut.Repository.Name != "oldrepo" {
+		deletedEventOut.Project.Name != "Deleted Project" || !deletedEventOut.Project.Deleted || deletedEventOut.Repository == nil ||
+		deletedEventOut.Repository.ID != deletedRepo.ID || deletedEventOut.Repository.Name != "oldrepo" || !deletedEventOut.Repository.Deleted {
 		t.Fatalf("deleted scope event = %+v", deletedEventOut)
 	}
 
@@ -482,7 +565,7 @@ func TestAdminActivityHTTPGroupsDetailsSearchFiltersDeletedAndPermissions(t *tes
 		t.Fatalf("projects filter missing checkin=%v deletion=%v", foundCheckin, foundDeletion)
 	}
 	serverEvents := adminActivityListHTTP(t, env, env.token, "/api/v1/admin/activity?group=server")
-	foundSettings, foundUnknown := false, false
+	foundSettings, foundUnknown, foundOnline := false, false, false
 	for _, event := range serverEvents.Events {
 		if event.Group != "server" {
 			t.Fatalf("server group event = %+v", event)
@@ -493,9 +576,12 @@ func TestAdminActivityHTTPGroupsDetailsSearchFiltersDeletedAndPermissions(t *tes
 		if event.ID == unknownID {
 			foundUnknown = true
 		}
+		if event.ID == runnerOnline {
+			foundOnline = true
+		}
 	}
-	if !foundSettings || !foundUnknown {
-		t.Fatalf("server filter missing settings=%v unknown=%v", foundSettings, foundUnknown)
+	if !foundSettings || !foundUnknown || !foundOnline {
+		t.Fatalf("server filter missing settings=%v unknown=%v online=%v", foundSettings, foundUnknown, foundOnline)
 	}
 
 	// Search matches username, project, repository, action; literal wildcards.
@@ -509,6 +595,12 @@ func TestAdminActivityHTTPGroupsDetailsSearchFiltersDeletedAndPermissions(t *tes
 		{"settings_updated", settingsUpdated},
 		{"GEARBOX", repoCheckin},
 		{"Deleted Project", deletedEvent},
+		{"Çark", unicodeEvent},
+		{"çark", unicodeEvent},
+		{"ÇARK", unicodeEvent},
+		{"ünitesi", unicodeEvent},
+		{"Ünite", unicodeRepoEvent},
+		{"ünite", unicodeRepoEvent},
 	} {
 		result := adminActivityListHTTP(t, env, env.token, "/api/v1/admin/activity?q="+strings.ReplaceAll(tc.query, " ", "%20"))
 		found := false

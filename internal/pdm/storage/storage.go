@@ -2,12 +2,47 @@ package storage
 
 import (
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 
-	_ "modernc.org/sqlite"
+	sqlite "modernc.org/sqlite"
 )
+
+var sqliteFunctionsOnce sync.Once
+
+func init() { registerSQLiteFunctions() }
+
+func sqliteArgString(value driver.Value) string {
+	switch typed := value.(type) {
+	case nil:
+		return ""
+	case string:
+		return typed
+	case []byte:
+		return string(typed)
+	default:
+		return fmt.Sprint(typed)
+	}
+}
+
+func registerSQLiteFunctions() {
+	sqliteFunctionsOnce.Do(func() {
+		sqlite.MustRegisterDeterministicScalarFunction("pdm_activity_matches", 7,
+			func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+				needle := strings.ToLower(sqliteArgString(args[0]))
+				for _, arg := range args[1:] {
+					if strings.Contains(strings.ToLower(sqliteArgString(arg)), needle) {
+						return int64(1), nil
+					}
+				}
+				return int64(0), nil
+			})
+	})
+}
 
 // DB wraps the PDM SQLite database handle.
 type DB struct {
@@ -22,6 +57,7 @@ func Open(path string) (*DB, error) {
 	if path == "" {
 		return nil, fmt.Errorf("database path must not be empty")
 	}
+	registerSQLiteFunctions()
 	if path != ":memory:" {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return nil, fmt.Errorf("create database directory: %w", err)

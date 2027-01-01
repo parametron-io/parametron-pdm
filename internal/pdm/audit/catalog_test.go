@@ -130,6 +130,13 @@ func TestFilterActivityDetailsAllowlistAndUnknownAction(t *testing.T) {
 	if unknown == nil || len(unknown) != 0 {
 		t.Fatalf("unknown action details = %+v, want empty object", unknown)
 	}
+	roleDetails := FilterActivityDetails("auth.user_updated", json.RawMessage(`{"userId": 3, "username": "bob", "oldRole": "member", "role": "manager", "oldRoleExtra": "x"}`))
+	if roleDetails["oldRole"] != "member" || roleDetails["role"] != "manager" {
+		t.Fatalf("auth.user_updated role details = %+v", roleDetails)
+	}
+	if _, leaked := roleDetails["oldRoleExtra"]; leaked {
+		t.Fatalf("non-allowlisted auth.user_updated key leaked: %+v", roleDetails)
+	}
 	if ActionGroup("server.settings_updated") != GroupServer ||
 		ActionGroup("server.logo_updated") != GroupServer ||
 		ActionGroup("server.logo_deleted") != GroupServer {

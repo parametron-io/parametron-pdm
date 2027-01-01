@@ -46,7 +46,8 @@ func (s *Store) ListAdminJobs(ctx context.Context, filter AdminJobFilter) ([]mod
 	}
 	query := `SELECT j.id, j.status, j.workflow_name, j.commit_sha, j.created_at, j.started_at, j.finished_at,
 	                 j.failure_json, j.runner_id,
-	                 p.id, p.slug, p.name, r.id, r.slug, r.name,
+	                 p.id, p.slug, p.name, p.deleted_at, p.archived_at,
+	                 r.id, r.slug, r.name, r.deleted_at, r.archived_at,
 	                 ru.id, ru.name
 	          FROM jobs j
 	          JOIN repositories r ON r.id = j.repo_id
@@ -67,17 +68,21 @@ func (s *Store) ListAdminJobs(ctx context.Context, filter AdminJobFilter) ([]mod
 		var status string
 		var failureJSON sql.NullString
 		var jobRunnerID, runnerID sql.NullInt64
-		var runnerName sql.NullString
+		var runnerName, pDeleted, pArchived, rDeleted, rArchived sql.NullString
 		var startedAt, finishedAt sql.NullString
 		if err := rows.Scan(
 			&job.ID, &status, &job.WorkflowName, &job.CommitSHA, &job.CreatedAt, &startedAt, &finishedAt,
 			&failureJSON, &jobRunnerID,
-			&job.Project.ID, &job.Project.Slug, &job.Project.Name,
-			&job.Repository.ID, &job.Repository.Slug, &job.Repository.Name,
+			&job.Project.ID, &job.Project.Slug, &job.Project.Name, &pDeleted, &pArchived,
+			&job.Repository.ID, &job.Repository.Slug, &job.Repository.Name, &rDeleted, &rArchived,
 			&runnerID, &runnerName,
 		); err != nil {
 			return nil, model.AdminJobStatusCounts{}, nil, fmt.Errorf("scan admin job: %w", err)
 		}
+		job.Project.Deleted = pDeleted.Valid
+		job.ProjectArchived = pArchived.Valid
+		job.Repository.Deleted = rDeleted.Valid
+		job.RepositoryArchived = rArchived.Valid
 		job.Status = model.JobStatus(status)
 		if startedAt.Valid {
 			value := startedAt.String
@@ -158,22 +163,15 @@ func (s *Store) ListAdminActivity(ctx context.Context, filter AdminActivityFilte
 		args = append(args, clauseArgs...)
 	}
 	if filter.Search != "" {
-		needle := strings.ToLower(filter.Search)
-		searchClause := `(instr(lower(coalesce(u.username, '')), ?) > 0
-			OR instr(lower(coalesce(pj.name, '')), ?) > 0
-			OR instr(lower(coalesce(pj.slug, '')), ?) > 0
-			OR instr(lower(coalesce(r.name, '')), ?) > 0
-			OR instr(lower(coalesce(r.slug, '')), ?) > 0
-			OR instr(lower(a.action), ?) > 0)`
+		searchClause := `pdm_activity_matches(?, a.action, coalesce(u.username, ''), coalesce(pj.name, ''),
+			coalesce(pj.slug, ''), coalesce(r.name, ''), coalesce(r.slug, '')) = 1`
 		where = append(where, searchClause)
-		for i := 0; i < 6; i++ {
-			args = append(args, needle)
-		}
+		args = append(args, filter.Search)
 	}
 	query := `SELECT a.id, a.action, a.scope_type, a.metadata_json, a.created_at,
 	                 u.id, u.username,
-	                 pj.id, pj.slug, pj.name,
-	                 r.id, r.slug, r.name
+	                 pj.id, pj.slug, pj.name, pj.deleted_at,
+	                 r.id, r.slug, r.name, r.deleted_at
 	          FROM audit_events a
 	          LEFT JOIN users u ON u.id = a.actor_id
 	          LEFT JOIN repositories r ON a.scope_type = 'repo' AND r.id = a.scope_id
@@ -196,12 +194,12 @@ func (s *Store) ListAdminActivity(ctx context.Context, filter AdminActivityFilte
 		var scopeType string
 		var metadataJSON sql.NullString
 		var actorID, projectID, repoID sql.NullInt64
-		var actorName, projectSlug, projectName, repoSlug, repoName sql.NullString
+		var actorName, projectSlug, projectName, repoSlug, repoName, projectDeleted, repoDeleted sql.NullString
 		if err := rows.Scan(
 			&event.ID, &event.Action, &scopeType, &metadataJSON, &event.At,
 			&actorID, &actorName,
-			&projectID, &projectSlug, &projectName,
-			&repoID, &repoSlug, &repoName,
+			&projectID, &projectSlug, &projectName, &projectDeleted,
+			&repoID, &repoSlug, &repoName, &repoDeleted,
 		); err != nil {
 			return nil, nil, fmt.Errorf("scan admin activity: %w", err)
 		}
@@ -229,7 +227,7 @@ func (s *Store) ListAdminActivity(ctx context.Context, filter AdminActivityFilte
 			if projectName.Valid {
 				name = projectName.String
 			}
-			event.Project = &model.AdminProjectRef{ID: projectID.Int64, Slug: slug, Name: name}
+			event.Project = &model.AdminProjectRef{ID: projectID.Int64, Slug: slug, Name: name, Deleted: projectDeleted.Valid}
 		}
 		if repoID.Valid {
 			slug, name := "", ""
@@ -239,7 +237,7 @@ func (s *Store) ListAdminActivity(ctx context.Context, filter AdminActivityFilte
 			if repoName.Valid {
 				name = repoName.String
 			}
-			event.Repository = &model.AdminRepositoryRef{ID: repoID.Int64, Slug: slug, Name: name}
+			event.Repository = &model.AdminRepositoryRef{ID: repoID.Int64, Slug: slug, Name: name, Deleted: repoDeleted.Valid}
 		}
 		raw := json.RawMessage(nil)
 		if metadataJSON.Valid {
@@ -261,7 +259,7 @@ func (s *Store) ListAdminActivity(ctx context.Context, filter AdminActivityFilte
 }
 
 const activityTechnicalExcludedSQL = `substr(a.action, 1, 13) != 'notification.'
-	AND a.action NOT IN ('runner.online', 'runner.heartbeat',
+	AND +a.action NOT IN ('runner.heartbeat',
 		'repo.lock_renewed', 'repo.lock_heartbeat', 'repo.lock_extended')`
 
 func activityGroupWhere(group string) (string, []any) {
@@ -288,14 +286,14 @@ func activityGroupWhere(group string) (string, []any) {
 	switch group {
 	case audit.GroupUsers:
 		marks, args := placeholders(byGroup[audit.GroupUsers])
-		return "a.action IN (" + marks + ")", args
+		return "+a.action IN (" + marks + ")", args
 	case audit.GroupProjects:
 		marks, args := placeholders(byGroup[audit.GroupProjects])
-		clause := "(a.action IN (" + marks + ") OR (a.scope_type IN ('project','repo') AND a.action NOT IN (" + allMarks + ")))"
+		clause := "(+a.action IN (" + marks + ") OR (a.scope_type IN ('project','repo') AND +a.action NOT IN (" + allMarks + ")))"
 		return clause, append(args, allArgs...)
 	case audit.GroupServer:
 		marks, args := placeholders(byGroup[audit.GroupServer])
-		clause := "(a.action IN (" + marks + ") OR (a.scope_type NOT IN ('project','repo') AND a.action NOT IN (" + allMarks + ")))"
+		clause := "(+a.action IN (" + marks + ") OR (a.scope_type NOT IN ('project','repo') AND +a.action NOT IN (" + allMarks + ")))"
 		return clause, append(args, allArgs...)
 	default:
 		return "1 = 1", nil

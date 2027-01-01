@@ -3,17 +3,19 @@ package model
 // AdminProjectRef is the compact project identity used by admin jobs and
 // activity lists.
 type AdminProjectRef struct {
-	ID   int64  `json:"id"`
-	Slug string `json:"slug"`
-	Name string `json:"name"`
+	ID      int64  `json:"id"`
+	Slug    string `json:"slug"`
+	Name    string `json:"name"`
+	Deleted bool   `json:"deleted"`
 }
 
 // AdminRepositoryRef is the compact repository identity used by admin jobs and
 // activity lists.
 type AdminRepositoryRef struct {
-	ID   int64  `json:"id"`
-	Slug string `json:"slug"`
-	Name string `json:"name"`
+	ID      int64  `json:"id"`
+	Slug    string `json:"slug"`
+	Name    string `json:"name"`
+	Deleted bool   `json:"deleted"`
 }
 
 // AdminJobRunnerRef identifies the runner assigned to an admin-listed job.
@@ -44,6 +46,10 @@ type AdminJob struct {
 	Failure      *AdminJobFailure   `json:"failure"`
 	CanCancel    bool               `json:"can_cancel"`
 	CanRetry     bool               `json:"can_retry"`
+
+	// Internal flags used to compute can_cancel/can_retry; not serialized.
+	ProjectArchived    bool `json:"-"`
+	RepositoryArchived bool `json:"-"`
 }
 
 // AdminJobStatusCounts holds global per-status job counts.

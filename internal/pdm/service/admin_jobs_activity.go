@@ -55,8 +55,9 @@ func (s *Service) ListAdminJobs(ctx context.Context, actor model.User, query Adm
 		return model.AdminJobList{}, model.NewError("storage_failed", "list admin jobs failed")
 	}
 	for i := range jobs {
-		jobs[i].CanCancel = jobs[i].Status == model.JobQueued || jobs[i].Status == model.JobRunning
-		jobs[i].CanRetry = jobs[i].Status == model.JobFailed || jobs[i].Status == model.JobCanceled
+		blocked := jobs[i].ProjectArchived || jobs[i].RepositoryArchived || jobs[i].Project.Deleted || jobs[i].Repository.Deleted
+		jobs[i].CanCancel = !blocked && (jobs[i].Status == model.JobQueued || jobs[i].Status == model.JobRunning)
+		jobs[i].CanRetry = !blocked && (jobs[i].Status == model.JobFailed || jobs[i].Status == model.JobCanceled)
 	}
 	if jobs == nil {
 		jobs = []model.AdminJob{}

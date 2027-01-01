@@ -192,7 +192,7 @@ var actionDetailKeys = map[string][]string{
 	"auth.user_enabled":          {"userId", "username", "disabled", "releasedLocks"},
 	"auth.user_password_reset":   {"userId", "username", "revokedSessions", "revokedApiTokens"},
 	"auth.user_signed_out":       {"userId", "username", "revokedSessions", "revokedApiTokens"},
-	"auth.user_updated":          {"userId", "username", "oldUsername", "changedUsername", "oldEmail", "changedEmail", "role", "projectLimitOwn", "projectLimit"},
+	"auth.user_updated":          {"userId", "username", "oldUsername", "changedUsername", "oldEmail", "changedEmail", "oldRole", "role", "projectLimitOwn", "projectLimit"},
 
 	"project.archived":             {"projectId", "slug"},
 	"project.created":              {"projectId", "slug", "visibility", "ownerId"},

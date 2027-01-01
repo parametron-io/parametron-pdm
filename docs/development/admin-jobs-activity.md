@@ -12,11 +12,14 @@ projects and the immutable activity feed. See
   `queued`, `running`, `passed`, `failed`, `canceled`.
 - Newest first; response: `jobs`, `next_before` (null at end), and global
   `counts` for all five statuses.
-- Per job: `id`, `status`, `project`/`repository` (`id`, `slug`, `name`),
-  `runner` (`id`, `name`, or null), `workflow_name`, `commit_sha`, `created_at`,
-  `started_at`, `finished_at`, `failure` (`code`, `message`, or null; never the
-  log tail), `can_cancel` (queued/running), `can_retry` (failed/canceled).
-- Jobs of deleted projects/repositories remain visible by retained identity;
+- Per job: `id`, `status`, `project`/`repository` (`id`, `slug`, `name`,
+  `deleted`), `runner` (`id`, `name`, or null), `workflow_name`, `commit_sha`,
+  `created_at`, `started_at`, `finished_at`, `failure` (`code`, `message`, or
+  null; never the log tail), `can_cancel` (queued/running), `can_retry`
+  (failed/canceled). `can_cancel`/`can_retry` are also false when the project or
+  repository is archived or deleted; every true flag is accepted by the
+  existing cancel/retry requests.
+- Jobs of deleted projects/repositories remain visible with `deleted: true`;
   cancel and try-again use the existing job endpoints.
 
 ## Activity
@@ -26,25 +29,30 @@ projects and the immutable activity feed. See
 - `limit` 1..200 (default 50), `before` positive event id cursor, `group` one of
   `users`, `projects`, `server`, and `q` a literal case-insensitive substring
   over actor username, project name/slug, repository name/slug, and action.
+  Case folding is Unicode-aware (`Çark Ünitesi` matches `Çark`, `çark`, `ÇARK`,
+  `ünitesi`); `%`/`_` remain ordinary characters.
 - Newest first with `next_before` null at end. Per event: `id`, `at`, `action`,
   `group`, `actor` (`id`, `username`, or null for server/runner actions),
-  `project` and `repository` (`id`, `slug`, `name`, or null; deleted scopes stay
-  visible by retained row/name), and `details`.
+  `project` and `repository` (`id`, `slug`, `name`, `deleted`, or null; deleted
+  scopes stay visible with `deleted: true`), and `details`.
 - `details` is filtered to a fixed key allowlist per known action; unknown
   actions return `{}`. Sensitive metadata (tokens, secrets, passwords, file
   contents, network addresses, webhook addresses) is never allowed.
+  `auth.user_updated` includes `oldRole` and `role`.
 - `server.settings_updated`, `server.logo_updated`, and `server.logo_deleted`
   belong to group `server`; auth/account actions to `users`; project/repository
   work to `projects`; the rest to `server`.
-- Technical repetition is omitted: all `notification.*` actions, runner
-  heartbeat transitions (`runner.online`, `runner.heartbeat`), and lock renewal
-  actions.
+- Technical repetition is omitted: all `notification.*` actions,
+  `runner.heartbeat`, and lock renewal actions. `runner.online` is shown so a
+  runner coming back is visible; runner offline is shown too.
 
 ## Verification
 
 A source-scanning catalog test fails when a new audit action has no group or
 detail allowlist. HTTP tests cover fields, permissions, filters, pagination,
-search (including literal `%`/`_`), safe details, unknown actions, technical
-exclusions, and deleted project/repository scopes. Performance test figures for
-50k jobs and 100k audit events (page of 50, unfiltered, status filter, group
-filter, search) are recorded in the pull request.
+search (including Unicode case folding and literal `%`/`_`), safe details,
+unknown actions, technical exclusions, `runner.online`, archived/deleted job
+flags, and deleted project/repository scopes. Performance test figures for 50k
+jobs and 200k audit events (page of 50, unfiltered, status filter, group filter,
+search including no-result search under one second) are recorded in the pull
+request.

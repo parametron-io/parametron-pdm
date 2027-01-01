@@ -93,7 +93,7 @@ func TestAdminJobsAndActivityPerformanceWithLargeData(t *testing.T) {
 		t.Fatalf("prepare audit insert: %v", err)
 	}
 	metadata := `{"workItemId":1,"number":1,"branch":"main","paths":["a.txt"]}`
-	for i := 0; i < 100000; i++ {
+	for i := 0; i < 200000; i++ {
 		action := "repo.checkin"
 		scopeType := "repo"
 		var scopeArg any = repoIDs[i%len(repoIDs)]
@@ -122,7 +122,7 @@ func TestAdminJobsAndActivityPerformanceWithLargeData(t *testing.T) {
 		t.Fatalf("commit seed tx: %v", err)
 	}
 
-	measure := func(label, path string) {
+	measure := func(label, path string, limit time.Duration) {
 		start := time.Now()
 		rec := env.request(t, http.MethodGet, path, env.token, nil)
 		elapsed := time.Since(start)
@@ -130,7 +130,6 @@ func TestAdminJobsAndActivityPerformanceWithLargeData(t *testing.T) {
 			t.Fatalf("%s status=%d body=%s", label, rec.Code, rec.Body.String())
 		}
 		t.Logf("%s: %v", label, elapsed)
-		limit := 2 * time.Second
 		if raceDetectorEnabled {
 			limit = 30 * time.Second
 		}
@@ -138,10 +137,12 @@ func TestAdminJobsAndActivityPerformanceWithLargeData(t *testing.T) {
 			t.Fatalf("%s took %v, want under %v", label, elapsed, limit)
 		}
 	}
-	measure("jobs page 50 of 50k unfiltered", "/api/v1/admin/jobs?limit=50")
-	measure("jobs page 50 of 50k status=failed", "/api/v1/admin/jobs?limit=50&status=failed")
-	measure("activity page 50 of 100k unfiltered", "/api/v1/admin/activity?limit=50")
-	measure("activity page 50 of 100k group=projects", "/api/v1/admin/activity?limit=50&group=projects")
-	measure("activity page 50 of 100k group=server", "/api/v1/admin/activity?limit=50&group=server")
-	measure("activity page 50 of 100k search=Gearbox", "/api/v1/admin/activity?limit=50&q=Gearbox")
+	measure("jobs page 50 of 50k unfiltered", "/api/v1/admin/jobs?limit=50", time.Second)
+	measure("jobs page 50 of 50k status=failed", "/api/v1/admin/jobs?limit=50&status=failed", time.Second)
+	measure("activity page 50 of 200k unfiltered", "/api/v1/admin/activity?limit=50", time.Second)
+	measure("activity page 50 of 200k group=projects", "/api/v1/admin/activity?limit=50&group=projects", time.Second)
+	measure("activity page 50 of 200k group=projects search=Gearbox", "/api/v1/admin/activity?limit=50&group=projects&q=Gearbox", time.Second)
+	measure("activity page 50 of 200k group=server", "/api/v1/admin/activity?limit=50&group=server", time.Second)
+	measure("activity page 50 of 200k search=Gearbox", "/api/v1/admin/activity?limit=50&q=Gearbox", time.Second)
+	measure("activity page 50 of 200k search no result", "/api/v1/admin/activity?limit=50&q=no-such-term-xyz", time.Second)
 }
