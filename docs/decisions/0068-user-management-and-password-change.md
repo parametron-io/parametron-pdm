@@ -23,7 +23,10 @@ contract with Studio.
   `POST /api/v1/admin/users`.
 - Admin-only user routes:
   - `GET /api/v1/admin/users?limit&offset`: username-sorted summaries with
-    `total` and per-user owner/project/session/account fields.
+    `total` and per-user owner/project/session/access_tokens/account fields.
+    `access_tokens` counts unrevoked, unexpired tokens that work now (the same
+    valid-token set reported by sign-out) inside the same SQL statement with no
+    per-row query.
   - `GET /api/v1/admin/users/{id}`: same fields plus projects (owner/archived
     and team slug/name memberships) and checked-out repositories (one per
     repository with earliest lock time).

@@ -1164,6 +1164,7 @@ type AdminUserSummary struct {
 	Disabled           bool    `json:"disabled"`
 	MustChangePassword bool    `json:"must_change_password"`
 	Sessions           int64   `json:"sessions"`
+	AccessTokens       int64   `json:"access_tokens"`
 	ServerAccount      bool    `json:"server_account"`
 
 	ProjectLimitRaw *int64 `json:"-"`

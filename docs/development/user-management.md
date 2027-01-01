@@ -14,7 +14,8 @@ passwordless server account return `409 server_account`.
   Per user: `id`, `username`, `email`, `role`, `project_limit`,
   `project_limit_source`, `projects_owned`, `projects_count` (owned or in a
   team), `created_at`, `last_sign_in_at`, `disabled`, `must_change_password`,
-  `sessions` (valid), `server_account`.
+  `sessions` (valid), `access_tokens` (unrevoked and unexpired tokens that work
+  now, the same tokens counted by sign-out), `server_account`.
 - `GET /api/v1/admin/users/{id}` — the same fields plus:
   - `projects`: `id`, `slug`, `name`, `owner`, `archived`, `teams`
     (`slug`, `name`).

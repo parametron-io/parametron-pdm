@@ -19,7 +19,9 @@ const adminUserSummarySelect = `SELECT u.id, u.username, u.email, u.role, u.proj
 	(SELECT COUNT(DISTINCT p.id) FROM projects p
 	 WHERE p.deleted_at IS NULL AND (p.owner_id = u.id OR EXISTS (
 	   SELECT 1 FROM project_team_members m WHERE m.project_id = p.id AND m.user_id = u.id))),
-	(SELECT COUNT(*) FROM user_sessions s WHERE s.user_id = u.id AND s.revoked_at IS NULL AND s.expires_at > ?)
+	(SELECT COUNT(*) FROM user_sessions s WHERE s.user_id = u.id AND s.revoked_at IS NULL AND s.expires_at > ?),
+	(SELECT COUNT(*) FROM user_api_tokens t WHERE t.user_id = u.id AND t.revoked_at IS NULL
+	 AND (t.expires_at IS NULL OR t.expires_at = '' OR t.expires_at > ?))
 	FROM users u`
 
 func scanAdminUserSummary(row scanner) (model.AdminUserSummary, error) {
@@ -31,7 +33,7 @@ func scanAdminUserSummary(row scanner) (model.AdminUserSummary, error) {
 	if err := row.Scan(
 		&summary.ID, &summary.Username, &summary.Email, &role, &projectLimit, &projectLimitOwn,
 		&summary.CreatedAt, &lastSignIn, &disabledAt, &mustChange,
-		&serverAccount, &summary.ProjectsOwned, &summary.ProjectsCount, &summary.Sessions,
+		&serverAccount, &summary.ProjectsOwned, &summary.ProjectsCount, &summary.Sessions, &summary.AccessTokens,
 	); err != nil {
 		return model.AdminUserSummary{}, err
 	}
@@ -101,7 +103,7 @@ func (s *Store) ListAdminUsers(ctx context.Context, limit, offset int, now time.
 	}
 	rows, err := s.db.QueryContext(ctx,
 		adminUserSummarySelect+` ORDER BY u.username ASC, u.id ASC LIMIT ? OFFSET ?`,
-		formatTimestamp(now), limit, offset,
+		formatTimestamp(now), formatTimestamp(now), limit, offset,
 	)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list admin users: %w", err)
@@ -130,7 +132,7 @@ func (s *Store) GetAdminUserSummary(ctx context.Context, userID int64, now time.
 		now = timeNow()
 	}
 	summary, err := scanAdminUserSummary(s.db.QueryRowContext(ctx,
-		adminUserSummarySelect+` WHERE u.id = ?`, formatTimestamp(now), userID))
+		adminUserSummarySelect+` WHERE u.id = ?`, formatTimestamp(now), formatTimestamp(now), userID))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return model.AdminUserSummary{}, model.ErrUserNotFound
