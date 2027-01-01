@@ -24,15 +24,6 @@ type Describer interface {
 	Describe() StorageDescription
 }
 
-// AdminStorageTester is implemented by object stores that can store the
-// reserved admin self-test object outside the content-addressed user file
-// namespace.
-type AdminStorageTester interface {
-	PutAdminStorageTestObject(ctx context.Context, data []byte) error
-	ReadAdminStorageTestObject(ctx context.Context) ([]byte, error)
-	DeleteAdminStorageTestObject(ctx context.Context) error
-}
-
 // ServerStorageTestObjectName is the reserved non-hash object name used for
 // the admin storage self-test. It is stored next to the hash prefix folders and
 // can never be a stored user object name.

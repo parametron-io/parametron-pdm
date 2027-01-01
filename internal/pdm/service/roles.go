@@ -45,6 +45,13 @@ func (s *Service) defaultMinPasswordLength() int {
 	return serverconfig.DefaultMinPasswordLength
 }
 
+func (s *Service) defaultChangeTemporaryPassword() bool {
+	if value := s.serverDefaults().User.ChangeTemporaryPassword; value != nil {
+		return *value
+	}
+	return serverconfig.DefaultChangeTemporaryPassword
+}
+
 func enforceRepositoryFileLimit(repo model.Repository, path string, sizeBytes int64) error {
 	if repo.IsConfigRepo || repo.MaxFileBytes == nil {
 		return nil
@@ -124,16 +131,20 @@ func (s *Service) GetAuthMe(ctx context.Context, actor model.User) (model.AuthMe
 	defaultLimit := s.serverDefaults().User.MaxProjects.Value
 	limit, _ := effectiveProjectLimit(user.Role, user.ProjectLimitOwn, user.ProjectLimit, defaultLimit)
 	return model.AuthMe{
-		User:              user,
-		CanCreateProjects: canCreateProjects(user.Role),
-		ProjectsOwned:     owned,
-		ProjectLimit:      limit,
+		User:               user,
+		CanCreateProjects:  canCreateProjects(user.Role),
+		ProjectsOwned:      owned,
+		ProjectLimit:       limit,
+		MustChangePassword: user.MustChangePassword,
+		MinPasswordLength:  s.defaultMinPasswordLength(),
 	}, nil
 }
 
-// UpdateAdminUserInput carries partial admin user role/project-limit updates.
+// UpdateAdminUserInput carries partial admin user updates.
 type UpdateAdminUserInput struct {
 	Role                *string
+	Username            *string
+	Email               *string
 	ProjectLimitSet     bool
 	ProjectLimit        *int64
 	ProjectLimitDefault bool
@@ -161,10 +172,27 @@ func (s *Service) UpdateAdminUser(ctx context.Context, actor model.User, userID 
 	if input.ProjectLimitSet && input.ProjectLimit != nil && *input.ProjectLimit < 1 {
 		return model.AdminUserUpdateResult{}, model.NewError("invalid_request", "project_limit must be 1 or more, or null for no limit")
 	}
+	var username, email *string
+	if input.Username != nil {
+		trimmed := strings.TrimSpace(*input.Username)
+		if err := model.ValidateUsername(trimmed); err != nil {
+			return model.AdminUserUpdateResult{}, err
+		}
+		username = &trimmed
+	}
+	if input.Email != nil {
+		trimmed := strings.TrimSpace(*input.Email)
+		if err := model.ValidateEmail(trimmed); err != nil {
+			return model.AdminUserUpdateResult{}, err
+		}
+		email = &trimmed
+	}
 	if _, err := s.store.UpdateUserRoleAndLimit(ctx, store.UpdateUserRoleAndLimitParams{
 		UserID:            userID,
 		ActorID:           actor.ID,
 		Role:              role,
+		Username:          username,
+		Email:             email,
 		SetProjectLimit:   input.ProjectLimitSet,
 		ProjectLimit:      input.ProjectLimit,
 		ResetProjectLimit: input.ProjectLimitDefault,

@@ -281,6 +281,55 @@ paths:
                 $ref: "#/components/schemas/AuthMe"
         "401":
           $ref: "#/components/responses/Unauthorized"
+  /api/v1/auth/password:
+    post:
+      operationId: changeOwnPassword
+      summary: Change the authenticated user's password
+      description: |-
+        For every authenticated user, including a user who must change a
+        temporary password. Verifies current_password (403 wrong_password, same
+        per-IP rate limit as sign-in), requires the new password to differ
+        (400 password_unchanged) and meet defaults.user.min_password_length
+        (400 invalid_password with minLength detail). Clears must_change_password
+        and ends all other sessions while keeping the current session. Records a
+        secret-free auth.password_changed audit event.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangePasswordRequest"
+      responses:
+        "200":
+          description: Password changed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [changed]
+                properties:
+                  changed:
+                    type: boolean
+        "400":
+          description: Invalid request, weak password, or unchanged password (invalid_request, invalid_password, password_unchanged)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Wrong current password or must-change gate rejection (wrong_password, password_change_required, server_account)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limited
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/auth/tokens:
     post:
       operationId: issueAPIToken
@@ -454,7 +503,122 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/users:
+    get:
+      operationId: listAdminUsers
+      summary: Admin user list with account usage summaries
+      description: |-
+        Admin only. Sorted by username ascending with total. Includes effective
+        project limit/source, owned and total project counts, last_sign_in_at,
+        disabled/must_change_password, valid session count, and server_account.
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Admin user list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUserList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      operationId: createAdminUser
+      summary: Create a user with temporary-password options
+      description: |-
+        Admin only. role defaults to defaults.user.role; must_change_password
+        defaults to defaults.user.change_temporary_password when omitted. When
+        send_email is true, server_address (http/https scheme, host and port
+        only) is required and a temporary-password email is sent; answer email is
+        sent, failed, or not_requested. Failed email never undoes creation.
+        Without server email returns 409 email_not_set_up and changes nothing.
+        Passwords never appear in responses, logs, or audit metadata.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminCreateUserRequest"
+      responses:
+        "201":
+          description: Created user with email delivery status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminCreateUserResponse"
+        "400":
+          description: Invalid user fields or server_address (invalid_request, invalid_username, invalid_email, invalid_password)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Duplicate account or server email not configured (user_exists, email_not_set_up)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/admin/users/{id}:
+    get:
+      operationId: getAdminUser
+      summary: Admin user detail with projects, teams, and checked-out repositories
+      description: Admin only. Same user summary fields plus projects (owner/archived and team slug/name memberships) and checked_out (one entry per repository with earliest lock time).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: Admin user detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUserDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: User not found (user_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
     parameters:
       - name: id
         in: path
@@ -464,16 +628,19 @@ paths:
           minimum: 1
     patch:
       operationId: updateAdminUser
-      summary: Update a user's server role and project creation limit
+      summary: Update a user's username, email, server role, and project creation limit
       description: |-
-        Admin only. Each body field is optional. `role` may be admin, manager, or
-        member; `project_limit` sets an own positive limit or null for no limit;
-        `project_limit_default: true` resets to defaults.user.max_projects and
-        cannot be combined with `project_limit`. Responds with the effective
-        limit and project ownership count. Own role change and last active real
-        admin lockout return 409 self_lockout; the built-in bootstrap server
-        account returns 409 server_account; disabled users return 409
-        user_disabled. Records auth.user_updated audit attributed to the admin.
+        Admin only. Each body field is optional. `username` and `email` use the
+        existing validation/unique checks (409 user_exists); historical audit and
+        git history keep old names because updates are by user id. `role` may be
+        admin, manager, or member; `project_limit` sets an own positive limit or
+        null for no limit; `project_limit_default: true` resets to
+        defaults.user.max_projects and cannot be combined with `project_limit`.
+        Responds with the effective limit and project ownership count. Own role
+        change and last active real admin lockout return 409 self_lockout; the
+        built-in bootstrap server account returns 409 server_account; disabled
+        users return 409 user_disabled. Records auth.user_updated audit
+        attributed to the admin.
       requestBody:
         required: true
         content:
@@ -508,7 +675,109 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: Role/account guard failure (self_lockout, user_disabled, server_account)
+          description: Duplicate identity or account guard failure (user_exists, self_lockout, user_disabled, server_account)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/users/{id}/password:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    post:
+      operationId: setAdminUserPassword
+      summary: Set a temporary password and revoke all target sessions/tokens
+      description: |-
+        Admin only. Sets password, forces must_change_password at next sign-in,
+        ends every session and access token of the target user, and records a
+        secret-free auth.user_password_reset audit event. Optional send_email
+        requires server_address and sends the temporary password by server email;
+        answer email is sent/failed/not_requested and a failed email never undoes
+        the password change. Without server email returns 409 email_not_set_up
+        and changes nothing. Self reset returns 409 self_lockout; disabled target
+        returns 409 user_disabled; built-in server account returns 409
+        server_account.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminSetPasswordRequest"
+      responses:
+        "200":
+          description: Password reset result with email delivery status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSetPasswordResponse"
+        "400":
+          description: Invalid request or password (invalid_request, invalid_password)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: User not found (user_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Guard or email configuration failure (self_lockout, user_disabled, server_account, email_not_set_up)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/users/{id}/sign-out:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    post:
+      operationId: signOutAdminUser
+      summary: Revoke all sessions and API tokens of a user
+      description: |-
+        Admin only. Ends every session and access token of the target user and
+        returns counts of sessions and tokens revoked. Self sign-out returns 409
+        self_lockout; built-in server account returns 409 server_account.
+      responses:
+        "200":
+          description: Revoked session and token counts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSignOutResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Admin required (forbidden)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: User not found (user_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Guard failure (self_lockout, server_account)
           content:
             application/json:
               schema:
@@ -799,7 +1068,13 @@ paths:
     post:
       operationId: disableUser
       summary: Disable a user and revoke active sessions/API tokens
-      description: Requires instance admin. Cannot disable own account or leave zero active real instance admins (self_lockout); the built-in passwordless bootstrap account does not count as an active real admin.
+      description: Requires instance admin. Optional JSON body release_locks=true releases all file locks owned by the user in the same transaction; an empty body works as before. Cannot change the built-in server account (server_account), disable own account, or leave zero active real instance admins (self_lockout).
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DisableUserRequest"
       responses:
         "200":
           description: Disabled user
@@ -822,7 +1097,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: Disabling would self-lockout active admin access (self_lockout)
+          description: Guard failure (self_lockout, server_account)
           content:
             application/json:
               schema:
@@ -6218,7 +6493,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/User"
         - type: object
-          required: [can_create_projects, projects_owned, project_limit]
+          required: [can_create_projects, projects_owned, project_limit, must_change_password, min_password_length]
           properties:
             can_create_projects:
               type: boolean
@@ -6231,10 +6506,21 @@ components:
               minimum: 1
               nullable: true
               description: Effective project creation limit; null means no limit
+            must_change_password:
+              type: boolean
+            min_password_length:
+              type: integer
+              minimum: 8
+              maximum: 64
     AdminUpdateUserRequest:
       type: object
       additionalProperties: false
       properties:
+        username:
+          type: string
+        email:
+          type: string
+          format: email
         role:
           type: string
           enum: [admin, manager, member]
@@ -6266,6 +6552,188 @@ components:
         projects_owned:
           type: integer
           minimum: 0
+    ChangePasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [current_password, new_password]
+      properties:
+        current_password:
+          type: string
+        new_password:
+          type: string
+    DisableUserRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        release_locks:
+          type: boolean
+          description: Release all file locks owned by the disabled user in the same transaction
+    AdminCreateUserRequest:
+      type: object
+      additionalProperties: false
+      required: [username, email, password]
+      properties:
+        username:
+          type: string
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+        role:
+          type: string
+          enum: [admin, manager, member]
+        must_change_password:
+          type: boolean
+        send_email:
+          type: boolean
+        server_address:
+          type: string
+          description: Required when send_email is true; http or https scheme, host and port only
+    AdminCreateUserResponse:
+      type: object
+      required: [id, username, user, email, must_change_password]
+      properties:
+        id:
+          type: integer
+        username:
+          type: string
+        user:
+          $ref: "#/components/schemas/User"
+        email:
+          type: string
+          enum: [sent, failed, not_requested]
+        must_change_password:
+          type: boolean
+    AdminSetPasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [password]
+      properties:
+        password:
+          type: string
+        send_email:
+          type: boolean
+        server_address:
+          type: string
+    AdminSetPasswordResponse:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          enum: [sent, failed, not_requested]
+    AdminSignOutResponse:
+      type: object
+      required: [sessions, tokens]
+      properties:
+        sessions:
+          type: integer
+          minimum: 0
+        tokens:
+          type: integer
+          minimum: 0
+    AdminUserList:
+      type: object
+      required: [users, total]
+      properties:
+        users:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminUserSummary"
+        total:
+          type: integer
+          minimum: 0
+    AdminUserSummary:
+      type: object
+      required: [id, username, email, role, project_limit, project_limit_source, projects_owned, projects_count, created_at, last_sign_in_at, disabled, must_change_password, sessions, server_account]
+      properties:
+        id:
+          type: integer
+        username:
+          type: string
+        email:
+          type: string
+        role:
+          type: string
+          enum: [admin, manager, member]
+        project_limit:
+          type: integer
+          minimum: 1
+          nullable: true
+        project_limit_source:
+          type: string
+          enum: [default, own]
+        projects_owned:
+          type: integer
+          minimum: 0
+        projects_count:
+          type: integer
+          minimum: 0
+        created_at:
+          type: string
+        last_sign_in_at:
+          type: string
+          nullable: true
+        disabled:
+          type: boolean
+        must_change_password:
+          type: boolean
+        sessions:
+          type: integer
+          minimum: 0
+        server_account:
+          type: boolean
+    AdminUserTeam:
+      type: object
+      required: [slug, name]
+      properties:
+        slug:
+          type: string
+        name:
+          type: string
+    AdminUserProject:
+      type: object
+      required: [id, slug, name, owner, archived, teams]
+      properties:
+        id:
+          type: integer
+        slug:
+          type: string
+        name:
+          type: string
+        owner:
+          type: boolean
+        archived:
+          type: boolean
+        teams:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminUserTeam"
+    AdminUserCheckedOut:
+      type: object
+      required: [project, repository, since]
+      properties:
+        project:
+          type: string
+        repository:
+          type: string
+        since:
+          type: string
+    AdminUserDetail:
+      allOf:
+        - $ref: "#/components/schemas/AdminUserSummary"
+        - type: object
+          required: [projects, checked_out]
+          properties:
+            projects:
+              type: array
+              items:
+                $ref: "#/components/schemas/AdminUserProject"
+            checked_out:
+              type: array
+              items:
+                $ref: "#/components/schemas/AdminUserCheckedOut"
     AdminServerStatus:
       type: object
       required: [version, commit, built_at, started_at, disk, memory, database, storage, email]
@@ -6470,7 +6938,7 @@ components:
                   type: boolean
             user:
               type: object
-              required: [role, max_projects, min_password_length, session_hours]
+              required: [role, max_projects, min_password_length, session_hours, change_temporary_password]
               properties:
                 role:
                   type: string
@@ -6486,6 +6954,9 @@ components:
                 session_hours:
                   type: integer
                   enum: [12, 168, 720]
+                change_temporary_password:
+                  type: boolean
+                  description: Default must_change_password for new users when omitted
             repository:
               type: object
               required: [visibility, main_branch, max_file_mb, delete_merged_branch]
@@ -6547,7 +7018,7 @@ components:
           type: string
     UserSession:
       type: object
-      required: [token, token_type, expires_at, user]
+      required: [token, token_type, expires_at, user, must_change_password, min_password_length]
       properties:
         token:
           type: string
@@ -6561,6 +7032,14 @@ components:
           description: Session expiry using defaults.user.session_hours at sign-in (12/168/720); running sessions keep their stored expiry
         user:
           $ref: "#/components/schemas/User"
+        must_change_password:
+          type: boolean
+          description: When true only auth/me, auth/password, auth/logout, and public requests work
+        min_password_length:
+          type: integer
+          minimum: 8
+          maximum: 64
+          description: Current defaults.user.min_password_length for choosing a new password
     LogoutResponse:
       type: object
       required: [revoked]

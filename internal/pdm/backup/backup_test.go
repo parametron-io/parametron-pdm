@@ -908,6 +908,27 @@ func (m *memoryObjectStore) List(ctx context.Context) ([]objstore.Info, error) {
 	return out, nil
 }
 
+func (m *memoryObjectStore) PutAdminStorageTestObject(ctx context.Context, data []byte) error {
+	m.data[objstore.ServerStorageTestObjectName] = append([]byte(nil), data...)
+	return nil
+}
+
+func (m *memoryObjectStore) ReadAdminStorageTestObject(ctx context.Context) ([]byte, error) {
+	data, ok := m.data[objstore.ServerStorageTestObjectName]
+	if !ok {
+		return nil, objstore.ErrObjectNotFound
+	}
+	return append([]byte(nil), data...), nil
+}
+
+func (m *memoryObjectStore) DeleteAdminStorageTestObject(ctx context.Context) error {
+	if _, ok := m.data[objstore.ServerStorageTestObjectName]; !ok {
+		return objstore.ErrObjectNotFound
+	}
+	delete(m.data, objstore.ServerStorageTestObjectName)
+	return nil
+}
+
 func TestBackupCLIAndInjectableObjectStorageAdapter(t *testing.T) {
 	fx := newRichFixture(t)
 	ctx := context.Background()

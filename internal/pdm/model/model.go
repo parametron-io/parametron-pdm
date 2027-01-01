@@ -110,6 +110,10 @@ var (
 	ErrInvalidJobDefinition        = NewError("invalid_job_definition", "job definition is invalid or not declared")
 	ErrInvalidCapabilities         = NewError("invalid_capabilities", "runner capabilities are invalid")
 	ErrInvalidCredentials          = NewError("invalid_credentials", "invalid username or password")
+	ErrWrongPassword               = NewError("wrong_password", "current password is incorrect")
+	ErrPasswordChangeRequired      = NewError("password_change_required", "password change is required before using this endpoint")
+	ErrPasswordUnchanged           = NewError("password_unchanged", "new password must differ from the current password")
+	ErrEmailNotSetUp               = NewError("email_not_set_up", "server email is not configured")
 	ErrInvalidUsername             = NewError("invalid_username", "username is invalid")
 	ErrInvalidEmail                = NewError("invalid_email", "email is invalid")
 	ErrInvalidPassword             = NewError("invalid_password", "password is invalid")
@@ -1068,16 +1072,113 @@ type User struct {
 	Disabled        bool   `json:"disabled,omitempty"`
 	CreatedAt       string `json:"createdAt"`
 
-	ProjectLimit    *int64 `json:"-"`
-	ProjectLimitOwn bool   `json:"-"`
+	MustChangePassword bool    `json:"-"`
+	LastSignInAt       *string `json:"-"`
+	ProjectLimit       *int64  `json:"-"`
+	ProjectLimitOwn    bool    `json:"-"`
 }
 
 // AuthMe is the authenticated-user response with project creation limits.
 type AuthMe struct {
 	User
-	CanCreateProjects bool   `json:"can_create_projects"`
-	ProjectsOwned     int64  `json:"projects_owned"`
-	ProjectLimit      *int64 `json:"project_limit"`
+	CanCreateProjects  bool   `json:"can_create_projects"`
+	ProjectsOwned      int64  `json:"projects_owned"`
+	ProjectLimit       *int64 `json:"project_limit"`
+	MustChangePassword bool   `json:"must_change_password"`
+	MinPasswordLength  int    `json:"min_password_length"`
+}
+
+// AdminUserSummary is one admin user list/detail account summary.
+type AdminUserSummary struct {
+	ID                 int64   `json:"id"`
+	Username           string  `json:"username"`
+	Email              string  `json:"email"`
+	Role               Role    `json:"role"`
+	ProjectLimit       *int64  `json:"project_limit"`
+	ProjectLimitSource string  `json:"project_limit_source"`
+	ProjectsOwned      int64   `json:"projects_owned"`
+	ProjectsCount      int64   `json:"projects_count"`
+	CreatedAt          string  `json:"created_at"`
+	LastSignInAt       *string `json:"last_sign_in_at"`
+	Disabled           bool    `json:"disabled"`
+	MustChangePassword bool    `json:"must_change_password"`
+	Sessions           int64   `json:"sessions"`
+	ServerAccount      bool    `json:"server_account"`
+
+	ProjectLimitRaw *int64 `json:"-"`
+	ProjectLimitOwn bool   `json:"-"`
+}
+
+// AdminUserList is the admin-only user list response.
+type AdminUserList struct {
+	Users []AdminUserSummary `json:"users"`
+	Total int                `json:"total"`
+}
+
+// AdminUserTeam is one project team membership in an admin user detail.
+type AdminUserTeam struct {
+	Slug string `json:"slug"`
+	Name string `json:"name"`
+}
+
+// AdminUserProject is one project owned by or visible to the user via a team.
+type AdminUserProject struct {
+	ID       int64           `json:"id"`
+	Slug     string          `json:"slug"`
+	Name     string          `json:"name"`
+	Owner    bool            `json:"owner"`
+	Archived bool            `json:"archived"`
+	Teams    []AdminUserTeam `json:"teams"`
+}
+
+// AdminUserCheckedOut is one repository where the user currently holds locks.
+type AdminUserCheckedOut struct {
+	Project    string `json:"project"`
+	Repository string `json:"repository"`
+	Since      string `json:"since"`
+}
+
+// AdminUserDetail is the admin-only user detail response.
+type AdminUserDetail struct {
+	AdminUserSummary
+	Projects   []AdminUserProject    `json:"projects"`
+	CheckedOut []AdminUserCheckedOut `json:"checked_out"`
+}
+
+// UserSession is the login response containing a short-lived bearer token;
+// the raw token is returned only once and stored hashed at rest.
+type UserSession struct {
+	Token              string `json:"token"`
+	TokenType          string `json:"token_type"`
+	ExpiresAt          string `json:"expires_at"`
+	User               User   `json:"user"`
+	MustChangePassword bool   `json:"must_change_password"`
+	MinPasswordLength  int    `json:"min_password_length"`
+}
+
+// MarshalJSON includes must_change_password on both the sign-in answer and its
+// nested user object while keeping model.User free of password-named fields.
+func (s UserSession) MarshalJSON() ([]byte, error) {
+	userBytes, err := json.Marshal(s.User)
+	if err != nil {
+		return nil, err
+	}
+	userObject := map[string]any{}
+	if err := json.Unmarshal(userBytes, &userObject); err != nil {
+		return nil, err
+	}
+	userObject["must_change_password"] = s.MustChangePassword
+	return json.Marshal(struct {
+		Token              string         `json:"token"`
+		TokenType          string         `json:"token_type"`
+		ExpiresAt          string         `json:"expires_at"`
+		User               map[string]any `json:"user"`
+		MustChangePassword bool           `json:"must_change_password"`
+		MinPasswordLength  int            `json:"min_password_length"`
+	}{
+		Token: s.Token, TokenType: s.TokenType, ExpiresAt: s.ExpiresAt,
+		User: userObject, MustChangePassword: s.MustChangePassword, MinPasswordLength: s.MinPasswordLength,
+	})
 }
 
 // AdminUserUpdateResult is the PATCH /api/v1/admin/users/{id} response.
@@ -1087,15 +1188,6 @@ type AdminUserUpdateResult struct {
 	ProjectLimit       *int64 `json:"project_limit"`
 	ProjectLimitSource string `json:"project_limit_source"`
 	ProjectsOwned      int64  `json:"projects_owned"`
-}
-
-// UserSession is the login response containing a short-lived bearer token;
-// the raw token is returned only once and stored hashed at rest.
-type UserSession struct {
-	Token     string `json:"token"`
-	TokenType string `json:"token_type"`
-	ExpiresAt string `json:"expires_at"`
-	User      User   `json:"user"`
 }
 
 // APIToken is one persisted user API token metadata record without raw or

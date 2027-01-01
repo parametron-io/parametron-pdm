@@ -60,8 +60,10 @@ const (
 	DefaultVisibility = model.VisibilityPrivate
 	// DefaultAskAgain is the built-in new-project approval ask_again default.
 	DefaultAskAgain = true
-	// DefaultMinPasswordLength is the built-in minimum local password length.
+	// DefaultMinPasswordLength is the built-in new-user minimum password length.
 	DefaultMinPasswordLength = 8
+	// DefaultChangeTemporaryPassword makes new users change a temporary password by default.
+	DefaultChangeTemporaryPassword = true
 	// DefaultSessionHours is the built-in login session lifetime in hours.
 	DefaultSessionHours = 12
 	// DefaultRepositoryVisibility is the built-in new-repository visibility default.
@@ -100,6 +102,13 @@ func intPointer(value int) *int {
 
 func boolPointer(value bool) *bool {
 	return &value
+}
+
+func boolValueDefault(value *bool, fallback bool) bool {
+	if value == nil {
+		return fallback
+	}
+	return *value
 }
 
 func parseYAMLLimit(node *yaml.Node) (Limit, error) {
@@ -178,10 +187,11 @@ type ProjectDefaults struct {
 
 // UserDefaults holds new-user creation defaults.
 type UserDefaults struct {
-	Role              model.Role
-	MaxProjects       Limit
-	MinPasswordLength *int
-	SessionHours      *int
+	Role                    model.Role
+	MaxProjects             Limit
+	MinPasswordLength       *int
+	SessionHours            *int
+	ChangeTemporaryPassword *bool
 }
 
 // RepositoryDefaults holds new-repository defaults.
@@ -217,10 +227,11 @@ func BuiltinSettings() Settings {
 			AskAgain:        boolPointer(DefaultAskAgain),
 		},
 		User: UserDefaults{
-			Role:              DefaultUserRole,
-			MaxProjects:       Limit{Set: true, Value: int64Pointer(DefaultMaxProjects)},
-			MinPasswordLength: intPointer(DefaultMinPasswordLength),
-			SessionHours:      intPointer(DefaultSessionHours),
+			Role:                    DefaultUserRole,
+			MaxProjects:             Limit{Set: true, Value: int64Pointer(DefaultMaxProjects)},
+			MinPasswordLength:       intPointer(DefaultMinPasswordLength),
+			SessionHours:            intPointer(DefaultSessionHours),
+			ChangeTemporaryPassword: boolPointer(DefaultChangeTemporaryPassword),
 		},
 		Repository: RepositoryDefaults{
 			Visibility:         DefaultRepositoryVisibility,
@@ -415,6 +426,9 @@ func cloneSettings(settings Settings) Settings {
 	if settings.Defaults.User.SessionHours != nil {
 		cloned.Defaults.User.SessionHours = intPointer(*settings.Defaults.User.SessionHours)
 	}
+	if settings.Defaults.User.ChangeTemporaryPassword != nil {
+		cloned.Defaults.User.ChangeTemporaryPassword = boolPointer(*settings.Defaults.User.ChangeTemporaryPassword)
+	}
 	cloned.Defaults.Repository.MaxFileMB = cloneLimit(settings.Defaults.Repository.MaxFileMB)
 	if settings.Defaults.Repository.DeleteMergedBranch != nil {
 		cloned.Defaults.Repository.DeleteMergedBranch = boolPointer(*settings.Defaults.Repository.DeleteMergedBranch)
@@ -495,6 +509,11 @@ func ValidateSettings(settings Settings) (Settings, error) {
 		return Settings{}, validationError("defaults.user.session_hours", "defaults.user.session_hours must be 12, 168, or 720")
 	}
 	normalized.Defaults.User.SessionHours = intPointer(sessionHours)
+	changeTemporary := DefaultChangeTemporaryPassword
+	if settings.Defaults.User.ChangeTemporaryPassword != nil {
+		changeTemporary = *settings.Defaults.User.ChangeTemporaryPassword
+	}
+	normalized.Defaults.User.ChangeTemporaryPassword = boolPointer(changeTemporary)
 	repoVisibility := settings.Defaults.Repository.Visibility
 	if repoVisibility == "" {
 		repoVisibility = DefaultRepositoryVisibility
@@ -703,10 +722,11 @@ type yamlProject struct {
 }
 
 type yamlUser struct {
-	Role              model.Role `yaml:"role"`
-	MaxProjects       any        `yaml:"max_projects"`
-	MinPasswordLength int        `yaml:"min_password_length"`
-	SessionHours      int        `yaml:"session_hours"`
+	Role                    model.Role `yaml:"role"`
+	MaxProjects             any        `yaml:"max_projects"`
+	MinPasswordLength       int        `yaml:"min_password_length"`
+	SessionHours            int        `yaml:"session_hours"`
+	ChangeTemporaryPassword bool       `yaml:"change_temporary_password"`
 }
 
 func limitYAMLValue(limit Limit) any {
@@ -735,10 +755,11 @@ func serializeServerYAML(settings Settings, logoFilename string) ([]byte, error)
 				AskAgain:        settings.Defaults.Project.AskAgain != nil && *settings.Defaults.Project.AskAgain,
 			},
 			User: yamlUser{
-				Role:              settings.Defaults.User.Role,
-				MaxProjects:       limitYAMLValue(settings.Defaults.User.MaxProjects),
-				MinPasswordLength: intValue(settings.Defaults.User.MinPasswordLength, DefaultMinPasswordLength),
-				SessionHours:      intValue(settings.Defaults.User.SessionHours, DefaultSessionHours),
+				Role:                    settings.Defaults.User.Role,
+				MaxProjects:             limitYAMLValue(settings.Defaults.User.MaxProjects),
+				MinPasswordLength:       intValue(settings.Defaults.User.MinPasswordLength, DefaultMinPasswordLength),
+				SessionHours:            intValue(settings.Defaults.User.SessionHours, DefaultSessionHours),
+				ChangeTemporaryPassword: boolValueDefault(settings.Defaults.User.ChangeTemporaryPassword, DefaultChangeTemporaryPassword),
 			},
 			Repository: yamlRepository{
 				Visibility:         settings.Defaults.Repository.Visibility,
@@ -785,10 +806,11 @@ func parseServerYAML(data []byte) (Settings, string, error) {
 				AskAgain        yaml.Node `yaml:"ask_again"`
 			} `yaml:"project"`
 			User *struct {
-				Role              yaml.Node `yaml:"role"`
-				MaxProjects       yaml.Node `yaml:"max_projects"`
-				MinPasswordLength yaml.Node `yaml:"min_password_length"`
-				SessionHours      yaml.Node `yaml:"session_hours"`
+				Role                    yaml.Node `yaml:"role"`
+				MaxProjects             yaml.Node `yaml:"max_projects"`
+				MinPasswordLength       yaml.Node `yaml:"min_password_length"`
+				SessionHours            yaml.Node `yaml:"session_hours"`
+				ChangeTemporaryPassword yaml.Node `yaml:"change_temporary_password"`
 			} `yaml:"user"`
 			Repository *struct {
 				Visibility         yaml.Node `yaml:"visibility"`
@@ -872,6 +894,11 @@ func parseServerYAML(data []byte) (Settings, string, error) {
 			return Settings{}, "", errors.New("defaults.user.session_hours must be a whole number (12, 168, or 720)")
 		}
 		settings.Defaults.User.SessionHours = sessionHours
+		changeTemporary, changeErr := parseOptionalYAMLBool(&raw.Defaults.User.ChangeTemporaryPassword)
+		if changeErr != nil {
+			return Settings{}, "", errors.New("defaults.user.change_temporary_password must be true or false")
+		}
+		settings.Defaults.User.ChangeTemporaryPassword = changeTemporary
 	}
 	if raw.Defaults.Repository != nil {
 		if value, present, repoErr := parseOptionalYAMLString(&raw.Defaults.Repository.Visibility); repoErr != nil || (present && value == "") {

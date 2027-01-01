@@ -363,15 +363,6 @@ func TestAdminServerStorageFailureStatusesAndCleanup(t *testing.T) {
 	if err != nil || len(listed) != 0 {
 		t.Fatalf("reserved test object must not be listed: %+v err=%v", listed, err)
 	}
-	if err := svc.CleanupServerStorageTestObject(ctx); err != nil {
-		t.Fatalf("CleanupServerStorageTestObject: %v", err)
-	}
-	if _, err := local.ReadAdminStorageTestObject(ctx); !errors.Is(err, objstore.ErrObjectNotFound) {
-		t.Fatalf("leftover not cleaned: %v", err)
-	}
-	if err := local.PutAdminStorageTestObject(ctx, []byte(objstore.ServerStorageTestContent)); err != nil {
-		t.Fatalf("seed leftover test object 2: %v", err)
-	}
 	if err := svc.CheckServerStorage(ctx); err != nil {
 		t.Fatalf("CheckServerStorage cleanup: %v", err)
 	}

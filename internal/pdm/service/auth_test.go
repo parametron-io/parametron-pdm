@@ -197,8 +197,8 @@ func TestUserAdministrationLoginSessionsAndAPITokens(t *testing.T) {
 	if _, ok, err := fx.service.AuthenticateBearerToken(ctx, activeSession.Token); err != nil || ok {
 		t.Fatalf("old session resurrected after re-enable: ok=%v err=%v", ok, err)
 	}
-	if _, err := fx.service.SetUserDisabled(ctx, fx.user, fx.user.ID, true, apiMeta()); model.Code(err) != "self_lockout" {
-		t.Fatalf("self disable code = %q", model.Code(err))
+	if _, err := fx.service.SetUserDisabled(ctx, fx.user, fx.user.ID, true, apiMeta()); model.Code(err) != "server_account" {
+		t.Fatalf("server account disable code = %q", model.Code(err))
 	}
 
 	// User listing/get/discovery RBAC.

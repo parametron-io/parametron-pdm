@@ -697,7 +697,11 @@ never offered again. Admin user APIs: `POST/GET /api/v1/users`,
 `GET /api/v1/users/{id}`, `POST /api/v1/users/{id}/disable|enable`; project
 discovery: `GET /api/v1/projects/{project}/users`. Disabling a user revokes
 active sessions/API tokens and blocks login; self/last-admin disable returns
-`409 self_lockout`.
+`self_lockout`. Full admin management (`GET/POST /api/v1/admin/users`,
+`GET/PATCH /api/v1/admin/users/{id}`, temporary password, sign-out, rename,
+`release_locks`, self-service `POST /api/v1/auth/password`, and the
+`must_change_password` route gate) is documented in
+[User Management and Password Change](user-management.md).
 
 ### Hybrid Backup and Restore
 

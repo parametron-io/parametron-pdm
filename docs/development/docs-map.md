@@ -97,6 +97,8 @@ are maintained in `parametron-docs`:
 | Repository defaults, visibility following, file limits, and merged branch cleanup | [ADR 0066](../decisions/0066-repository-defaults-and-settings.md) |
 | Admin server status, storage self-test, and server-wide email | [ADR 0067](../decisions/0067-server-status-and-server-email.md) |
 | Admin server status and server-wide email | [Server Status and Server-Wide Email](server-status-and-server-email.md) |
+| User management, temporary passwords, and password change | [ADR 0068](../decisions/0068-user-management-and-password-change.md) |
+| User management and password change | [User Management and Password Change](user-management.md) |
 | Server-wide settings file and behavior | [Server-Wide Settings](server-settings.md) |
 | Production validation targets and CI stages | [Production Validation](production-validation.md) |
 | Read-only repository browsing, commit history, and diffs | [ADR 0031](../decisions/0031-read-only-repository-browsing.md) |

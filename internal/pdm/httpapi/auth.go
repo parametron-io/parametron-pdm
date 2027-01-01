@@ -56,6 +56,12 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	// Preserve the legacy POST /api/v1/users default; POST /api/v1/admin/users
+	// applies defaults.user.change_temporary_password when the field is omitted.
+	if req.MustChangePassword == nil {
+		legacyDefault := false
+		req.MustChangePassword = &legacyDefault
+	}
 	user, err := h.service.CreateUser(r.Context(), requestActor(r), req, requestMeta(r))
 	if err != nil {
 		writeServiceError(w, err)
@@ -122,7 +128,7 @@ func (h *Handler) getUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) disableUser(w http.ResponseWriter, r *http.Request) {
-	h.setUserDisabled(w, r, true)
+	h.setUserDisabledWithBody(w, r, true)
 }
 
 func (h *Handler) enableUser(w http.ResponseWriter, r *http.Request) {
@@ -145,6 +151,8 @@ func (h *Handler) setUserDisabled(w http.ResponseWriter, r *http.Request, disabl
 
 type updateAdminUserRequest struct {
 	Role                *string         `json:"role,omitempty"`
+	Username            *string         `json:"username,omitempty"`
+	Email               *string         `json:"email,omitempty"`
 	ProjectLimit        json.RawMessage `json:"project_limit,omitempty"`
 	ProjectLimitDefault *bool           `json:"project_limit_default,omitempty"`
 }
@@ -164,7 +172,7 @@ func (h *Handler) updateAdminUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	input := service.UpdateAdminUserInput{Role: req.Role}
+	input := service.UpdateAdminUserInput{Role: req.Role, Username: req.Username, Email: req.Email}
 	if len(req.ProjectLimit) > 0 {
 		input.ProjectLimitSet = true
 		if strings.TrimSpace(string(req.ProjectLimit)) != "null" {

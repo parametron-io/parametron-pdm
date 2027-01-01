@@ -26,6 +26,7 @@ defaults:
     max_projects: 5
     min_password_length: 8
     session_hours: 12
+    change_temporary_password: true
   repository:
     visibility: project
     main_branch: main
@@ -50,7 +51,9 @@ defaults:
 - `defaults.project.visibility` is `private` (default) or `internal`;
   `defaults.project.ask_again` is a boolean defaulting to `true`;
   `defaults.user.min_password_length` is `8`–`64` (default `8`); and
-  `defaults.user.session_hours` is `12`, `168`, or `720` (default `12`). All
+  `defaults.user.session_hours` is `12`, `168`, or `720` (default `12`), and
+  `defaults.user.change_temporary_password` is `true`/`false` (default `true`,
+  used when `must_change_password` is omitted on new admin user creation). All
   new keys are optional; a file without them uses the built-in values above.
 - `defaults.repository.visibility` is `project` (default) or `private`;
   `defaults.repository.main_branch` is a valid branch name (default `main`);
@@ -151,9 +154,12 @@ projects without limit. `defaults.user.min_password_length` applies to every
 password set after the change (existing passwords keep working; the
 `invalid_password` error carries the real `minLength`), and
 `defaults.user.session_hours` applies to every new sign-in while running
-sessions keep their stored expiry. See
-[ADR 0064](../decisions/0064-server-roles-and-limits.md) and
-[ADR 0065](../decisions/0065-server-settings-http.md).
+sessions keep their stored expiry. `defaults.user.change_temporary_password`
+supplies `must_change_password` when omitted on new admin user creation (existing
+users are never changed by default updates). See
+[ADR 0064](../decisions/0064-server-roles-and-limits.md),
+[ADR 0065](../decisions/0065-server-settings-http.md), and
+[ADR 0068](../decisions/0068-user-management-and-password-change.md).
 
 ## Repository defaults
 
