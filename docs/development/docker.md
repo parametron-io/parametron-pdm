@@ -99,8 +99,9 @@ server.
    ```
 
    The same ownership/mode rule applies to optional S3 `*_FILE` secrets
-   (for example `secrets/s3-secret-access-key` mounted at
-   `/run/secrets/s3-secret-access-key` with `PDM_S3_SECRET_ACCESS_KEY_FILE`):
+   (for example `secrets/pdm_s3_secret_access_key` mounted at
+   `/run/secrets/pdm_s3_secret_access_key` with
+   `PDM_S3_SECRET_ACCESS_KEY_FILE`):
    `sudo chown 10001:10001 <file> && sudo chmod 0400 <file>`. Own the secret
    files as root or the deployment account with mode `0400`/`0440` as
    appropriate so only the PDM container UID and administrators can read them.
@@ -203,15 +204,16 @@ Optional server-wide email uses the same pattern (see the commented block in
 `compose.yaml` and
 [Server Status and Server-Wide Email](server-status-and-server-email.md)):
 `PDM_SMTP_HOST`, `PDM_SMTP_PORT`, `PDM_SMTP_FROM`, `PDM_SMTP_USERNAME`, and
-`PDM_SMTP_PASSWORD_FILE` mounted under `/run/secrets`. Without
+`PDM_SMTP_PASSWORD_FILE` mounted under `/run/secrets` (for example
+`/run/secrets/pdm_smtp_password`). Without
 `PDM_SMTP_HOST`, email remains not set up. Admin-only status and test routes
 are `GET /api/v1/admin/server`, `POST /api/v1/admin/server/storage/test`, and
 `POST /api/v1/admin/server/email/test`.
 
 The S3 secret/session token files mounted under `/run/secrets` follow the same
 non-Swarm Compose permission rule: make them owned/readable by UID/GID `10001`
-(for example `sudo chown 10001:10001 secrets/s3-secret-access-key && sudo chmod
-0400 secrets/s3-secret-access-key`).
+(for example `sudo chown 10001:10001 secrets/pdm_s3_secret_access_key && sudo
+chmod 0400 secrets/pdm_s3_secret_access_key`).
 
 Pass the same `PDM_*` environment/secret files to `backup`/`restore` when S3
 is enabled. See [Object Storage Adapter and Migration](object-storage-migration.md)

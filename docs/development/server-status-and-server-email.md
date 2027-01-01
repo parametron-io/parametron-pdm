@@ -12,7 +12,7 @@ smtp_host: "smtp.acme.example"
 smtp_port: 587
 smtp_from: "parametron@acme.example"
 smtp_username: "parametron"
-smtp_password_file: "/run/secrets/smtp_password"
+smtp_password_file: "/run/secrets/pdm_smtp_password"
 # Existing TLS/timeout settings:
 smtp_allow_insecure: false
 smtp_ca_file: ""
