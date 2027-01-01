@@ -87,40 +87,49 @@ func looseObjectFiles(t *testing.T, repoDir string) map[string]struct{} {
 	return files
 }
 
-type brokenObject struct {
-	path string
-	mode os.FileMode
+type movedObject struct {
+	path   string
+	backup string
 }
 
-func breakNewLooseObjects(t *testing.T, repoDir string, before map[string]struct{}) []brokenObject {
+// moveNewLooseObjects moves newly created loose objects out of the repository
+// so measurement fails even when tests run as root (mode bits do not stop root).
+func moveNewLooseObjects(t *testing.T, repoDir string, before map[string]struct{}) []movedObject {
 	t.Helper()
 	after := looseObjectFiles(t, repoDir)
-	broken := []brokenObject{}
+	backupRoot := t.TempDir()
+	moved := []movedObject{}
 	for path := range after {
 		if _, existed := before[path]; existed {
 			continue
 		}
-		info, err := os.Stat(path)
+		rel, err := filepath.Rel(repoDir, path)
 		if err != nil {
-			t.Fatalf("stat object: %v", err)
+			t.Fatalf("relative object path: %v", err)
 		}
-		mode := info.Mode().Perm()
-		if err := os.Chmod(path, 0); err != nil {
-			t.Fatalf("chmod object unreadable: %v", err)
+		backup := filepath.Join(backupRoot, rel)
+		if err := os.MkdirAll(filepath.Dir(backup), 0o755); err != nil {
+			t.Fatalf("create object backup directory: %v", err)
 		}
-		broken = append(broken, brokenObject{path: path, mode: mode})
+		if err := os.Rename(path, backup); err != nil {
+			t.Fatalf("move object away: %v", err)
+		}
+		moved = append(moved, movedObject{path: path, backup: backup})
 	}
-	if len(broken) == 0 {
+	if len(moved) == 0 {
 		t.Fatalf("no new loose objects found in %s", repoDir)
 	}
-	return broken
+	return moved
 }
 
-func restoreBrokenObjects(t *testing.T, broken []brokenObject) {
+func restoreMovedObjects(t *testing.T, moved []movedObject) {
 	t.Helper()
-	for _, object := range broken {
-		if err := os.Chmod(object.path, object.mode); err != nil {
-			t.Fatalf("restore object permissions: %v", err)
+	for _, object := range moved {
+		if err := os.MkdirAll(filepath.Dir(object.path), 0o755); err != nil {
+			t.Fatalf("restore object directory: %v", err)
+		}
+		if err := os.Rename(object.backup, object.path); err != nil {
+			t.Fatalf("restore moved object: %v", err)
 		}
 	}
 }
@@ -299,7 +308,7 @@ func TestAdminProjectMeasurementFailureDoesNotBreakMutationsAndRetriesLater(t *t
 	}
 	beforeObjects := looseObjectFiles(t, repoDir)
 	commitBranchFile(t, fx, fx.user, repo.ID, "broken", "failure-broken", "docs/broken.txt", []byte("broken object\n"), "add")
-	brokenObjects := breakNewLooseObjects(t, repoDir, beforeObjects)
+	brokenObjects := moveNewLooseObjects(t, repoDir, beforeObjects)
 	if err := fx.service.MeasureMarkedRepositories(ctx); err == nil {
 		// Measurement failures are logged and leave marks; this call should keep the mark.
 	}
@@ -344,7 +353,7 @@ func TestAdminProjectMeasurementFailureDoesNotBreakMutationsAndRetriesLater(t *t
 	if err := fx.db.QueryRowContext(ctx, `SELECT git_size_bytes, size_measure_mark FROM repositories WHERE id = ?`, repo.ID).Scan(&gitAfterFailure, &markAfterFailure); err != nil || gitAfterFailure != oldGit || markAfterFailure == 0 {
 		t.Fatalf("failed measurements changed git=%d want %d mark=%d err=%v", gitAfterFailure, oldGit, markAfterFailure, err)
 	}
-	restoreBrokenObjects(t, brokenObjects)
+	restoreMovedObjects(t, brokenObjects)
 	if err := fx.service.MeasureMarkedRepositories(ctx); err != nil {
 		t.Fatalf("measure after fix: %v", err)
 	}
@@ -375,7 +384,7 @@ func TestAdminProjectFailedFirstMeasurementRetriedAfterNextStart(t *testing.T) {
 		t.Fatalf("CreateBranch: %v", err)
 	}
 	commitBranchFile(t, fx, fx.user, repo.ID, "broken", "startup-broken", "docs/broken.txt", []byte("broken object\n"), "add")
-	brokenObjects := breakNewLooseObjects(t, repoDir, beforeObjects)
+	brokenObjects := moveNewLooseObjects(t, repoDir, beforeObjects)
 	if err := fx.service.MeasureMarkedRepositories(ctx); err != nil {
 		t.Fatalf("first measure pass: %v", err)
 	}
@@ -384,7 +393,7 @@ func TestAdminProjectFailedFirstMeasurementRetriedAfterNextStart(t *testing.T) {
 	if err := fx.db.QueryRowContext(ctx, `SELECT git_size_bytes, size_measure_mark FROM repositories WHERE id = ?`, repo.ID).Scan(&gitBytes, &mark); err != nil || mark == 0 || gitBytes != 0 {
 		t.Fatalf("after failed first measurement git=%d mark=%d err=%v", gitBytes, mark, err)
 	}
-	restoreBrokenObjects(t, brokenObjects)
+	restoreMovedObjects(t, brokenObjects)
 	restarted := service.New(fx.store, fx.gitRoot, fx.objects, fx.presigner)
 	workerCtx, cancel := context.WithCancel(ctx)
 	defer func() {

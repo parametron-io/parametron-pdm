@@ -19,17 +19,20 @@ contract with Studio.
   repositories start marked for one background measurement; existing
   repositories/projects get last relevant audit timestamp backfill (falling back
   to `created_at`). File-storage bytes are not stored.
-- Check-in finalize, merge release, and fork mark the repository
-  (`size_measure_mark` increment) in their existing transactions; branch
-  deletion records `repo.branch_deleted` audit and marks in one transaction.
-  A single background worker measures marked repositories one after another
-  with `git rev-list --disk-usage --objects --all`, including repositories
-  marked before startup. A measurement writes `git_size_bytes` and clears the
-  mark only when the observed mark counter is unchanged; a change during
-  measurement keeps its mark for a later pass. Failures log a warning and leave
-  the repository marked for retry later, never failing or slowing check-in,
-  merge, fork, or branch deletion. The last known Git size stays visible until
-  the next successful measurement.
+- Check-in finalize, merge release, fork creation, fork sync apply, and branch
+  deletion mark the repository (`size_measure_mark` increment) in their existing
+  transactions (branch deletion also writes `repo.branch_deleted` audit in the
+  same transaction). A single background worker measures marked repositories one
+  after another with `git rev-list --disk-usage --objects --all`, including
+  repositories marked before startup. A measurement writes `git_size_bytes` and
+  clears the mark only when the observed mark counter is unchanged; a change
+  during measurement keeps its mark for a later pass. Failures log a warning and
+  leave the repository marked for retry later, never failing or slowing
+  check-in, merge, fork, fork sync, or branch deletion. Retry waits start at one
+  minute, double after each failure up to one hour, reset after success, and a
+  new repository change or process restart may try at once; warnings are logged
+  only for actual measurement attempts. The last known Git size stays visible
+  until the next successful measurement.
 - `GET /api/v1/admin/projects?limit&offset` is admin-only, sorted by name, with
   `total`, archived projects included. Each row exposes `id`, `slug`, `name`,
   `owner {id, username, disabled}`, `visibility`, `archived`, `repositories`

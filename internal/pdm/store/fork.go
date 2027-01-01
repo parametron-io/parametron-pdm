@@ -926,6 +926,10 @@ func (s *Store) ApplyRepoSyncPlan(ctx context.Context, params ApplyRepoSyncPlanP
 	if err != nil {
 		return model.RepoSyncPlan{}, err
 	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE repositories SET size_measure_mark = size_measure_mark + 1 WHERE id = ?`, params.RepoID); err != nil {
+		return model.RepoSyncPlan{}, fmt.Errorf("mark fork for size measurement after sync: %w", err)
+	}
 	if err := audit.Record(ctx, tx, audit.Event{
 		Action:    "repo.synced",
 		ActorID:   audit.Ptr(params.ActorID),

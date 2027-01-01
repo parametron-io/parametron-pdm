@@ -48,12 +48,15 @@ All endpoints are admin-only: non-admin users (including project owners) get
   bytes summed with SQL for this project's repositories only. Attachments, job
   result artifacts, records, and other file storage are reflected immediately.
   A shared file counts in each repository, so the sum can exceed project usage.
-  Check-in, merge, fork, and branch deletion only mark the repository in their
-  transaction; a single background worker measures marked repositories one after
-  another (also after startup/update), stores the Git size, and clears the mark
-  only if no new change arrived during measurement. Failures log a warning and
-  leave the mark for retry later without failing or slowing mutations; the last
-  known Git size stays until the next successful measurement.
+  Check-in, merge, fork creation, fork sync apply, and branch deletion only mark
+  the repository in their transaction; a single background worker measures
+  marked repositories one after another (also after startup/update), stores the
+  Git size, and clears the mark only if no new change arrived during
+  measurement. Failures log a warning and leave the mark for retry later without
+  failing or slowing mutations; retry waits start at one minute, double after
+  each failure up to one hour, reset after success, and a new change or restart
+  may try at once. Only actual attempts log warnings; the last known Git size
+  stays until the next successful measurement.
 - `last_change_at` is the last check-in, merge, project/repository settings
   change, or new repository/fork.
 

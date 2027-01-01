@@ -249,6 +249,10 @@ func TestForkSyncPreviewApplyIdempotenceRecordsAndConflictResolution(t *testing.
 		result.PullRequest.State != "open" {
 		t.Fatalf("sync apply result = %+v", result)
 	}
+	var syncMark int64
+	if err := fx.db.QueryRowContext(ctx, `SELECT size_measure_mark FROM repositories WHERE id = ?`, forked.ID).Scan(&syncMark); err != nil || syncMark == 0 {
+		t.Fatalf("fork measurement mark after sync = %d err=%v, want > 0", syncMark, err)
+	}
 	// Fork default branch unchanged until PR release; sync branch and snapshot exist.
 	forkDir := gitstore.BarePath(fx.gitRoot, forked.ID)
 	currentForkHead, _, _ := gitstore.Head(ctx, forkDir, "main")

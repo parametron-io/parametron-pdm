@@ -74,8 +74,71 @@ type AdminReleaseRepositoryLocksInput struct {
 
 const (
 	gitSizeWorkerPollInterval = 500 * time.Millisecond
-	gitSizeFailureRetryDelay  = time.Second
+	gitSizeInitialRetryDelay  = time.Minute
+	gitSizeMaxRetryDelay      = time.Hour
 )
+
+func gitSizeRetryDelay(failures int) time.Duration {
+	if failures <= 0 {
+		return 0
+	}
+	delay := gitSizeInitialRetryDelay
+	for i := 1; i < failures; i++ {
+		if delay >= gitSizeMaxRetryDelay/2 {
+			return gitSizeMaxRetryDelay
+		}
+		delay *= 2
+	}
+	if delay > gitSizeMaxRetryDelay {
+		return gitSizeMaxRetryDelay
+	}
+	return delay
+}
+
+type gitSizeRetryState struct {
+	Failures int
+	Mark     int64
+	Next     time.Time
+}
+
+type gitSizeRetryTracker struct {
+	now    func() time.Time
+	states map[int64]gitSizeRetryState
+}
+
+func newGitSizeRetryTracker(now func() time.Time) *gitSizeRetryTracker {
+	if now == nil {
+		now = time.Now
+	}
+	return &gitSizeRetryTracker{now: now, states: map[int64]gitSizeRetryState{}}
+}
+
+func (t *gitSizeRetryTracker) ready(repo store.MarkedRepositorySize) bool {
+	state, ok := t.states[repo.ID]
+	if !ok {
+		return true
+	}
+	if state.Mark != repo.Mark {
+		delete(t.states, repo.ID)
+		return true
+	}
+	return !t.now().UTC().Before(state.Next)
+}
+
+func (t *gitSizeRetryTracker) recordFailure(repo store.MarkedRepositorySize) {
+	state := t.states[repo.ID]
+	if state.Mark != repo.Mark {
+		state = gitSizeRetryState{}
+	}
+	state.Mark = repo.Mark
+	state.Failures++
+	state.Next = t.now().UTC().Add(gitSizeRetryDelay(state.Failures))
+	t.states[repo.ID] = state
+}
+
+func (t *gitSizeRetryTracker) recordSuccess(repoID int64) {
+	delete(t.states, repoID)
+}
 
 func (s *Service) measureRepositoryDiskUsage(ctx context.Context, repoID int64) (int64, error) {
 	repoDir := gitstore.BarePath(s.gitRoot, repoID)
@@ -135,7 +198,7 @@ func (s *Service) runGitSizeWorker(ctx context.Context) {
 	if s.store == nil {
 		return
 	}
-	retryAfter := map[int64]time.Time{}
+	tracker := newGitSizeRetryTracker(time.Now)
 	for {
 		repos, err := s.store.ListMarkedRepositories(ctx)
 		if err != nil {
@@ -147,7 +210,7 @@ func (s *Service) runGitSizeWorker(ctx context.Context) {
 				if ctx.Err() != nil {
 					return
 				}
-				if until, ok := retryAfter[repo.ID]; ok && time.Now().UTC().Before(until) {
+				if !tracker.ready(repo) {
 					continue
 				}
 				size, measureErr := s.measureRepositoryDiskUsage(ctx, repo.ID)
@@ -155,7 +218,7 @@ func (s *Service) runGitSizeWorker(ctx context.Context) {
 					if ctx.Err() == nil {
 						slog.Warn("repository git size measurement failed", "repo_id", repo.ID, "error", measureErr)
 					}
-					retryAfter[repo.ID] = time.Now().UTC().Add(gitSizeFailureRetryDelay)
+					tracker.recordFailure(repo)
 					continue
 				}
 				stored, storeErr := s.store.StoreRepositoryGitSize(ctx, repo.ID, size, repo.Mark)
@@ -163,15 +226,15 @@ func (s *Service) runGitSizeWorker(ctx context.Context) {
 					if ctx.Err() == nil {
 						slog.Warn("store repository git size failed", "repo_id", repo.ID, "error", storeErr)
 					}
-					retryAfter[repo.ID] = time.Now().UTC().Add(gitSizeFailureRetryDelay)
+					tracker.recordFailure(repo)
 					continue
 				}
 				if !stored {
-					// A change arrived while measuring; measure again later.
-					retryAfter[repo.ID] = time.Now().UTC().Add(gitSizeWorkerPollInterval)
+					// A change arrived while measuring; the new mark stays pending
+					// and is tried immediately on the next pass.
 					continue
 				}
-				delete(retryAfter, repo.ID)
+				tracker.recordSuccess(repo.ID)
 			}
 		}
 		select {
