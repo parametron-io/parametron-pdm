@@ -129,10 +129,22 @@ func (s *Service) ChangePassword(ctx context.Context, actor model.User, input Ch
 	if strings.EqualFold(credentials.User.Username, "admin") && credentials.PasswordHash == "" {
 		return model.ErrServerAccount
 	}
-	verified, verifyErr := auth.VerifyPassword(credentials.PasswordHash, input.CurrentPassword)
+	now := s.authTimeNow()
+	key := accountThrottleKey(actor.ID)
+	reservation, blocked, retryAfter := s.loginThrottle.begin(key, now)
+	if blocked {
+		return tooManySignInsError(retryAfter)
+	}
+	verified, verifyErr := s.verifyPassword(credentials.PasswordHash, input.CurrentPassword)
 	if verifyErr != nil || !verified {
+		if reservation.startedWait {
+			userID := actor.ID
+			s.recordLoginPaused(ctx, actor.Username, &userID, meta, now)
+			return tooManySignInsError(reservation.wait)
+		}
 		return model.ErrWrongPassword
 	}
+	s.loginThrottle.reset(key)
 	if subtle.ConstantTimeCompare([]byte(input.CurrentPassword), []byte(input.NewPassword)) == 1 {
 		return model.ErrPasswordUnchanged
 	}
@@ -154,7 +166,7 @@ func (s *Service) ChangePassword(ctx context.Context, actor model.User, input Ch
 		CurrentTokenHash:     currentHash,
 		Origin:               meta.Origin,
 		IPAddress:            meta.IPAddress,
-		Now:                  time.Now().UTC(),
+		Now:                  now,
 	}); err != nil {
 		return wrapAuthStorageError(err)
 	}

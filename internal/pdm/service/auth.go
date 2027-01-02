@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -61,6 +62,50 @@ func wrapAuthStorageError(err error) error {
 		return err
 	}
 	return model.NewError("storage_failed", "authentication storage operation failed")
+}
+
+func (s *Service) authTimeNow() time.Time {
+	if s.authNow != nil {
+		return s.authNow().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *Service) verifyPassword(encoded, password string) (bool, error) {
+	if s.verifyPasswordHook != nil {
+		return s.verifyPasswordHook(encoded, password)
+	}
+	return auth.VerifyPassword(encoded, password)
+}
+
+func accountThrottleKey(userID int64) string {
+	return "user:" + strconv.FormatInt(userID, 10)
+}
+
+func unknownNameThrottleKey(identifier string) string {
+	normalized := strings.ToLower(strings.TrimSpace(identifier))
+	if len(normalized) > 256 {
+		normalized = normalized[:256]
+	}
+	return "name:" + normalized
+}
+
+func (s *Service) recordLoginPaused(ctx context.Context, username string, userID *int64, meta RequestMeta, now time.Time) {
+	if len(username) > 128 {
+		username = username[:128]
+	}
+	metadata := map[string]any{"username": username}
+	if userID != nil {
+		metadata["userId"] = *userID
+	}
+	origin := meta.Origin
+	if origin == "" {
+		origin = audit.OriginAPI
+	}
+	_ = s.store.RecordAuditEvent(ctx, audit.Event{
+		Action: "auth.login_paused", ScopeType: audit.ScopeSystem,
+		Origin: origin, IPAddress: meta.IPAddress, Metadata: metadata, CreatedAt: now,
+	})
 }
 
 func (s *Service) recordLoginFailure(ctx context.Context, username string, userID *int64, reason string, meta RequestMeta, now time.Time) {
@@ -140,34 +185,52 @@ func (s *Service) AuthenticateBearerToken(ctx context.Context, token string) (mo
 }
 
 // Login verifies username/email and password and issues a short-lived session
-// bearer token stored hashed at rest.
+// bearer token stored hashed at rest. Failed attempts for one account are
+// counted in memory (username and email share a counter; unknown names use the
+// typed text case-insensitively) and the fifth failure starts a short wait.
 func (s *Service) Login(ctx context.Context, input LoginInput, meta RequestMeta) (model.UserSession, error) {
 	identifier := strings.TrimSpace(input.Username)
 	if identifier == "" || input.Password == "" {
 		return model.UserSession{}, model.NewError("invalid_request", "username and password are required")
 	}
-	now := time.Now().UTC()
-	credentials, err := s.store.GetUserCredentialsByIdentifier(ctx, identifier)
-	if err != nil {
-		if model.Code(err) == "user_not_found" {
-			auth.DummyVerify(input.Password)
-			s.recordLoginFailure(ctx, identifier, nil, "unknown_user", meta, now)
-			return model.UserSession{}, model.ErrInvalidCredentials
+	now := s.authTimeNow()
+	credentials, lookupErr := s.store.GetUserCredentialsByIdentifier(ctx, identifier)
+	if lookupErr != nil && model.Code(lookupErr) != "user_not_found" {
+		return model.UserSession{}, wrapAuthStorageError(lookupErr)
+	}
+	found := lookupErr == nil
+	key := unknownNameThrottleKey(identifier)
+	var userID *int64
+	if found {
+		id := credentials.User.ID
+		userID = &id
+		key = accountThrottleKey(id)
+	}
+	reservation, blocked, retryAfter := s.loginThrottle.begin(key, now)
+	if blocked {
+		return model.UserSession{}, tooManySignInsError(retryAfter)
+	}
+	failure := func(reason string) error {
+		s.recordLoginFailure(ctx, identifier, userID, reason, meta, now)
+		if reservation.startedWait {
+			s.recordLoginPaused(ctx, identifier, userID, meta, now)
+			return tooManySignInsError(reservation.wait)
 		}
-		return model.UserSession{}, wrapAuthStorageError(err)
+		return model.ErrInvalidCredentials
+	}
+	if !found {
+		auth.DummyVerify(input.Password)
+		return model.UserSession{}, failure("unknown_user")
 	}
 	if credentials.User.Disabled {
 		auth.DummyVerify(input.Password)
-		userID := credentials.User.ID
-		s.recordLoginFailure(ctx, identifier, &userID, "disabled", meta, now)
-		return model.UserSession{}, model.ErrInvalidCredentials
+		return model.UserSession{}, failure("disabled")
 	}
-	verified, verifyErr := auth.VerifyPassword(credentials.PasswordHash, input.Password)
+	verified, verifyErr := s.verifyPassword(credentials.PasswordHash, input.Password)
 	if verifyErr != nil || !verified {
-		userID := credentials.User.ID
-		s.recordLoginFailure(ctx, identifier, &userID, "invalid_password", meta, now)
-		return model.UserSession{}, model.ErrInvalidCredentials
+		return model.UserSession{}, failure("invalid_password")
 	}
+	s.loginThrottle.reset(key)
 	token, tokenHash, err := auth.GenerateToken(SessionTokenPrefix)
 	if err != nil {
 		return model.UserSession{}, model.NewError("storage_failed", "session token generation failed")

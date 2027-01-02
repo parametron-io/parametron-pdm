@@ -1,7 +1,8 @@
 # User Management and Password Change
 
 Admins manage accounts through `/api/v1/admin/users` without deleting users.
-See [ADR 0068](../decisions/0068-user-management-and-password-change.md).
+See [ADR 0068](../decisions/0068-user-management-and-password-change.md) and
+[ADR 0074](../decisions/0074-sign-in-attempt-wait.md) (sign-in waits).
 
 ## Admin user endpoints
 
@@ -56,8 +57,11 @@ check-in or see the lock gone; no half state remains.
 `POST /api/v1/auth/password` is available to every signed-in user with
 `current_password` and `new_password`:
 
-- Wrong current password: `403 wrong_password` (same per-IP rate limit as
-  sign-in).
+- Wrong current password: `403 wrong_password`; wrong current passwords share
+  the account's sign-in wait counter, so the fifth starts a short wait and
+  returns `429 too_many_sign_ins` (`details.retry_after_seconds`,
+  `Retry-After`) and an active wait blocks the password check (even with the
+  correct current password). A correct current password resets the counter.
 - New equals current: `400 password_unchanged`.
 - Weak password: `400 invalid_password` with `minLength` details.
 - Success clears `must_change_password` and ends all other sessions while

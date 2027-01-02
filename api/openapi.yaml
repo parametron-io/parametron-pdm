@@ -249,7 +249,25 @@ paths:
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
-          description: Invalid username/email or password (invalid_credentials)
+          description: Invalid username/email or password (invalid_credentials); existing, unknown and deactivated names answer identically
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: >-
+            Too many sign-in attempts for this account (too_many_sign_ins) with
+            details.retry_after_seconds and Retry-After header. The fifth wrong
+            password starts a 30 s wait; each further wrong attempt after the
+            wait doubles it up to 5 minutes. During the wait the password is not
+            checked (even a correct one) and the wait does not grow. A correct
+            password or 15 minutes without an attempt resets the counter.
+          headers:
+            Retry-After:
+              description: Seconds until the next password attempt is accepted
+              schema:
+                type: integer
+                minimum: 1
           content:
             application/json:
               schema:
@@ -287,8 +305,10 @@ paths:
       summary: Change the authenticated user's password
       description: |-
         For every authenticated user, including a user who must change a
-        temporary password. Verifies current_password (403 wrong_password, same
-        per-IP rate limit as sign-in), requires the new password to differ
+        temporary password. Verifies current_password (403 wrong_password;
+        wrong current passwords share the sign-in wait counter for the account,
+        returning 429 too_many_sign_ins after the fifth failure / while paused),
+        requires the new password to differ
         (400 password_unchanged) and meet defaults.user.min_password_length
         (400 invalid_password with minLength detail). Writes only if the checked
         password hash is still current in the transaction, else 403
@@ -328,7 +348,17 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "429":
-          description: Rate limited
+          description: >-
+            Account sign-in wait active (too_many_sign_ins) with
+            details.retry_after_seconds and Retry-After header; wrong current
+            passwords share the same counter as login, and the current password
+            is not checked during the wait. Or per-IP rate limit (rate_limited).
+          headers:
+            Retry-After:
+              description: Seconds until the next password attempt is accepted (for too_many_sign_ins)
+              schema:
+                type: integer
+                minimum: 1
           content:
             application/json:
               schema:
