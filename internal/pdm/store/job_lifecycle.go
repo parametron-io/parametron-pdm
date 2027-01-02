@@ -203,6 +203,7 @@ type RecoverStaleJobsParams struct {
 type RecoverStaleJobsResult struct {
 	RequeuedJobs int
 	FailedJobs   int
+	FailedJobIDs []int64
 }
 
 // RecoverStaleJobs recovers running jobs assigned to stale/offline/revoked/
@@ -307,6 +308,7 @@ func (s *Store) RecoverStaleJobs(ctx context.Context, params RecoverStaleJobsPar
 				return result, err
 			}
 			result.FailedJobs++
+			result.FailedJobIDs = append(result.FailedJobIDs, job.id)
 		default:
 			newAttempt := job.attemptCount + 1
 			if _, err := tx.ExecContext(ctx,

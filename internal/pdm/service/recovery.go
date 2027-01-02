@@ -83,6 +83,9 @@ func (s *Service) RunRecovery(ctx context.Context, opts RecoveryOptions) (Recove
 	}
 	result.JobsRequeued = recovered.RequeuedJobs
 	result.JobsFailed = recovered.FailedJobs
+	for _, jobID := range recovered.FailedJobIDs {
+		s.enqueueServerWebhookJobFailed(ctx, jobID, opts.Now)
+	}
 
 	expired, err := s.store.ReleaseExpiredLocksWithDetails(ctx, opts.Now)
 	if err != nil {

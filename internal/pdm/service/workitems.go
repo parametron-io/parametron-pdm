@@ -504,13 +504,22 @@ func (s *Service) CreateIssue(ctx context.Context, actor model.User, repoID int6
 	if err != nil {
 		return model.WorkItem{}, err
 	}
+	summary := fmt.Sprintf("opened issue #%d: %s", updated.Number, updated.Title)
+	diff := map[string]any{"state": "open", "issue_type": updated.IssueTypeSlug, "title": updated.Title}
 	s.enqueueNotificationBestEffort(ctx, NotificationEvent{
 		ProjectID: wctx.repo.ProjectID, RepoID: wctx.repo.ID, ActorID: actor.ID,
 		EventType: "issue.opened", TargetType: "work_item", TargetID: strconv.Itoa(updated.Number),
 		WorkItemNumber: updated.Number,
-		Summary:        fmt.Sprintf("opened issue #%d: %s", updated.Number, updated.Title),
-		Diff:           map[string]any{"state": "open", "issue_type": updated.IssueTypeSlug, "title": updated.Title},
+		Summary:        summary,
+		Diff:           diff,
 	}, now)
+	if !wctx.repo.IsConfigRepo {
+		payload := buildServerWebhookPayload(model.ServerWebhookEventIssueOpened, wctx.project, wctx.repo,
+			actor.ID, actor.Username, "work_item", strconv.Itoa(updated.Number), updated.Number,
+			updated.Title, summary, diff, now)
+		s.enqueueServerWebhookEventBestEffort(ctx, model.ServerWebhookEventIssueOpened,
+			fmt.Sprintf("issue.opened:%d", updated.ID), payload, now)
+	}
 	return updated, nil
 }
 

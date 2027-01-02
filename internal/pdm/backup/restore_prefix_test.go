@@ -24,14 +24,14 @@ func TestVerifyAndRestoreAcceptExactMigrationPrefixAndNextStartMigrates(t *testi
 	if _, err := db.ExecContext(ctx, `DROP TABLE server_setup`); err != nil {
 		t.Fatalf("drop server_setup: %v", err)
 	}
-	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version LIKE '0023_%' OR version LIKE '0024_%' OR version LIKE '0025_%' OR version LIKE '0026_%' OR version LIKE '0027_%' OR version LIKE '0028_%' OR version LIKE '0029_%' OR version LIKE '0030_%'`); err != nil {
+	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version LIKE '0023_%' OR version LIKE '0024_%' OR version LIKE '0025_%' OR version LIKE '0026_%' OR version LIKE '0027_%' OR version LIKE '0028_%' OR version LIKE '0029_%' OR version LIKE '0030_%' OR version LIKE '0031_%'`); err != nil {
 		t.Fatalf("delete 0023-0029 migrations: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `DROP INDEX idx_jobs_status_id; DROP INDEX idx_audit_events_action_id;`); err != nil {
 		t.Fatalf("drop 0029 indexes: %v", err)
 	}
-	if _, err := db.ExecContext(ctx, `DROP TABLE task_runs; DROP TABLE task_schedule_state;`); err != nil {
-		t.Fatalf("drop 0030 task tables: %v", err)
+	if _, err := db.ExecContext(ctx, `DROP TABLE server_webhook_deliveries; DROP TABLE server_webhook_events; DROP TABLE server_webhooks; DROP TABLE task_runs; DROP TABLE task_schedule_state;`); err != nil {
+		t.Fatalf("drop 0030/0031 task and webhook tables: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `
 		ALTER TABLE projects DROP COLUMN last_change_at;

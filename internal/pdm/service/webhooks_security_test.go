@@ -97,7 +97,13 @@ func TestWebhookEgressPolicyValidationDeliveryIsolationAndRedirects(t *testing.T
 		t.Fatalf("enqueue first event: %v", err)
 	}
 	result, err := fx.service.DispatchNotifications(ctx, t0.Add(50*time.Second), 100)
-	if err != nil || result.Deliveries != 1 || result.DeliveryFailures != 0 || atomic.LoadInt64(&hits) != 1 || result.Notifications < 1 {
+	if err != nil {
+		t.Fatalf("allowed local dispatch err=%v", err)
+	}
+	if !service.WaitProjectDeliveryRunForTest(fx.service, 5*time.Second) {
+		t.Fatal("project delivery run did not finish")
+	}
+	if atomic.LoadInt64(&hits) != 1 || result.Notifications < 1 {
 		t.Fatalf("allowed local dispatch = %+v err=%v hits=%d", result, err, hits)
 	}
 
@@ -117,7 +123,13 @@ func TestWebhookEgressPolicyValidationDeliveryIsolationAndRedirects(t *testing.T
 		t.Fatalf("enqueue blocked event: %v", err)
 	}
 	result, err = fx.service.DispatchNotifications(ctx, t1.Add(50*time.Second), 100)
-	if err != nil || result.Deliveries != 1 || result.DeliveryFailures != 1 || result.Notifications < 1 || atomic.LoadInt64(&hits) != 1 {
+	if err != nil {
+		t.Fatalf("blocked destination dispatch err=%v", err)
+	}
+	if !service.WaitProjectDeliveryRunForTest(fx.service, 5*time.Second) {
+		t.Fatal("project delivery run did not finish")
+	}
+	if result.Notifications < 1 || atomic.LoadInt64(&hits) != 1 {
 		t.Fatalf("blocked destination dispatch = %+v err=%v hits=%d", result, err, hits)
 	}
 	var status, lastError string
@@ -164,7 +176,13 @@ func TestWebhookEgressPolicyValidationDeliveryIsolationAndRedirects(t *testing.T
 		TargetType: "work_item", TargetID: "3", WorkItemNumber: 3, Summary: "redirect denied", Diff: map[string]any{"state": "open"},
 	}, t2)
 	result, err = fx.service.DispatchNotifications(ctx, t2.Add(50*time.Second), 100)
-	if err != nil || result.DeliveryFailures != 1 || atomic.LoadInt64(&finalHits) != 0 || result.Notifications < 1 {
+	if err != nil {
+		t.Fatalf("redirect denied dispatch err=%v", err)
+	}
+	if !service.WaitProjectDeliveryRunForTest(fx.service, 5*time.Second) {
+		t.Fatal("project delivery run did not finish")
+	}
+	if atomic.LoadInt64(&finalHits) != 0 || result.Notifications < 1 {
 		t.Fatalf("redirect denied dispatch = %+v err=%v finalHits=%d", result, err, finalHits)
 	}
 	if err := fx.service.ConfigureNotificationDelivery(service.NotificationDeliveryPolicy{
@@ -180,7 +198,13 @@ func TestWebhookEgressPolicyValidationDeliveryIsolationAndRedirects(t *testing.T
 		TargetType: "work_item", TargetID: "4", WorkItemNumber: 4, Summary: "redirect allowed", Diff: map[string]any{"state": "open"},
 	}, t3)
 	result, err = fx.service.DispatchNotifications(ctx, t3.Add(50*time.Second), 100)
-	if err != nil || result.DeliveryFailures != 0 || result.Deliveries != 1 || atomic.LoadInt64(&finalHits) != 1 {
+	if err != nil {
+		t.Fatalf("redirect allowed dispatch err=%v", err)
+	}
+	if !service.WaitProjectDeliveryRunForTest(fx.service, 5*time.Second) {
+		t.Fatal("project delivery run did not finish")
+	}
+	if atomic.LoadInt64(&finalHits) != 1 {
 		t.Fatalf("redirect allowed dispatch = %+v err=%v finalHits=%d", result, err, finalHits)
 	}
 }
@@ -241,7 +265,13 @@ func TestSMTPTLSValidationAndInsecureStoredEndpointRejection(t *testing.T) {
 		t.Fatalf("enqueue event: %v", err)
 	}
 	result, err := fx.service.DispatchNotifications(ctx, t0.Add(50*time.Second), 100)
-	if err != nil || result.DeliveryFailures == 0 || result.Notifications < 1 || email.attemptCount() != 0 {
+	if err != nil {
+		t.Fatalf("insecure SMTP dispatch err=%v", err)
+	}
+	if !service.WaitProjectDeliveryRunForTest(fx.service, 5*time.Second) {
+		t.Fatal("project delivery run did not finish")
+	}
+	if result.Notifications < 1 || email.attemptCount() != 0 {
 		t.Fatalf("insecure SMTP dispatch = %+v err=%v attempts=%d", result, err, email.attemptCount())
 	}
 	var failedCount int
@@ -339,7 +369,13 @@ func TestNotificationKeyringRotationKeepsOldEndpointDecryptable(t *testing.T) {
 		t.Fatalf("enqueue rotation event: %v", err)
 	}
 	result, err := svcRotated.DispatchNotifications(ctx, t0.Add(50*time.Second), 100)
-	if err != nil || result.Deliveries != 2 || result.DeliveryFailures != 0 || transport.count() != 2 {
+	if err != nil {
+		t.Fatalf("rotation dispatch err=%v", err)
+	}
+	if !service.WaitProjectDeliveryRunForTest(svcRotated, 5*time.Second) {
+		t.Fatal("project delivery run did not finish")
+	}
+	if transport.count() != 2 {
 		t.Fatalf("rotation dispatch = %+v err=%v calls=%d", result, err, transport.count())
 	}
 	matchedOld, matchedNew := 0, 0

@@ -118,16 +118,25 @@ func (s *Service) CreatePullRequest(ctx context.Context, actor model.User, repoI
 	if err != nil {
 		return model.WorkItem{}, err
 	}
+	summary := fmt.Sprintf("opened PR #%d: %s", updated.Number, updated.Title)
+	diff := map[string]any{
+		"title": updated.Title, "source_branch": updated.SourceBranch,
+		"target_branch": updated.TargetBranch, "head_sha": updated.HeadSHA, "state": "open",
+	}
 	s.enqueueNotificationBestEffort(ctx, NotificationEvent{
 		ProjectID: wctx.repo.ProjectID, RepoID: wctx.repo.ID, ActorID: actor.ID,
 		EventType: "pr.opened", TargetType: "work_item", TargetID: strconv.Itoa(updated.Number),
 		WorkItemNumber: updated.Number,
-		Summary:        fmt.Sprintf("opened PR #%d: %s", updated.Number, updated.Title),
-		Diff: map[string]any{
-			"title": updated.Title, "source_branch": updated.SourceBranch,
-			"target_branch": updated.TargetBranch, "head_sha": updated.HeadSHA, "state": "open",
-		},
+		Summary:        summary,
+		Diff:           diff,
 	}, now)
+	if !wctx.repo.IsConfigRepo {
+		payload := buildServerWebhookPayload(model.ServerWebhookEventPROpened, wctx.project, wctx.repo,
+			actor.ID, actor.Username, "work_item", strconv.Itoa(updated.Number), updated.Number,
+			updated.Title, summary, diff, now)
+		s.enqueueServerWebhookEventBestEffort(ctx, model.ServerWebhookEventPROpened,
+			fmt.Sprintf("pr.opened:%d", updated.ID), payload, now)
+	}
 	return updated, nil
 }
 

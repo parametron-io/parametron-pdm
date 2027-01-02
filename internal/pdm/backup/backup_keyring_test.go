@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,12 +21,21 @@ import (
 )
 
 type signatureCaptureTransport struct {
+	mu       sync.Mutex
 	requests []service.WebhookDeliveryRequest
 }
 
 func (c *signatureCaptureTransport) Deliver(ctx context.Context, request service.WebhookDeliveryRequest) (int, error) {
+	c.mu.Lock()
 	c.requests = append(c.requests, request)
+	c.mu.Unlock()
 	return 204, nil
+}
+
+func (c *signatureCaptureTransport) snapshot() []service.WebhookDeliveryRequest {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]service.WebhookDeliveryRequest(nil), c.requests...)
 }
 
 func TestBackupRestoreWithRotatedKeyringsDecryptsOldAndNewValues(t *testing.T) {
@@ -133,11 +143,19 @@ func TestBackupRestoreWithRotatedKeyringsDecryptsOldAndNewValues(t *testing.T) {
 		t.Fatalf("enqueue restored event: %v", err)
 	}
 	result, err := restoredService.DispatchNotifications(ctx, t0.Add(50*time.Second), 100)
-	if err != nil || result.Deliveries != 2 || result.DeliveryFailures != 0 {
+	if err != nil {
 		t.Fatalf("restored dispatch = %+v err=%v", result, err)
 	}
+	deadline := time.Now().Add(5 * time.Second)
+	for len(transport.snapshot()) < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	requests := transport.snapshot()
+	if len(requests) != 2 {
+		t.Fatalf("restored dispatch = %+v err=%v transported=%d", result, err, len(requests))
+	}
 	matchedOld, matchedNew := 0, 0
-	for _, request := range transport.requests {
+	for _, request := range requests {
 		timestampHeader := request.Headers["X-Parametron-Timestamp"]
 		expected := func(secret string) string {
 			mac := hmac.New(sha256.New, []byte(secret))

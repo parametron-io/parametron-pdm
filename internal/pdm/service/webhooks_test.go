@@ -302,9 +302,11 @@ func TestWebhookEmailDeliveryCoalescingVisibilityAndAudit(t *testing.T) {
 		t.Fatalf("pre-debounce dispatch = %+v err=%v webhook=%d email=%d", result, err, webhook.count(), email.attemptCount())
 	}
 	result, err = fx.service.DispatchNotifications(ctx, t0.Add(50*time.Second), 100)
-	if err != nil || result.Due != 1 || result.Dispatched != 1 || result.Notifications != 2 ||
-		result.Deliveries != 3 || result.DeliveryFailures != 0 {
+	if err != nil || result.Due != 1 || result.Dispatched != 1 || result.Notifications != 2 {
 		t.Fatalf("debounced dispatch = %+v err=%v", result, err)
+	}
+	if !service.WaitProjectDeliveryRunForTest(fx.service, 5*time.Second) {
+		t.Fatal("project delivery run did not finish")
 	}
 	if webhook.count() != 1 || email.attemptCount() != 2 || len(email.deliveredMessages()) != 2 {
 		t.Fatalf("transport calls webhook=%d emailAttempts=%d emailDelivered=%d", webhook.count(), email.attemptCount(), len(email.deliveredMessages()))
@@ -376,8 +378,11 @@ func TestWebhookEmailDeliveryCoalescingVisibilityAndAudit(t *testing.T) {
 		Summary: "issue #2 fields changed: priority", Diff: map[string]any{"fields": map[string]any{"priority": "urgent"}},
 	}, t1.Add(5*time.Second))
 	result, err = fx.service.DispatchNotifications(ctx, t1.Add(50*time.Second), 100)
-	if err != nil || result.Due != 1 || result.Notifications != 2 || result.Deliveries != 3 {
+	if err != nil || result.Due != 1 || result.Notifications != 2 {
 		t.Fatalf("coalesced dispatch = %+v err=%v", result, err)
+	}
+	if !service.WaitProjectDeliveryRunForTest(fx.service, 5*time.Second) {
+		t.Fatal("project delivery run did not finish")
 	}
 	coalescedRequest := webhook.last()
 	var coalescedPayload map[string]any
@@ -418,7 +423,13 @@ rules:
 		t.Fatalf("enqueue hidden event: %v", err)
 	}
 	result, err = fx.service.DispatchNotifications(ctx, t1.Add(3*time.Minute+time.Second), 100)
-	if err != nil || result.Notifications != 0 || result.Deliveries != 0 || webhook.count() != webhookCallsBefore || email.attemptCount() != emailCallsBefore {
+	if err != nil {
+		t.Fatalf("hidden visibility dispatch err=%v", err)
+	}
+	if !service.WaitProjectDeliveryRunForTest(fx.service, 5*time.Second) {
+		t.Fatal("project delivery run did not finish")
+	}
+	if result.Notifications != 0 || webhook.count() != webhookCallsBefore || email.attemptCount() != emailCallsBefore {
 		t.Fatalf("hidden visibility dispatch = %+v err=%v webhook=%d email=%d", result, err, webhook.count(), email.attemptCount())
 	}
 	if err := fx.store.SetRepoMetadataValue(ctx, store.SetRepoMetadataValueParams{
@@ -434,8 +445,11 @@ rules:
 		t.Fatalf("enqueue visible event: %v", err)
 	}
 	result, err = fx.service.DispatchNotifications(ctx, t1.Add(4*time.Minute+time.Second), 100)
-	if err != nil || result.Notifications != 1 || result.Deliveries != 2 || result.DeliveryFailures != 0 {
+	if err != nil || result.Notifications != 1 {
 		t.Fatalf("visible product-team dispatch = %+v err=%v", result, err)
+	}
+	if !service.WaitProjectDeliveryRunForTest(fx.service, 5*time.Second) {
+		t.Fatal("project delivery run did not finish")
 	}
 	visibleRequest := webhook.last()
 	var visiblePayload map[string]any
@@ -480,9 +494,11 @@ func TestExternalNotificationRetriesTerminalFailureAndDisabledEndpoint(t *testin
 	}
 	firstTime := t0.Add(50 * time.Second)
 	result, err := fx.service.DispatchNotifications(ctx, firstTime, 100)
-	if err != nil || result.Due != 1 || result.Dispatched != 1 || result.Notifications != 2 ||
-		result.Deliveries != 3 || result.DeliveryFailures != 3 {
+	if err != nil || result.Due != 1 || result.Dispatched != 1 || result.Notifications != 2 {
 		t.Fatalf("first retry dispatch = %+v err=%v", result, err)
+	}
+	if !service.WaitProjectDeliveryRunForTest(fx.service, 5*time.Second) {
+		t.Fatal("project delivery run did not finish")
 	}
 	if webhook.count() != 1 || email.attemptCount() != 2 {
 		t.Fatalf("first attempts webhook=%d email=%d", webhook.count(), email.attemptCount())
@@ -507,14 +523,23 @@ func TestExternalNotificationRetriesTerminalFailureAndDisabledEndpoint(t *testin
 	}
 	// Before retry delay no attempt is made.
 	result, err = fx.service.DispatchNotifications(ctx, firstTime.Add(10*time.Second), 100)
-	if err != nil || result.Deliveries != 0 || webhook.count() != 1 {
+	if err != nil {
+		t.Fatalf("premature retry dispatch err=%v", err)
+	}
+	if !service.WaitProjectDeliveryRunForTest(fx.service, 5*time.Second) {
+		t.Fatal("project delivery run did not finish")
+	}
+	if webhook.count() != 1 {
 		t.Fatalf("premature retry dispatch = %+v err=%v calls=%d", result, err, webhook.count())
 	}
 	// Attempt 2 at +31s: webhook still fails; email succeeds on its second attempt.
 	secondTime := firstTime.Add(31 * time.Second)
 	result, err = fx.service.DispatchNotifications(ctx, secondTime, 100)
-	if err != nil || result.Deliveries != 3 || result.DeliveryFailures != 1 {
-		t.Fatalf("second retry dispatch = %+v err=%v", result, err)
+	if err != nil {
+		t.Fatalf("second retry dispatch err=%v", err)
+	}
+	if !service.WaitProjectDeliveryRunForTest(fx.service, 5*time.Second) {
+		t.Fatal("project delivery run did not finish")
 	}
 	if webhook.count() != 2 || email.attemptCount() != 4 || len(email.deliveredMessages()) != 2 {
 		t.Fatalf("second attempts webhook=%d email=%d delivered=%d", webhook.count(), email.attemptCount(), len(email.deliveredMessages()))
@@ -522,8 +547,11 @@ func TestExternalNotificationRetriesTerminalFailureAndDisabledEndpoint(t *testin
 	// Attempt 3 at +91s (30 + 60 backoff) reaches terminal failure for webhook.
 	thirdTime := secondTime.Add(61 * time.Second)
 	result, err = fx.service.DispatchNotifications(ctx, thirdTime, 100)
-	if err != nil || result.Deliveries != 1 || result.DeliveryFailures != 1 {
-		t.Fatalf("third retry dispatch = %+v err=%v", result, err)
+	if err != nil {
+		t.Fatalf("third retry dispatch err=%v", err)
+	}
+	if !service.WaitProjectDeliveryRunForTest(fx.service, 5*time.Second) {
+		t.Fatal("project delivery run did not finish")
 	}
 	if webhook.count() != 3 {
 		t.Fatalf("terminal webhook attempts = %d, want 3", webhook.count())
@@ -546,7 +574,13 @@ func TestExternalNotificationRetriesTerminalFailureAndDisabledEndpoint(t *testin
 	}
 	// Later dispatch does not retry terminal deliveries.
 	result, err = fx.service.DispatchNotifications(ctx, thirdTime.Add(time.Hour), 100)
-	if err != nil || result.Deliveries != 0 || webhook.count() != 3 {
+	if err != nil {
+		t.Fatalf("post-terminal dispatch err=%v", err)
+	}
+	if !service.WaitProjectDeliveryRunForTest(fx.service, 5*time.Second) {
+		t.Fatal("project delivery run did not finish")
+	}
+	if webhook.count() != 3 {
 		t.Fatalf("post-terminal dispatch = %+v err=%v calls=%d", result, err, webhook.count())
 	}
 
@@ -566,7 +600,13 @@ func TestExternalNotificationRetriesTerminalFailureAndDisabledEndpoint(t *testin
 		t.Fatalf("enqueue disabled event: %v", err)
 	}
 	result, err = fx.service.DispatchNotifications(ctx, t1.Add(50*time.Second), 100)
-	if err != nil || result.Notifications != 2 || result.Deliveries != 0 || webhook.count() != webhookCalls || email.attemptCount() != emailCalls {
+	if err != nil {
+		t.Fatalf("disabled endpoint dispatch err=%v", err)
+	}
+	if !service.WaitProjectDeliveryRunForTest(fx.service, 5*time.Second) {
+		t.Fatal("project delivery run did not finish")
+	}
+	if result.Notifications != 2 || webhook.count() != webhookCalls || email.attemptCount() != emailCalls {
 		t.Fatalf("disabled endpoint dispatch = %+v err=%v", result, err)
 	}
 }
