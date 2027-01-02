@@ -24,7 +24,7 @@ func TestVerifyAndRestoreAcceptExactMigrationPrefixAndNextStartMigrates(t *testi
 	if _, err := db.ExecContext(ctx, `DROP TABLE server_setup`); err != nil {
 		t.Fatalf("drop server_setup: %v", err)
 	}
-	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version LIKE '0023_%' OR version LIKE '0024_%' OR version LIKE '0025_%' OR version LIKE '0026_%' OR version LIKE '0027_%' OR version LIKE '0028_%' OR version LIKE '0029_%' OR version LIKE '0030_%' OR version LIKE '0031_%'`); err != nil {
+	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version LIKE '0023_%' OR version LIKE '0024_%' OR version LIKE '0025_%' OR version LIKE '0026_%' OR version LIKE '0027_%' OR version LIKE '0028_%' OR version LIKE '0029_%' OR version LIKE '0030_%' OR version LIKE '0031_%' OR version LIKE '0032_%'`); err != nil {
 		t.Fatalf("delete 0023-0029 migrations: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `DROP INDEX idx_jobs_status_id; DROP INDEX idx_audit_events_action_id;`); err != nil {
@@ -47,6 +47,7 @@ func TestVerifyAndRestoreAcceptExactMigrationPrefixAndNextStartMigrates(t *testi
 		ALTER TABLE repositories DROP COLUMN delete_merged_branch;
 		ALTER TABLE repositories DROP COLUMN max_file_bytes;
 		ALTER TABLE repositories DROP COLUMN visibility_follows_project;
+		ALTER TABLE jobs DROP COLUMN queued_at;
 	`); err != nil {
 		t.Fatalf("roll back 0025-0027 schema: %v", err)
 	}

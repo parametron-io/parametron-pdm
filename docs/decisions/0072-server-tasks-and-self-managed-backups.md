@@ -131,3 +131,17 @@ a timed hanging probe.
 
 - [ADR 0071: Online Consistent Hybrid Backups](0071-online-consistent-hybrid-backups.md)
 - [Tasks and Self-Managed Backups](https://github.com/parametron-io/parametron-pdm/blob/main/docs/development/tasks.md)
+
+
+## Follow-up: backup availability probe and started_at
+
+Backup-folder availability uses a single in-flight probe per folder: while one
+check hangs no second check starts and every caller answers
+`no_backup_folder` until that probe returns; when it completes its result
+updates the 30-second cache. A fresh check before a run also updates the cached
+answer, so a GET immediately after `409 no_backup_folder` reflects the same
+unavailable state. Mutable task `started_at` is recorded inside the run start
+after waiting for the shared storage slot (or folder availability), never at
+help-request acceptance time, so a `check_files` run queued behind a long
+`backup` shows when it actually started. `PUT /api/v1/admin/tasks/{id}/schedule`
+documents its existing `409 settings_busy` response in OpenAPI.

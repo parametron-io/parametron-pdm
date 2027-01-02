@@ -68,8 +68,13 @@ missed; a normal run that happens first cancels the waiting catch-up. Schedule
 updates read current tasks inside the settings lock and change only the target
 task; settings saves preserve tasks found inside the lock.
 
-`backup` and `check_files` never overlap; the second waits. The backup folder
-probe runs before taking the shared slot and is bounded by 5 seconds. GET task
+`backup` and `check_files` never overlap; the second waits. A run's
+`started_at` is when the work actually starts (after waiting for the shared
+slot or the backup folder check), not when the request was accepted. The backup
+folder probe runs before taking the shared slot and is bounded by 5 seconds. A
+fresh probe before a run updates the cached GET answer, so GET shows
+`no_backup_folder` right after a 409; while one probe hangs no second probe is
+started and calls answer `no_backup_folder` until it returns. GET task
 availability is cached for 30 seconds; a run checks fresh. A stop cancels a
 running task, removes its staging folder and records `failed` with error
 `interrupted`.
@@ -85,8 +90,9 @@ running task, removes its staging folder and records `failed` with error
 - `POST /api/v1/admin/tasks/{id}/run` — `202`; errors `409 task_running`,
   `409 no_backup_folder`; all five tasks can be run by hand.
 - `PUT /api/v1/admin/tasks/{id}/schedule` — `every`, `at`, `keep` saved as one
-  `server.yaml` commit; `409 task_fixed` for recovery/notifications. `keep` is
-  required for backup and rejected for the other two.
+  `server.yaml` commit; `409 task_fixed` for recovery/notifications and
+  `409 settings_busy` when the settings lock is busy. `keep` is required for
+  backup and rejected for the other two.
 
 ## check_files details
 

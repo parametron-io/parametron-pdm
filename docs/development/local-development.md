@@ -983,6 +983,14 @@ redacted from answers/audit/logs/errors. See
 [Server-Wide Webhooks](server-webhooks.md) and
 [ADR 0073](../decisions/0073-server-wide-admin-webhooks.md).
 
+Project webhook deliveries take a fresh time directly before each send for
+`X-Parametron-Timestamp` and the signature, and count retry delays from the
+answer time; a message queued behind a slow project address does not carry the
+pass-start time. Admin job listings include `queued_at`, and admin activity
+search also matches detail `username`/`oldUsername`/`changedUsername` and
+`runner.*` detail `name` (no other details). See
+[Admin Jobs and Activity](admin-jobs-activity.md) and [Tasks](tasks.md).
+
 ### In-App Notifications, Outbox, and Live Stream
 
 Compiled `notifications/rules.yaml` routes fine-grained events to users/teams

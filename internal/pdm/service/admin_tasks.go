@@ -73,6 +73,13 @@ type taskManager struct {
 	availHas       bool
 	availProbeFunc func(string) bool
 	availTimeout   time.Duration
+	availProbe     *backupAvailabilityProbe
+}
+
+type backupAvailabilityProbe struct {
+	dir    string
+	done   chan struct{}
+	result bool
 }
 
 func newTaskManager(s *Service) *taskManager {
@@ -164,55 +171,82 @@ func (tm *taskManager) invalidateAvailCache() {
 	tm.availMu.Unlock()
 }
 
-func (tm *taskManager) probeBackupDirTimed(ctx context.Context, dir string) bool {
+func (tm *taskManager) storeAvailabilityLocked(dir string, value bool) {
+	tm.availDir = dir
+	tm.availValue = value
+	tm.availCheckedAt = tm.now()
+	tm.availHas = true
+}
+
+func (tm *taskManager) probeBackupDirTimed(ctx context.Context, dir string, useCache bool) bool {
 	if strings.TrimSpace(dir) == "" {
 		return false
 	}
-	probe := tm.availProbeFunc
-	if probe == nil {
-		probe = backupDirWritable
+	tm.availMu.Lock()
+	if useCache && tm.availHas && tm.availDir == dir && tm.now().Sub(tm.availCheckedAt) < 30*time.Second {
+		value := tm.availValue
+		tm.availMu.Unlock()
+		return value
+	}
+	if tm.availProbe != nil && tm.availProbe.dir == dir {
+		// Never start a second check while one is hanging; until it returns the
+		// folder is unavailable.
+		tm.storeAvailabilityLocked(dir, false)
+		tm.availMu.Unlock()
+		return false
+	}
+	probe := &backupAvailabilityProbe{dir: dir, done: make(chan struct{})}
+	tm.availProbe = probe
+	probeFunc := tm.availProbeFunc
+	if probeFunc == nil {
+		probeFunc = backupDirWritable
 	}
 	timeout := tm.availTimeout
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
-	result := make(chan bool, 1)
-	go func() { result <- probe(dir) }()
+	tm.availMu.Unlock()
+	go func() {
+		result := probeFunc(dir)
+		tm.availMu.Lock()
+		probe.result = result
+		if tm.availProbe == probe {
+			tm.availProbe = nil
+			tm.storeAvailabilityLocked(dir, result)
+		}
+		close(probe.done)
+		tm.availMu.Unlock()
+	}()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
-	case ok := <-result:
-		return ok
+	case <-probe.done:
+		return probe.result
 	case <-timer.C:
+		tm.availMu.Lock()
+		if tm.availProbe == probe {
+			tm.storeAvailabilityLocked(dir, false)
+		}
+		tm.availMu.Unlock()
 		return false
 	case <-ctx.Done():
+		tm.availMu.Lock()
+		if tm.availProbe == probe {
+			tm.storeAvailabilityLocked(dir, false)
+		}
+		tm.availMu.Unlock()
 		return false
 	}
 }
 
 func (s *Service) backupAvailableFresh(ctx context.Context) bool {
 	tm := s.tasks()
-	return tm.probeBackupDirTimed(ctx, tm.configuredBackupDir())
+	return tm.probeBackupDirTimed(ctx, tm.configuredBackupDir(), false)
 }
 
 func (s *Service) backupAvailableCached(ctx context.Context) bool {
 	tm := s.tasks()
-	dir := tm.configuredBackupDir()
-	tm.availMu.Lock()
-	if tm.availHas && tm.availDir == dir && tm.now().Sub(tm.availCheckedAt) < 30*time.Second {
-		value := tm.availValue
-		tm.availMu.Unlock()
-		return value
-	}
-	tm.availMu.Unlock()
-	value := tm.probeBackupDirTimed(ctx, dir)
-	tm.availMu.Lock()
-	tm.availDir = dir
-	tm.availCheckedAt = tm.now()
-	tm.availValue = value
-	tm.availHas = true
-	tm.availMu.Unlock()
-	return value
+	return tm.probeBackupDirTimed(ctx, tm.configuredBackupDir(), true)
 }
 
 // BackupDirectoryAvailable probes the configured backup folder (5s timeout).
@@ -471,9 +505,9 @@ type mutableTaskOutcome struct {
 
 func (s *Service) executeMutableTask(ctx context.Context, taskID string, actor *model.User, meta RequestMeta, scheduled bool) {
 	tm := s.tasks()
-	startedAt := tm.now()
 	runID := int64(0)
 	startRun := func() bool {
+		startedAt := tm.now()
 		dbCtx, cancel := taskDBContext(ctx)
 		id, err := s.store.StartTaskRun(dbCtx, taskID, startedAt)
 		cancel()

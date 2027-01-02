@@ -86,3 +86,20 @@ miss an activity group or detail allowlist.
   unknown actions return empty details and sensitive metadata keys are dropped.
 - Performance test logs timings for 50k jobs and 100k audit events with status
   filter, group filter, and search.
+
+
+## Follow-up: queued_at and detail search
+
+`GET /api/v1/admin/jobs` includes `queued_at` for every job. Migration 0032
+adds `jobs.queued_at` and backfills it from `created_at` for jobs from before
+the update. The job insert, retry, and stale-runner requeue paths set
+`queued_at` to the current time while `created_at` never changes.
+
+Admin activity search (`q`) uses the same case/letter rule over action, actor
+username, project name/slug and repository name/slug, plus the audit metadata
+values `username`, `oldUsername`, `changedUsername`, and — only for `runner.*`
+actions — the runner `name`. No other metadata detail is searched (for example
+email or reason); metadata keys themselves are not matched. The SQLite matcher
+fast-paths ASCII with allocation-free folding and uses a separate details
+matcher that skips JSON parsing unless one of the allowed keys is present; the
+200,000-event no-result search stays under one second (measured in the PR).

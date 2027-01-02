@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -313,12 +314,15 @@ func TestWebhookEmailDeliveryCoalescingVisibilityAndAudit(t *testing.T) {
 	}
 	request := webhook.last()
 	if request.URL != webhookURL || request.Headers["Content-Type"] != "application/json" || request.Headers["User-Agent"] != "parametron-pdm" ||
-		request.Headers["X-Parametron-Event"] != "issue.opened" || request.Headers["X-Parametron-Delivery"] == "" ||
-		request.Headers["X-Parametron-Timestamp"] != strconv.FormatInt(t0.Add(50*time.Second).Unix(), 10) {
+		request.Headers["X-Parametron-Event"] != "issue.opened" || request.Headers["X-Parametron-Delivery"] == "" {
 		t.Fatalf("unexpected webhook request headers/url: %+v", request)
 	}
+	sentTimestamp, parseErr := strconv.ParseInt(request.Headers["X-Parametron-Timestamp"], 10, 64)
+	if parseErr != nil || time.Since(time.Unix(sentTimestamp, 0).UTC()) > time.Minute || time.Until(time.Unix(sentTimestamp, 0).UTC()) > time.Minute {
+		t.Fatalf("webhook timestamp is not fresh: %q err=%v", request.Headers["X-Parametron-Timestamp"], parseErr)
+	}
 	mac := hmac.New(sha256.New, []byte(webhookSecret))
-	_, _ = mac.Write([]byte(strconv.FormatInt(t0.Add(50*time.Second).Unix(), 10) + "." + string(request.Body)))
+	_, _ = mac.Write([]byte(request.Headers["X-Parametron-Timestamp"] + "." + string(request.Body)))
 	expectedSignature := "sha256=" + hex.EncodeToString(mac.Sum(nil))
 	if request.Headers["X-Parametron-Signature"] != expectedSignature {
 		t.Fatalf("webhook signature = %q, want %q", request.Headers["X-Parametron-Signature"], expectedSignature)
@@ -492,7 +496,7 @@ func TestExternalNotificationRetriesTerminalFailureAndDisabledEndpoint(t *testin
 	}, t0); err != nil {
 		t.Fatalf("enqueue retry event: %v", err)
 	}
-	firstTime := t0.Add(50 * time.Second)
+	firstTime := time.Now().UTC()
 	result, err := fx.service.DispatchNotifications(ctx, firstTime, 100)
 	if err != nil || result.Due != 1 || result.Dispatched != 1 || result.Notifications != 2 {
 		t.Fatalf("first retry dispatch = %+v err=%v", result, err)
@@ -522,7 +526,17 @@ func TestExternalNotificationRetriesTerminalFailureAndDisabledEndpoint(t *testin
 		t.Fatalf("unexpected webhook failure audit: %s", failureAudit)
 	}
 	// Before retry delay no attempt is made.
-	result, err = fx.service.DispatchNotifications(ctx, firstTime.Add(10*time.Second), 100)
+	webhookNextAfterFirst := notificationDeliveryNextAttempt(t, fx, "retry-hook")
+	mailNextAfterFirst := notificationDeliveryNextAttempt(t, fx, "retry-mail")
+	prematureTime := webhookNextAfterFirst
+	if mailNextAfterFirst.Before(prematureTime) {
+		prematureTime = mailNextAfterFirst
+	}
+	prematureTime = prematureTime.Add(-time.Second)
+	if prematureTime.Before(firstTime) {
+		prematureTime = firstTime
+	}
+	result, err = fx.service.DispatchNotifications(ctx, prematureTime, 100)
 	if err != nil {
 		t.Fatalf("premature retry dispatch err=%v", err)
 	}
@@ -533,7 +547,10 @@ func TestExternalNotificationRetriesTerminalFailureAndDisabledEndpoint(t *testin
 		t.Fatalf("premature retry dispatch = %+v err=%v calls=%d", result, err, webhook.count())
 	}
 	// Attempt 2 at +31s: webhook still fails; email succeeds on its second attempt.
-	secondTime := firstTime.Add(31 * time.Second)
+	secondTime := webhookNextAfterFirst
+	if mailNextAfterFirst.After(secondTime) {
+		secondTime = mailNextAfterFirst
+	}
 	result, err = fx.service.DispatchNotifications(ctx, secondTime, 100)
 	if err != nil {
 		t.Fatalf("second retry dispatch err=%v", err)
@@ -545,7 +562,7 @@ func TestExternalNotificationRetriesTerminalFailureAndDisabledEndpoint(t *testin
 		t.Fatalf("second attempts webhook=%d email=%d delivered=%d", webhook.count(), email.attemptCount(), len(email.deliveredMessages()))
 	}
 	// Attempt 3 at +91s (30 + 60 backoff) reaches terminal failure for webhook.
-	thirdTime := secondTime.Add(61 * time.Second)
+	thirdTime := notificationDeliveryNextAttempt(t, fx, "retry-hook")
 	result, err = fx.service.DispatchNotifications(ctx, thirdTime, 100)
 	if err != nil {
 		t.Fatalf("third retry dispatch err=%v", err)
@@ -608,5 +625,112 @@ func TestExternalNotificationRetriesTerminalFailureAndDisabledEndpoint(t *testin
 	}
 	if result.Notifications != 2 || webhook.count() != webhookCalls || email.attemptCount() != emailCalls {
 		t.Fatalf("disabled endpoint dispatch = %+v err=%v", result, err)
+	}
+}
+
+func notificationDeliveryNextAttempt(t *testing.T, fx fixture, slug string) time.Time {
+	t.Helper()
+	var value string
+	if err := fx.db.QueryRowContext(context.Background(),
+		`SELECT nd.next_attempt_at FROM notification_deliveries nd
+		 JOIN webhook_endpoints we ON we.id = nd.endpoint_id
+		 WHERE we.slug = ? ORDER BY nd.attempt_count DESC, nd.id DESC LIMIT 1`, slug,
+	).Scan(&value); err != nil {
+		t.Fatalf("load next attempt for %s: %v", slug, err)
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		t.Fatalf("parse next attempt %q: %v", value, err)
+	}
+	return parsed
+}
+
+func TestProjectWebhookQueuedMessagesUseFreshTimeAndNextTryAfterAnswer(t *testing.T) {
+	fx, owner, _, _, _, _, project, repo := externalEndpointFixture(t)
+	ctx := context.Background()
+	url := "https://hooks.example.test/project-fresh-time"
+	if _, err := fx.service.CreateWebhookEndpoint(ctx, owner, "notify", service.CreateWebhookEndpointInput{
+		Slug: "fresh-hook", TargetType: "webhook", Config: map[string]any{"url": url},
+	}, apiMeta()); err != nil {
+		t.Fatal(err)
+	}
+	clearNotificationTables(t, fx)
+	t0 := time.Now().UTC()
+	for i := 0; i < 2; i++ {
+		if err := fx.service.EnqueueNotificationEvent(ctx, service.NotificationEvent{
+			ProjectID: project.ID, RepoID: repo.ID, ActorID: owner.ID, EventType: "issue.opened",
+			TargetType: "work_item", TargetID: strconv.Itoa(i + 1), WorkItemNumber: i + 1,
+			Summary: fmt.Sprintf("fresh issue #%d", i+1), Diff: map[string]any{"state": "open"},
+		}, t0); err != nil {
+			t.Fatalf("enqueue %d: %v", i, err)
+		}
+	}
+	release := make(chan struct{})
+	var releaseUnix int64
+	transport := newRoutingWebhookTransport()
+	started := 0
+	transport.handlers[url] = func(callCtx context.Context, request service.WebhookDeliveryRequest) (int, error) {
+		transport.mu.Lock()
+		started++
+		call := started
+		transport.mu.Unlock()
+		if call == 1 {
+			select {
+			case <-callCtx.Done():
+				return 0, callCtx.Err()
+			case <-release:
+			}
+		}
+		return 0, errors.New("temporary project webhook failure")
+	}
+	fx.service.SetNotificationWebhookTransport(transport)
+	firstDispatch := t0.Add(50 * time.Second)
+	if _, err := fx.service.DispatchNotifications(ctx, firstDispatch, 100); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 4*time.Second, "first project webhook send blocked", func() bool {
+		return transport.count(url) == 1
+	})
+	firstTimestamp, _ := strconv.ParseInt(transport.payloads(url)[0].Headers["X-Parametron-Timestamp"], 10, 64)
+	time.Sleep(1200 * time.Millisecond)
+	releaseUnix = time.Now().UTC().Unix()
+	close(release)
+	if !service.WaitProjectDeliveryRunForTest(fx.service, 5*time.Second) {
+		t.Fatal("project delivery run did not finish")
+	}
+	if transport.count(url) != 2 {
+		t.Fatalf("project webhook calls=%d want 2", transport.count(url))
+	}
+	secondTimestamp, _ := strconv.ParseInt(transport.payloads(url)[1].Headers["X-Parametron-Timestamp"], 10, 64)
+	if secondTimestamp <= firstTimestamp || secondTimestamp < releaseUnix-1 {
+		t.Fatalf("second project webhook timestamp=%d first=%d release=%d, want fresh time", secondTimestamp, firstTimestamp, releaseUnix)
+	}
+	rows, err := fx.db.QueryContext(ctx,
+		`SELECT updated_at, next_attempt_at FROM notification_deliveries WHERE endpoint_id IN (SELECT id FROM webhook_endpoints WHERE slug = 'fresh-hook') ORDER BY id ASC`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		count++
+		var updatedAt, nextAttemptAt string
+		if err := rows.Scan(&updatedAt, &nextAttemptAt); err != nil {
+			t.Fatal(err)
+		}
+		updated, err1 := time.Parse(time.RFC3339Nano, updatedAt)
+		next, err2 := time.Parse(time.RFC3339Nano, nextAttemptAt)
+		if err1 != nil || err2 != nil {
+			t.Fatalf("parse updated=%q next=%q", updatedAt, nextAttemptAt)
+		}
+		if next.Sub(updated) < 29*time.Second {
+			t.Fatalf("project webhook next_attempt_at %v is not 30s after failed completion %v", next, updated)
+		}
+		if updated.Unix() < releaseUnix-1 {
+			t.Fatalf("project webhook updated_at %v predates answer release %d", updated, releaseUnix)
+		}
+	}
+	if count != 2 {
+		t.Fatalf("project webhook delivery rows=%d want 2", count)
 	}
 }

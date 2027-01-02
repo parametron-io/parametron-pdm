@@ -14,7 +14,9 @@ projects and the immutable activity feed. See
   `counts` for all five statuses.
 - Per job: `id`, `status`, `project`/`repository` (`id`, `slug`, `name`,
   `deleted`), `runner` (`id`, `name`, or null), `workflow_name`, `commit_sha`,
-  `created_at`, `started_at`, `finished_at`, `failure` (`code`, `message`, or
+  `created_at`, `queued_at` (when the job last entered the queue: created,
+  retried, or requeued after a lost runner; jobs from before this change use
+  `created_at`), `started_at`, `finished_at`, `failure` (`code`, `message`, or
   null; never the log tail), `can_cancel` (queued/running), `can_retry`
   (failed/canceled). `can_cancel`/`can_retry` are also false when the project or
   repository is archived or deleted; every true flag is accepted by the
@@ -51,7 +53,10 @@ projects and the immutable activity feed. See
 
 A source-scanning catalog test fails when a new audit action has no group or
 detail allowlist. HTTP tests cover fields, permissions, filters, pagination,
-search (including Unicode case folding and literal `%`/`_`), safe details,
+search (including Unicode case folding and literal `%`/`_` over action, actor
+username, project/repository name+slug, detail `username`, `oldUsername`,
+`changedUsername`, and `runner.*` detail `name` only — no other detail key is
+searched), safe details,
 unknown actions, technical exclusions, `runner.online`, archived/deleted job
 flags, and deleted project/repository scopes. Performance test figures for 50k
 jobs and 200k audit events (page of 50, unfiltered, status filter, group filter,
