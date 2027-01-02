@@ -1322,9 +1322,12 @@ paths:
         every (never|day|sunday), at (HH:MM in company.time_zone, UTC without
         a company), and keep (1..30 for backup, null otherwise); fixed tasks
         have schedule null. last_run is the newest completed run (stored for
-        the three mutable tasks, in memory only for recovery/notifications).
-        summary has size_bytes and kept for backup, files and damaged for
-        check_files, deleted for clear_notifications. backup reports
+        the three mutable tasks, in memory only for recovery/notifications);
+        last_success is the newest run with result ok in the same shape, or
+        null. Mutable task cleanup keeps the newest 30 runs and always the
+        newest ok run; fixed-task history is memory-only. summary has size_bytes
+        and kept for backup, files and damaged for check_files, deleted for
+        clear_notifications. backup reports
         unavailable=no_backup_folder when PDM_BACKUP_DIR is missing/unset/not
         writable. next_run_at is RFC3339 or null when never scheduled.
       responses:
@@ -7748,7 +7751,7 @@ components:
           description: size_bytes/kept for backup, files/damaged for check_files, deleted for clear_notifications, null for fixed tasks/failed runs
     AdminTask:
       type: object
-      required: [id, schedule, running, last_run, next_run_at, unavailable]
+      required: [id, schedule, running, last_run, last_success, next_run_at, unavailable]
       properties:
         id:
           type: string
@@ -7765,6 +7768,11 @@ components:
           allOf:
             - $ref: "#/components/schemas/AdminTaskRun"
           nullable: true
+        last_success:
+          allOf:
+            - $ref: "#/components/schemas/AdminTaskRun"
+          nullable: true
+          description: Newest run with result ok (kept even after failed runs), or null
         next_run_at:
           type: string
           format: date-time

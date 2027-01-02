@@ -148,3 +148,14 @@ after waiting for the shared storage slot (or folder availability), never at
 help-request acceptance time, so a `check_files` run queued behind a long
 `backup` shows when it actually started. `PUT /api/v1/admin/tasks/{id}/schedule`
 documents its existing `409 settings_busy` response in OpenAPI.
+
+
+## Follow-up: last_success for each task
+
+`GET /api/v1/admin/tasks` includes `last_success` for every task: the newest
+run with result `ok` in the same shape as `last_run`, or `null` when none
+exists. Mutable task history cleanup keeps the newest 30 runs and always keeps
+the newest `ok` run per task even when more than 30 failures follow, so the
+last good backup remains visible and stored. Fixed tasks track last success
+alongside last run in memory. It reports the recorded run only and does not
+check whether a backup folder was later removed by hand.

@@ -32,6 +32,7 @@ type AdminTask struct {
 	Schedule    *AdminTaskSchedule `json:"schedule"`
 	Running     bool               `json:"running"`
 	LastRun     *AdminTaskRun      `json:"last_run"`
+	LastSuccess *AdminTaskRun      `json:"last_success"`
 	NextRunAt   *string            `json:"next_run_at"`
 	Unavailable *string            `json:"unavailable"`
 }

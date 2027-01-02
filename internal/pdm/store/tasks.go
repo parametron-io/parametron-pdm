@@ -81,12 +81,40 @@ func pruneTaskRunsTx(ctx context.Context, tx *sql.Tx, taskID string) error {
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM task_runs
 		 WHERE task_id = ?
-		   AND id NOT IN (SELECT id FROM task_runs WHERE task_id = ? ORDER BY id DESC LIMIT ?)`,
-		taskID, taskID, taskHistoryLimit,
+		   AND id NOT IN (SELECT id FROM task_runs WHERE task_id = ? ORDER BY id DESC LIMIT ?)
+		   AND id NOT IN (SELECT id FROM task_runs WHERE task_id = ? AND result = 'ok' ORDER BY id DESC LIMIT 1)`,
+		taskID, taskID, taskHistoryLimit, taskID,
 	); err != nil {
 		return fmt.Errorf("prune task runs: %w", err)
 	}
 	return nil
+}
+
+func scanLastTaskRun(row interface{ Scan(...any) error }) (*model.AdminTaskRun, error) {
+	var startedAt, finishedAt string
+	var result, errorValue, summaryJSON sql.NullString
+	err := row.Scan(&startedAt, &finishedAt, &result, &errorValue, &summaryJSON)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var summary map[string]any
+	if summaryJSON.Valid && summaryJSON.String != "" && summaryJSON.String != "null" {
+		_ = json.Unmarshal([]byte(summaryJSON.String), &summary)
+	}
+	run := &model.AdminTaskRun{
+		StartedAt:  startedAt,
+		FinishedAt: finishedAt,
+		Result:     result.String,
+		Summary:    summary,
+	}
+	if errorValue.Valid && errorValue.String != "" {
+		value := errorValue.String
+		run.Error = &value
+	}
+	return run, nil
 }
 
 // MarkInterruptedTaskRuns marks any stored unfinished run as failed with
@@ -116,32 +144,26 @@ func (s *Store) MarkInterruptedTaskRuns(ctx context.Context, now time.Time) erro
 
 // GetLastFinishedTaskRun returns the latest completed stored run for a mutable task.
 func (s *Store) GetLastFinishedTaskRun(ctx context.Context, taskID string) (*model.AdminTaskRun, error) {
-	var startedAt, finishedAt string
-	var result, errorValue, summaryJSON sql.NullString
-	err := s.db.QueryRowContext(ctx,
+	run, err := scanLastTaskRun(s.db.QueryRowContext(ctx,
 		`SELECT started_at, finished_at, result, error, summary_json
 		 FROM task_runs WHERE task_id = ? AND result IS NOT NULL ORDER BY id DESC LIMIT 1`,
 		taskID,
-	).Scan(&startedAt, &finishedAt, &result, &errorValue, &summaryJSON)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
+	))
 	if err != nil {
 		return nil, fmt.Errorf("load last task run: %w", err)
 	}
-	var summary map[string]any
-	if summaryJSON.Valid && summaryJSON.String != "" && summaryJSON.String != "null" {
-		_ = json.Unmarshal([]byte(summaryJSON.String), &summary)
-	}
-	run := &model.AdminTaskRun{
-		StartedAt:  startedAt,
-		FinishedAt: finishedAt,
-		Result:     result.String,
-		Summary:    summary,
-	}
-	if errorValue.Valid && errorValue.String != "" {
-		value := errorValue.String
-		run.Error = &value
+	return run, nil
+}
+
+// GetLastSuccessfulTaskRun returns the newest completed run with result ok.
+func (s *Store) GetLastSuccessfulTaskRun(ctx context.Context, taskID string) (*model.AdminTaskRun, error) {
+	run, err := scanLastTaskRun(s.db.QueryRowContext(ctx,
+		`SELECT started_at, finished_at, result, error, summary_json
+		 FROM task_runs WHERE task_id = ? AND result = 'ok' ORDER BY id DESC LIMIT 1`,
+		taskID,
+	))
+	if err != nil {
+		return nil, fmt.Errorf("load last successful task run: %w", err)
 	}
 	return run, nil
 }
