@@ -101,3 +101,12 @@ delivery behavior.
 - [PDM Repository Architecture and Invariants](../development/architecture.md)
 - [ADR 0015: Notification Engine](0015-notification-engine.md)
 - [ADR 0009: Declarative RBAC](0009-declarative-rbac-and-effective-permissions.md)
+
+
+## Follow-up: per-message send and retry times
+
+Project webhook (and email) deliveries take a fresh UTC time directly before
+each send for `X-Parametron-Timestamp` and the HMAC signature, and take the
+time after the answer for `next_attempt_at`, `delivered_at` and `updated_at`.
+Messages processed sequentially in one delivery pass behind a slow address
+therefore never reuse the pass start time or an obsolete retry delay.

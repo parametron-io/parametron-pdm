@@ -435,10 +435,10 @@ func (s *Store) CreateJob(ctx context.Context, params CreateJobParams) (model.Jo
 	}
 	result, err := tx.ExecContext(ctx,
 		`INSERT INTO jobs (repo_id, commit_sha, work_item_id, trigger_event, workflow_name, executor,
-		        required_engine_version, required_adapters_json, job_definition_json, required_capabilities_json, status, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)`,
+		        required_engine_version, required_adapters_json, job_definition_json, required_capabilities_json, status, created_at, queued_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
 		params.RepoID, params.CommitSHA, workItemArg, params.TriggerEvent, params.WorkflowName, executor,
-		params.RequiredEngineVersion, string(adaptersJSON), string(definitionJSON), string(capabilitiesJSON), createdAt,
+		params.RequiredEngineVersion, string(adaptersJSON), string(definitionJSON), string(capabilitiesJSON), createdAt, createdAt,
 	)
 	if err != nil {
 		return model.Job{}, fmt.Errorf("insert job: %w", err)

@@ -44,7 +44,7 @@ func (s *Store) ListAdminJobs(ctx context.Context, filter AdminJobFilter) ([]mod
 		where = append(where, "j.id < ?")
 		args = append(args, filter.Before)
 	}
-	query := `SELECT j.id, j.status, j.workflow_name, j.commit_sha, j.created_at, j.started_at, j.finished_at,
+	query := `SELECT j.id, j.status, j.workflow_name, j.commit_sha, j.created_at, j.queued_at, j.started_at, j.finished_at,
 	                 j.failure_json, j.runner_id,
 	                 p.id, p.slug, p.name, p.deleted_at, p.archived_at,
 	                 r.id, r.slug, r.name, r.deleted_at, r.archived_at,
@@ -69,9 +69,9 @@ func (s *Store) ListAdminJobs(ctx context.Context, filter AdminJobFilter) ([]mod
 		var failureJSON sql.NullString
 		var jobRunnerID, runnerID sql.NullInt64
 		var runnerName, pDeleted, pArchived, rDeleted, rArchived sql.NullString
-		var startedAt, finishedAt sql.NullString
+		var startedAt, finishedAt, queuedAt sql.NullString
 		if err := rows.Scan(
-			&job.ID, &status, &job.WorkflowName, &job.CommitSHA, &job.CreatedAt, &startedAt, &finishedAt,
+			&job.ID, &status, &job.WorkflowName, &job.CommitSHA, &job.CreatedAt, &queuedAt, &startedAt, &finishedAt,
 			&failureJSON, &jobRunnerID,
 			&job.Project.ID, &job.Project.Slug, &job.Project.Name, &pDeleted, &pArchived,
 			&job.Repository.ID, &job.Repository.Slug, &job.Repository.Name, &rDeleted, &rArchived,
@@ -84,6 +84,11 @@ func (s *Store) ListAdminJobs(ctx context.Context, filter AdminJobFilter) ([]mod
 		job.Repository.Deleted = rDeleted.Valid
 		job.RepositoryArchived = rArchived.Valid
 		job.Status = model.JobStatus(status)
+		if queuedAt.Valid && strings.TrimSpace(queuedAt.String) != "" {
+			job.QueuedAt = queuedAt.String
+		} else {
+			job.QueuedAt = job.CreatedAt
+		}
 		if startedAt.Valid {
 			value := startedAt.String
 			job.StartedAt = &value
@@ -163,10 +168,11 @@ func (s *Store) ListAdminActivity(ctx context.Context, filter AdminActivityFilte
 		args = append(args, clauseArgs...)
 	}
 	if filter.Search != "" {
-		searchClause := `pdm_activity_matches(?, a.action, coalesce(u.username, ''), coalesce(pj.name, ''),
-			coalesce(pj.slug, ''), coalesce(r.name, ''), coalesce(r.slug, '')) = 1`
+		searchClause := `(pdm_activity_matches(?, a.action, coalesce(u.username, ''), coalesce(pj.name, ''),
+			coalesce(pj.slug, ''), coalesce(r.name, ''), coalesce(r.slug, '')) = 1
+			OR pdm_activity_details_match(?, a.action, coalesce(a.metadata_json, '')) = 1)`
 		where = append(where, searchClause)
-		args = append(args, filter.Search)
+		args = append(args, filter.Search, filter.Search)
 	}
 	query := `SELECT a.id, a.action, a.scope_type, a.metadata_json, a.created_at,
 	                 u.id, u.username,

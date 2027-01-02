@@ -144,8 +144,8 @@ func (s *Store) RetryJob(ctx context.Context, params RetryJobParams) (model.Job,
 	result, err := tx.ExecContext(ctx,
 		`UPDATE jobs SET status = 'queued', runner_id = NULL, started_at = NULL, finished_at = NULL,
 		        failure_json = NULL, exit_code = NULL, normalized_record_json = NULL,
-		        attempt_count = attempt_count + 1
-		 WHERE id = ? AND status IN ('failed', 'canceled')`, params.JobID)
+		        attempt_count = attempt_count + 1, queued_at = ?
+		 WHERE id = ? AND status IN ('failed', 'canceled')`, formatTimestamp(now), params.JobID)
 	if err != nil {
 		return model.Job{}, fmt.Errorf("requeue job: %w", err)
 	}
@@ -314,8 +314,8 @@ func (s *Store) RecoverStaleJobs(ctx context.Context, params RecoverStaleJobsPar
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE jobs SET status = 'queued', runner_id = NULL, started_at = NULL, finished_at = NULL,
 				        failure_json = NULL, exit_code = NULL, normalized_record_json = NULL,
-				        attempt_count = ?
-				 WHERE id = ? AND status = 'running'`, newAttempt, job.id); err != nil {
+				        attempt_count = ?, queued_at = ?
+				 WHERE id = ? AND status = 'running'`, newAttempt, nowText, job.id); err != nil {
 				return result, fmt.Errorf("requeue stale job: %w", err)
 			}
 			metadata["attemptCount"] = newAttempt

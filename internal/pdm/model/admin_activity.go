@@ -41,6 +41,7 @@ type AdminJob struct {
 	WorkflowName string             `json:"workflow_name"`
 	CommitSHA    string             `json:"commit_sha"`
 	CreatedAt    string             `json:"created_at"`
+	QueuedAt     string             `json:"queued_at"`
 	StartedAt    *string            `json:"started_at"`
 	FinishedAt   *string            `json:"finished_at"`
 	Failure      *AdminJobFailure   `json:"failure"`

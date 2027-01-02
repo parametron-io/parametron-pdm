@@ -251,7 +251,7 @@ func (s *Store) CreateRunnerCredential(ctx context.Context, params CreateRunnerC
 		Origin:    normalizeOrigin(params.Origin),
 		IPAddress: params.IPAddress,
 		Metadata: map[string]any{
-			"runnerId": params.RunnerID, "credentialId": credentialID, "prefix": params.Prefix,
+			"runnerId": params.RunnerID, "name": runner.Name, "credentialId": credentialID, "prefix": params.Prefix,
 			"label": label, "revokedExisting": revokedCount,
 		},
 		CreatedAt: now,
@@ -280,7 +280,8 @@ func (s *Store) RevokeRunnerCredentials(ctx context.Context, runnerID, actorID i
 		return 0, fmt.Errorf("begin runner credential revocation: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := getRunnerTx(ctx, tx, runnerID); err != nil {
+	runner, err := getRunnerTx(ctx, tx, runnerID)
+	if err != nil {
 		return 0, err
 	}
 	result, err := tx.ExecContext(ctx,
@@ -295,7 +296,7 @@ func (s *Store) RevokeRunnerCredentials(ctx context.Context, runnerID, actorID i
 		ScopeType: audit.ScopeSystem,
 		Origin:    normalizeOrigin(origin),
 		IPAddress: ipAddress,
-		Metadata:  map[string]any{"runnerId": runnerID, "revokedCount": count},
+		Metadata:  map[string]any{"runnerId": runnerID, "name": runner.Name, "revokedCount": count},
 		CreatedAt: now,
 	}); err != nil {
 		return 0, err

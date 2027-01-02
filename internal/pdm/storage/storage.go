@@ -3,6 +3,7 @@ package storage
 import (
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,6 +32,66 @@ func normalizeActivitySearchText(value string) string {
 	}, value)
 }
 
+var activityNeedleCache struct {
+	mu     sync.Mutex
+	raw    string
+	folded string
+}
+
+func foldedActivityNeedle(raw string) string {
+	activityNeedleCache.mu.Lock()
+	if activityNeedleCache.raw == raw && activityNeedleCache.folded != "" {
+		folded := activityNeedleCache.folded
+		activityNeedleCache.mu.Unlock()
+		return folded
+	}
+	activityNeedleCache.mu.Unlock()
+	folded := normalizeActivitySearchText(raw)
+	activityNeedleCache.mu.Lock()
+	activityNeedleCache.raw = raw
+	activityNeedleCache.folded = folded
+	activityNeedleCache.mu.Unlock()
+	return folded
+}
+
+func isASCIIString(value string) bool {
+	for index := 0; index < len(value); index++ {
+		if value[index] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func containsActivityFolded(haystack, foldedNeedle string) bool {
+	if foldedNeedle == "" {
+		return true
+	}
+	if isASCIIString(foldedNeedle) && isASCIIString(haystack) {
+		if len(haystack) < len(foldedNeedle) {
+			return false
+		}
+		for i := 0; i+len(foldedNeedle) <= len(haystack); i++ {
+			matched := true
+			for j := 0; j < len(foldedNeedle); j++ {
+				c := haystack[i+j]
+				if c >= 'A' && c <= 'Z' {
+					c += 'a' - 'A'
+				}
+				if c != foldedNeedle[j] {
+					matched = false
+					break
+				}
+			}
+			if matched {
+				return true
+			}
+		}
+		return false
+	}
+	return strings.Contains(normalizeActivitySearchText(haystack), foldedNeedle)
+}
+
 func sqliteArgString(value driver.Value) string {
 	switch typed := value.(type) {
 	case nil:
@@ -48,9 +109,50 @@ func registerSQLiteFunctions() {
 	sqliteFunctionsOnce.Do(func() {
 		sqlite.MustRegisterDeterministicScalarFunction("pdm_activity_matches", 7,
 			func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-				needle := normalizeActivitySearchText(sqliteArgString(args[0]))
+				needle := foldedActivityNeedle(sqliteArgString(args[0]))
 				for _, arg := range args[1:] {
-					if strings.Contains(normalizeActivitySearchText(sqliteArgString(arg)), needle) {
+					if containsActivityFolded(sqliteArgString(arg), needle) {
+						return int64(1), nil
+					}
+				}
+				return int64(0), nil
+			})
+		sqlite.MustRegisterDeterministicScalarFunction("pdm_activity_details_match", 3,
+			func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+				needle := foldedActivityNeedle(sqliteArgString(args[0]))
+				action := sqliteArgString(args[1])
+				metadata := sqliteArgString(args[2])
+				if metadata == "" {
+					return int64(0), nil
+				}
+				keys := []string{"username", "oldUsername", "changedUsername"}
+				if strings.HasPrefix(action, "runner.") {
+					keys = append(keys, "name")
+				}
+				hasKey := false
+				for _, key := range keys {
+					if strings.Contains(metadata, `"`+key+`"`) {
+						hasKey = true
+						break
+					}
+				}
+				if !hasKey {
+					return int64(0), nil
+				}
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal([]byte(metadata), &fields); err != nil {
+					return int64(0), nil
+				}
+				for _, key := range keys {
+					raw, ok := fields[key]
+					if !ok {
+						continue
+					}
+					var value string
+					if err := json.Unmarshal(raw, &value); err != nil {
+						continue
+					}
+					if containsActivityFolded(value, needle) {
 						return int64(1), nil
 					}
 				}

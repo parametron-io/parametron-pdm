@@ -286,9 +286,9 @@ var actionDetailKeys = map[string][]string{
 	"notification.webhook_failed":    {},
 
 	"runner.check_requested":    {"runnerId", "name"},
-	"runner.credential_issued":  {"runnerId", "credentialId", "label", "revokedExisting"},
-	"runner.credential_revoked": {"runnerId", "revokedCount"},
-	"runner.credential_rotated": {"runnerId", "credentialId", "label", "revokedExisting"},
+	"runner.credential_issued":  {"runnerId", "name", "credentialId", "label", "revokedExisting"},
+	"runner.credential_revoked": {"runnerId", "name", "revokedCount"},
+	"runner.credential_rotated": {"runnerId", "name", "credentialId", "label", "revokedExisting"},
 	"runner.joined":             {"runnerId", "credentialId", "name"},
 	"runner.join_key_created":   {"runnerId", "name"},
 	"runner.offline":            {"runnerId", "name", "previousState", "state", "lastHeartbeatAt"},

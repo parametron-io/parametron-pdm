@@ -1060,6 +1060,12 @@ paths:
             enum: [users, projects, server]
         - name: q
           in: query
+          description: >-
+            Case-insensitive Unicode search (Turkish I rules) over action, actor
+            username, project name/slug, repository name/slug, and audit detail
+            values `username`, `oldUsername`, `changedUsername`; for `runner.*`
+            actions also the runner `name`. No other detail key (email, reason,
+            etc.) is searched.
           schema:
             type: string
             maxLength: 200
@@ -1392,7 +1398,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Fixed task schedule (task_fixed)
+          description: Fixed task schedule (task_fixed) or settings save in progress/busy (settings_busy)
           content:
             application/json:
               schema:
@@ -7556,7 +7562,7 @@ components:
           type: string
     AdminJob:
       type: object
-      required: [id, status, project, repository, runner, workflow_name, commit_sha, created_at, started_at, finished_at, failure, can_cancel, can_retry]
+      required: [id, status, project, repository, runner, workflow_name, commit_sha, created_at, queued_at, started_at, finished_at, failure, can_cancel, can_retry]
       properties:
         id:
           type: integer
@@ -7577,6 +7583,9 @@ components:
           type: string
         created_at:
           type: string
+        queued_at:
+          type: string
+          description: When the job last entered the queue (created, retried, or requeued after a lost runner; jobs from before this update use created_at)
         started_at:
           type: string
           nullable: true

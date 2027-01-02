@@ -741,7 +741,8 @@ func (s *Service) processNotificationDelivery(ctx context.Context, delivery mode
 		if configured, ok := intFromJSON(config["timeout_seconds"]); ok && configured > 0 {
 			timeout = time.Duration(configured) * time.Second
 		}
-		timestamp := now.Unix()
+		sendTime := time.Now().UTC()
+		timestamp := sendTime.Unix()
 		headers := map[string]string{
 			"Content-Type":           "application/json",
 			"User-Agent":             "parametron-pdm",
@@ -768,17 +769,18 @@ func (s *Service) processNotificationDelivery(ctx context.Context, delivery mode
 			})
 		}
 		if deliverErr == nil && statusCode >= 200 && statusCode < 300 {
-			deliveredAt := now.UTC().Format(time.RFC3339Nano)
+			completedAt := time.Now().UTC()
+			deliveredAt := completedAt.Format(time.RFC3339Nano)
 			if err := s.store.CompleteNotificationDelivery(ctx, store.CompleteNotificationDeliveryParams{
 				DeliveryID: delivery.ID, ProjectID: delivery.ProjectID, Status: "delivered",
-				AttemptCount: attempt, NextAttemptAt: now, DeliveredAt: &deliveredAt,
+				AttemptCount: attempt, NextAttemptAt: completedAt, DeliveredAt: &deliveredAt,
 				AuditAction: "notification.webhook_delivered",
 				AuditMetadata: map[string]any{
 					"deliveryId": delivery.ID, "endpointId": endpoint.ID, "endpointSlug": endpoint.Slug,
 					"eventType": delivery.EventType, "rule": delivery.RuleName,
 					"attemptCount": attempt, "statusCode": statusCode,
 				},
-				Now: now,
+				Now: completedAt,
 			}); err != nil {
 				return false, err
 			}
@@ -792,6 +794,7 @@ func (s *Service) processNotificationDelivery(ctx context.Context, delivery mode
 			message = fmt.Sprintf("webhook returned status %d", statusCode)
 		}
 		message = sanitizeNotificationError(message, secret, webhookURL)
+		completedAt := time.Now().UTC()
 		return s.failDeliveryAttempt(ctx, delivery, &endpoint, func(terminal bool, attempt int, next time.Time, lastError string) store.CompleteNotificationDeliveryParams {
 			metadata := map[string]any{
 				"deliveryId": delivery.ID, "endpointId": endpoint.ID, "endpointSlug": endpoint.Slug,
@@ -806,9 +809,9 @@ func (s *Service) processNotificationDelivery(ctx context.Context, delivery mode
 				AttemptCount: attempt, NextAttemptAt: next, LastError: lastError,
 				AuditAction:   "notification.webhook_failed",
 				AuditMetadata: metadata,
-				Now:           now,
+				Now:           completedAt,
 			}
-		}, now, message, terminalDeliveryFailure(failureCode))
+		}, completedAt, message, terminalDeliveryFailure(failureCode))
 	case "email":
 		var recipient *model.User
 		if delivery.RecipientUserID != nil {
@@ -881,17 +884,18 @@ func (s *Service) processNotificationDelivery(ctx context.Context, delivery mode
 			Timeout: timeout, RootCAs: s.smtpRootCAs,
 		})
 		if sendErr == nil {
-			deliveredAt := now.UTC().Format(time.RFC3339Nano)
+			completedAt := time.Now().UTC()
+			deliveredAt := completedAt.Format(time.RFC3339Nano)
 			if err := s.store.CompleteNotificationDelivery(ctx, store.CompleteNotificationDeliveryParams{
 				DeliveryID: delivery.ID, ProjectID: delivery.ProjectID, Status: "delivered",
-				AttemptCount: attempt, NextAttemptAt: now, DeliveredAt: &deliveredAt,
+				AttemptCount: attempt, NextAttemptAt: completedAt, DeliveredAt: &deliveredAt,
 				AuditAction: "notification.email_delivered",
 				AuditMetadata: map[string]any{
 					"deliveryId": delivery.ID, "endpointId": endpoint.ID, "endpointSlug": endpoint.Slug,
 					"eventType": delivery.EventType, "rule": delivery.RuleName,
 					"recipientUserId": recipient.ID, "attemptCount": attempt,
 				},
-				Now: now,
+				Now: completedAt,
 			}); err != nil {
 				return false, err
 			}
@@ -899,6 +903,7 @@ func (s *Service) processNotificationDelivery(ctx context.Context, delivery mode
 		}
 		failureCode := deliveryFailureCode(sendErr)
 		message := sanitizeNotificationError(sendErr.Error(), secret, host, from, username, recipient.Email)
+		completedAt := time.Now().UTC()
 		return s.failDeliveryAttempt(ctx, delivery, &endpoint, func(terminal bool, attempt int, next time.Time, lastError string) store.CompleteNotificationDeliveryParams {
 			metadata := map[string]any{
 				"deliveryId": delivery.ID, "endpointId": endpoint.ID, "endpointSlug": endpoint.Slug,
@@ -914,9 +919,9 @@ func (s *Service) processNotificationDelivery(ctx context.Context, delivery mode
 				AttemptCount: attempt, NextAttemptAt: next, LastError: lastError,
 				AuditAction:   "notification.email_failed",
 				AuditMetadata: metadata,
-				Now:           now,
+				Now:           completedAt,
 			}
-		}, now, message, terminalDeliveryFailure(failureCode))
+		}, completedAt, message, terminalDeliveryFailure(failureCode))
 	default:
 		return s.failDeliveryAttempt(ctx, delivery, &endpoint, nil, now, "unsupported endpoint target type", true)
 	}
