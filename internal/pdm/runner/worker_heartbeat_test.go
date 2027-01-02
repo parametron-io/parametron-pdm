@@ -182,6 +182,10 @@ func TestWorkerSendsHeartbeatsDuringJobInOnceAndLoopModes(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("worker did not stop after cancellation")
 			}
+			// A heartbeat that was already on its way when cancel() interrupted
+			// it can still reach the fake server just after Run returns. Give it
+			// one interval to arrive before taking the stopped baseline.
+			time.Sleep(cfg.HeartbeatInterval)
 			stoppedAt := state.heartbeatCount()
 			time.Sleep(4 * cfg.HeartbeatInterval)
 			if after := state.heartbeatCount(); after != stoppedAt {
