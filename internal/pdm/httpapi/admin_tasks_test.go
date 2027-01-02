@@ -75,7 +75,13 @@ func TestAdminTasksHTTPAuthListScheduleRunAndAudit(t *testing.T) {
 	if len(list.Tasks) != 5 {
 		t.Fatalf("tasks=%+v want 5 fixed tasks", list.Tasks)
 	}
+	if list.Tasks[0].LastRun != nil || list.Tasks[0].LastSuccess != nil {
+		t.Fatalf("never-run task has last_run=%+v last_success=%+v", list.Tasks[0].LastRun, list.Tasks[0].LastSuccess)
+	}
 	backupTask := findAdminTask(t, list, model.TaskBackup)
+	if backupTask.LastRun != nil || backupTask.LastSuccess != nil {
+		t.Fatalf("initial backup last_run=%+v last_success=%+v", backupTask.LastRun, backupTask.LastSuccess)
+	}
 	if backupTask.Unavailable == nil || *backupTask.Unavailable != "no_backup_folder" ||
 		backupTask.Schedule == nil || backupTask.Schedule.Every != "never" ||
 		backupTask.Schedule.At != serverconfig.DefaultTaskBackupAt ||
@@ -169,6 +175,10 @@ func TestAdminTasksHTTPAuthListScheduleRunAndAudit(t *testing.T) {
 	if done.LastRun == nil || done.LastRun.Result != "ok" || done.LastRun.Error != nil || done.LastRun.Summary == nil {
 		t.Fatalf("completed backup task = %+v", done)
 	}
+	if done.LastSuccess == nil || done.LastSuccess.Result != "ok" || done.LastSuccess.StartedAt != done.LastRun.StartedAt ||
+		done.LastSuccess.FinishedAt != done.LastRun.FinishedAt || done.LastSuccess.Error != nil || done.LastSuccess.Summary == nil {
+		t.Fatalf("backup last_success = %+v, want same ok as last_run", done.LastSuccess)
+	}
 	if _, ok := done.LastRun.Summary["size_bytes"]; !ok {
 		t.Fatalf("backup summary missing size_bytes: %+v", done.LastRun.Summary)
 	}
@@ -184,7 +194,8 @@ func TestAdminTasksHTTPAuthListScheduleRunAndAudit(t *testing.T) {
 		t.Fatalf("POST notifications run status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	fixedDone := waitAdminTaskHTTP(t, env, env.token, model.TaskNotifications, 5*time.Second)
-	if fixedDone.LastRun == nil || fixedDone.LastRun.Result != "ok" || fixedDone.Schedule != nil {
+	if fixedDone.LastRun == nil || fixedDone.LastRun.Result != "ok" || fixedDone.Schedule != nil ||
+		fixedDone.LastSuccess == nil || fixedDone.LastSuccess.Result != "ok" {
 		t.Fatalf("fixed manual run = %+v", fixedDone)
 	}
 	var storedFixed int

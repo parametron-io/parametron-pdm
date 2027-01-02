@@ -12,9 +12,11 @@ The server runs exactly five fixed tasks; nobody can add one. See
 | `clear_notifications` | deletes read notifications older than 90 days | mutable (`never` by default) |
 
 After upgrade nothing runs by itself: built-in schedules are `never`.
-Recovery/notifications keep only an in-memory last run; the three mutable tasks
-store their last 30 runs (an unfinished run becomes `failed`/`interrupted` on
-shutdown or next startup).
+Recovery/notifications keep only in-memory last run/last success; the three
+mutable tasks store their newest 30 runs plus always the newest `ok` run (an
+unfinished run becomes `failed`/`interrupted` on shutdown or next startup).
+Cleanup never deletes the newest `ok` run of a task, so after any number of
+failures the last good run is still shown.
 
 ## Backup folder
 
@@ -86,10 +88,12 @@ running task, removes its staging folder and records `failed` with error
 
 - `GET /api/v1/admin/tasks` — all five tasks (availability cached 30s) with `id`, `schedule` (`every`,
   `at`, `keep` or `null` for fixed), `running`, `last_run` (`started_at`,
-  `finished_at`, `result` `ok|failed`, `error`, `summary`), `next_run_at`,
+  `finished_at`, `result` `ok|failed`, `error`, `summary`), `last_success`
+  (newest `ok` run in the same shape, or `null`), `next_run_at`,
   `unavailable` (`null|no_backup_folder`). Summary fields: `size_bytes` and
   `kept` for backup, `files` and `damaged` for check_files, `deleted` for
-  clear_notifications.
+  clear_notifications. `last_success` reflects the recorded run only; it does
+  not check whether the backup folder was later deleted by hand.
 - `POST /api/v1/admin/tasks/{id}/run` — `202`; errors `409 task_running`,
   `409 no_backup_folder`; all five tasks can be run by hand.
 - `PUT /api/v1/admin/tasks/{id}/schedule` — `every`, `at`, `keep` saved as one

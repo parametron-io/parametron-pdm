@@ -50,6 +50,7 @@ type taskManager struct {
 	mu             sync.Mutex
 	running        map[string]context.CancelFunc
 	fixedLast      map[string]*model.AdminTaskRun
+	fixedLastOk    map[string]*model.AdminTaskRun
 	backupDir      string
 	storageSem     chan struct{}
 	baseCtx        context.Context
@@ -89,6 +90,7 @@ func newTaskManager(s *Service) *taskManager {
 		s:              s,
 		running:        map[string]context.CancelFunc{},
 		fixedLast:      map[string]*model.AdminTaskRun{},
+		fixedLastOk:    map[string]*model.AdminTaskRun{},
 		storageSem:     make(chan struct{}, 1),
 		pendingCatchup: map[string]pendingTaskCatchup{},
 		wakeCh:         make(chan struct{}, 1),
@@ -361,28 +363,39 @@ func (s *Service) adminTaskView(ctx context.Context, taskID string, now time.Tim
 	tm := s.tasks()
 	tm.mu.Lock()
 	_, running := tm.running[taskID]
-	var fixedCopy *model.AdminTaskRun
+	var fixedCopy, fixedSuccessCopy *model.AdminTaskRun
 	if run, ok := tm.fixedLast[taskID]; ok && run != nil {
 		copied := *run
 		fixedCopy = &copied
 	}
+	if run, ok := tm.fixedLastOk[taskID]; ok && run != nil {
+		copied := *run
+		fixedSuccessCopy = &copied
+	}
 	tm.mu.Unlock()
-	var lastRun *model.AdminTaskRun
+	var lastRun, lastSuccess *model.AdminTaskRun
 	if taskFixed(taskID) {
 		lastRun = fixedCopy
+		lastSuccess = fixedSuccessCopy
 	} else {
 		stored, err := s.store.GetLastFinishedTaskRun(ctx, taskID)
 		if err != nil {
 			return model.AdminTask{}, model.NewError("storage_failed", "load task run history failed")
 		}
 		lastRun = stored
+		success, err := s.store.GetLastSuccessfulTaskRun(ctx, taskID)
+		if err != nil {
+			return model.AdminTask{}, model.NewError("storage_failed", "load task success history failed")
+		}
+		lastSuccess = success
 	}
 	task := model.AdminTask{
-		ID:        taskID,
-		Schedule:  s.adminTaskScheduleJSON(taskID),
-		Running:   running,
-		LastRun:   lastRun,
-		NextRunAt: s.adminTaskNextRun(taskID, now),
+		ID:          taskID,
+		Schedule:    s.adminTaskScheduleJSON(taskID),
+		Running:     running,
+		LastRun:     lastRun,
+		LastSuccess: lastSuccess,
+		NextRunAt:   s.adminTaskNextRun(taskID, now),
 	}
 	if taskID == model.TaskBackup && !s.backupAvailableCached(ctx) {
 		code := "no_backup_folder"
@@ -864,6 +877,10 @@ func (s *Service) executeFixedTask(ctx context.Context, taskID string, actor *mo
 	tm := s.tasks()
 	tm.mu.Lock()
 	tm.fixedLast[taskID] = run
+	if run.Result == "ok" {
+		copied := *run
+		tm.fixedLastOk[taskID] = &copied
+	}
 	tm.mu.Unlock()
 }
 
