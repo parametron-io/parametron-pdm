@@ -3,6 +3,7 @@ package service
 import (
 	"math"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -88,30 +89,38 @@ func (t *loginThrottle) ensureCapacityLocked(now time.Time) {
 			return
 		}
 		// Prefer pruning entries idle longer than the reset window.
-		keys := make([]string, 0, len(t.entries))
+		pruned := false
 		for key, entry := range t.entries {
 			if !entry.lastAttempt.IsZero() && now.Sub(entry.lastAttempt) >= loginIdleReset {
 				delete(t.entries, key)
-				keys = nil
-				break
+				pruned = true
 			}
-			keys = append(keys, key)
 		}
-		if keys == nil {
+		if pruned {
 			continue
 		}
-		if len(t.entries) < t.maxEntries {
-			return
+		// Unknown names are evicted first (oldest first). Account entries are
+		// only evicted when no unknown-name entries remain.
+		candidates := make([]string, 0, len(t.entries))
+		for key := range t.entries {
+			if strings.HasPrefix(key, "name:") {
+				candidates = append(candidates, key)
+			}
 		}
-		sort.Slice(keys, func(i, j int) bool {
-			left := t.entries[keys[i]]
-			right := t.entries[keys[j]]
+		if len(candidates) == 0 {
+			for key := range t.entries {
+				candidates = append(candidates, key)
+			}
+		}
+		sort.Slice(candidates, func(i, j int) bool {
+			left := t.entries[candidates[i]]
+			right := t.entries[candidates[j]]
 			if left.lastAttempt.Equal(right.lastAttempt) {
-				return keys[i] < keys[j]
+				return candidates[i] < candidates[j]
 			}
 			return left.lastAttempt.Before(right.lastAttempt)
 		})
-		delete(t.entries, keys[0])
+		delete(t.entries, candidates[0])
 	}
 }
 

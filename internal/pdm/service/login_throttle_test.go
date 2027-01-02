@@ -112,12 +112,27 @@ func TestLoginThrottleFifthWaitDoublingMaximumIdleResetAndAudit(t *testing.T) {
 		}
 	}
 	assertLoginPause(t, loginTestAttempt(t, fx, "alice", "wrong-password"), 30)
+	// Blocked attempts during this first wait must not count toward the next wait.
+	for _, step := range []struct {
+		advance time.Duration
+		wait    int
+	}{{10 * time.Second, 20}, {10 * time.Second, 10}, {5 * time.Second, 5}} {
+		current = current.Add(step.advance)
+		assertLoginPause(t, loginTestAttempt(t, fx, "alice", "wrong-password"), step.wait)
+	}
+	assertLoginPause(t, loginTestAttempt(t, fx, "alice", "wrong-password"), 5)
+	if entry, ok := fx.svc.loginThrottle.entryForTest(accountThrottleKey(alice.ID)); !ok || entry.failures != 5 {
+		t.Fatalf("blocked wait attempts changed failure count: entry=%+v ok=%v", entry, ok)
+	}
 
-	// Each further wrong attempt after the wait expires doubles 30s up to 5m.
+	// Each further wrong attempt after the wait expires doubles 30s up to 5m;
+	// attempts during the wait above did not add to this next 60s wait.
+	current = current.Add(5 * time.Second)
+	assertLoginPause(t, loginTestAttempt(t, fx, "alice", "wrong-password"), 60)
 	for _, tc := range []struct {
 		advance time.Duration
 		wait    int
-	}{{30 * time.Second, 60}, {60 * time.Second, 120}, {120 * time.Second, 240}, {240 * time.Second, 300}, {300 * time.Second, 300}} {
+	}{{60 * time.Second, 120}, {120 * time.Second, 240}, {240 * time.Second, 300}, {300 * time.Second, 300}} {
 		current = current.Add(tc.advance)
 		assertLoginPause(t, loginTestAttempt(t, fx, "alice", "wrong-password"), tc.wait)
 	}
@@ -269,33 +284,58 @@ func TestLoginThrottleFiftyConcurrentAttemptsCheckAtMostFive(t *testing.T) {
 func TestLoginThrottleFixedMaximumSize(t *testing.T) {
 	t0 := time.Date(2027, 1, 4, 12, 0, 0, 0, time.UTC)
 	throttle := newLoginThrottle(3)
-	for _, key := range []string{"name:a", "name:b", "name:c"} {
-		throttle.begin(key, t0)
-	}
-	if throttle.entryCount() != 3 {
-		t.Fatalf("entries = %d, want 3", throttle.entryCount())
-	}
-	throttle.begin("name:d", t0)
+	// Oldest account entry is NOT evicted while unknown-name entries exist.
+	throttle.begin("user:1", t0)
+	throttle.begin("name:old", t0.Add(time.Minute))
+	throttle.begin("name:new", t0.Add(2*time.Minute))
+	throttle.begin("name:trigger", t0.Add(3*time.Minute))
 	if throttle.entryCount() != 3 {
 		t.Fatalf("entries after full insert = %d, want 3", throttle.entryCount())
 	}
-	if _, ok := throttle.entryForTest("name:a"); ok {
-		t.Fatal("oldest entry was not evicted at capacity")
+	if _, ok := throttle.entryForTest("user:1"); !ok {
+		t.Fatal("account entry was evicted while unknown-name entries existed")
 	}
-	for _, key := range []string{"name:b", "name:c", "name:d"} {
+	if _, ok := throttle.entryForTest("name:old"); ok {
+		t.Fatal("oldest unknown-name entry was not evicted")
+	}
+	for _, key := range []string{"name:new", "name:trigger", "user:1"} {
 		if _, ok := throttle.entryForTest(key); !ok {
 			t.Fatalf("entry %s missing after capacity eviction", key)
 		}
 	}
-	throttle.begin("name:b", t0)
-	entry, ok := throttle.entryForTest("name:b")
-	if !ok || entry.failures != 2 {
-		t.Fatalf("name:b entry = %+v ok=%v, want failures 2", entry, ok)
+	// With no unknown names, the oldest account entry is evicted even when the
+	// new entry is an unknown name.
+	throttle = newLoginThrottle(2)
+	throttle.begin("user:1", t0)
+	throttle.begin("user:2", t0.Add(time.Minute))
+	throttle.begin("name:new", t0.Add(2*time.Minute))
+	if _, ok := throttle.entryForTest("user:1"); ok {
+		t.Fatal("oldest account entry was not evicted when no unknown names existed")
+	}
+	for _, key := range []string{"user:2", "name:new"} {
+		if _, ok := throttle.entryForTest(key); !ok {
+			t.Fatalf("entry %s missing after account eviction", key)
+		}
+	}
+	// All-account entries still evict oldest by lastAttempt, not insertion order.
+	throttle = newLoginThrottle(2)
+	throttle.begin("user:2", t0.Add(2*time.Minute))
+	throttle.begin("user:1", t0)
+	throttle.begin("user:3", t0.Add(3*time.Minute))
+	if _, ok := throttle.entryForTest("user:1"); ok {
+		t.Fatal("oldest account entry by time was not evicted")
+	}
+	if throttle.entryCount() != 2 {
+		t.Fatalf("entries = %d, want 2", throttle.entryCount())
 	}
 	if defaultMax := newLoginThrottle(0).maxEntries; defaultMax != defaultLoginThrottleEntries || defaultMax <= 0 {
 		t.Fatalf("default throttle maximum = %d", defaultMax)
 	}
 	// Idle-expired entries are pruned before evicting live entries.
+	throttle = newLoginThrottle(3)
+	throttle.begin("name:a", t0)
+	throttle.begin("name:b", t0)
+	throttle.begin("name:c", t0)
 	throttle.begin("name:e", t0.Add(15*time.Minute))
 	if _, ok := throttle.entryForTest("name:e"); !ok {
 		t.Fatal("new entry missing after idle prune")

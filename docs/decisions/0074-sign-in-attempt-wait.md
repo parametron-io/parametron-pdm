@@ -51,10 +51,11 @@ during the wait add no activity entries.
 ### Memory, restart and unaffected surfaces
 
 The counter lives only in process memory and is bounded to a fixed maximum of
-4096 entries. At capacity, idle-expired entries are pruned first, otherwise the
-entry with the oldest `lastAttempt` is evicted (deterministic key tie-break).
-A restart clears the counter. Signed-in sessions, API tokens and runner
-credentials do not consult it.
+4096 entries. At capacity, idle-expired entries are pruned first; otherwise the
+oldest unknown-name (`name:`) entry is evicted first and an account (`user:`)
+entry only when no unknown-name entries remain (oldest `lastAttempt`, with a
+deterministic key tie-break). A restart clears the counter. Signed-in sessions,
+API tokens and runner credentials do not consult it.
 
 ## Known limits
 
