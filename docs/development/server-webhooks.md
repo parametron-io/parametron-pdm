@@ -86,11 +86,18 @@ Each event writes one durable event row (unique dedup key) and one delivery per
 enabled matching webhook in a single transaction. Interrupted-merge recovery
 and restarts therefore deliver once per webhook; a second dispatch sends
 nothing new. Delivery repeats match project webhooks (3 attempts, 30s*attempt
-backoff capped at 5m, security failures terminal). Server webhook deliveries
-run concurrently so a slow/dead endpoint does not delay another webhook or a
-merge/check-in; pending rows survive restart, and disabling a webhook removes
-its waiting messages. Delivery attempts audit safe
-`server.webhook_delivered`/`server.webhook_failed` metadata.
+backoff capped at 5m, security failures terminal). Server webhook dispatch is
+asynchronous per webhook: each webhook has its own queue and small concurrency
+limit (4 workers), due rows are read per webhook, and a dispatch pass returns
+after scheduling without waiting for HTTP sends. A hanging address therefore
+does not delay another webhook, merges/check-ins, in-app notifications, or
+project webhooks. A claimed message is never started twice by overlapping
+passes; before sending, the dispatcher re-checks that its row still exists and
+is still `pending`, silently skipping messages removed by disabling/deleting
+(no `not_found` log). Pending rows survive restart, and disabling removes
+waiting messages. Test deliveries are stored as `failed` at creation so an
+interrupted test never stays `waiting`. Delivery/test audit metadata is safe and
+includes the webhook `name` (`server.webhook_delivered`/`server.webhook_failed`).
 
 Backup and restore bring server webhooks back through the database snapshot
 and `notification.key`; restored services can decrypt and deliver them.

@@ -21,10 +21,12 @@ import (
 )
 
 const (
-	adminWebhookNameMax              = 80
-	adminWebhookSecretMax            = 4096
-	adminWebhookTestTimeout          = 20 * time.Second
-	serverWebhookDispatchConcurrency = 16
+	adminWebhookNameMax          = 80
+	adminWebhookSecretMax        = 4096
+	adminWebhookTestTimeout      = 20 * time.Second
+	serverWebhookPerWebhookLimit = 4
+	serverWebhookQueueBatch      = 200
+	serverWebhookDeliveryTimeout = defaultWebhookTimeout + 10*time.Second
 )
 
 // CreateAdminWebhookInput is the admin create request input.
@@ -409,8 +411,8 @@ func (s *Service) TestAdminWebhook(ctx context.Context, actor model.User, id int
 			DeliveryID: deliveryID, Status: "delivered", AttemptCount: 1, NextAttemptAt: finishNow,
 			DeliveredAt: &deliveredAt, AuditAction: "server.webhook_delivered",
 			AuditMetadata: map[string]any{
-				"deliveryId": deliveryID, "webhookId": stored.ID, "eventType": model.ServerWebhookEventTest,
-				"attemptCount": 1, "statusCode": outcome.StatusCode,
+				"deliveryId": deliveryID, "webhookId": stored.ID, "name": stored.Name,
+				"eventType": model.ServerWebhookEventTest, "attemptCount": 1, "statusCode": outcome.StatusCode,
 			},
 			Now: finishNow,
 		})
@@ -420,8 +422,9 @@ func (s *Service) TestAdminWebhook(ctx context.Context, actor model.User, id int
 		DeliveryID: deliveryID, Status: "failed", AttemptCount: 1, NextAttemptAt: finishNow,
 		LastError: outcome.LastError, AuditAction: "server.webhook_failed",
 		AuditMetadata: map[string]any{
-			"deliveryId": deliveryID, "webhookId": stored.ID, "eventType": model.ServerWebhookEventTest,
-			"attemptCount": 1, "terminal": true, "failureCode": outcome.Code, "error": outcome.LastError,
+			"deliveryId": deliveryID, "webhookId": stored.ID, "name": stored.Name,
+			"eventType": model.ServerWebhookEventTest, "attemptCount": 1, "terminal": true,
+			"failureCode": outcome.Code, "error": outcome.LastError,
 		},
 		Now: finishNow,
 	})
@@ -526,13 +529,36 @@ func (s *Service) enqueueServerWebhookJobFailed(ctx context.Context, jobID int64
 	s.enqueueServerWebhookEventBestEffort(ctx, model.ServerWebhookEventJobFailed, dedupKey, payload, finishedAt)
 }
 
+func serverWebhookDeliveryStillPending(ctx context.Context, s *Service, id int64) (model.ServerWebhookDelivery, bool, error) {
+	current, err := s.store.GetServerWebhookDeliveryByID(ctx, id)
+	if err != nil {
+		if model.Code(err) == "not_found" {
+			return model.ServerWebhookDelivery{}, false, nil
+		}
+		return model.ServerWebhookDelivery{}, false, model.NewError("storage_failed", "load server webhook delivery failed")
+	}
+	if current.Status != "pending" {
+		return current, false, nil
+	}
+	return current, true, nil
+}
+
 func (s *Service) processServerWebhookDelivery(ctx context.Context, delivery model.ServerWebhookDelivery, now time.Time) (bool, error) {
+	current, pending, err := serverWebhookDeliveryStillPending(ctx, s, delivery.ID)
+	if err != nil || !pending {
+		// A disabled/deleted webhook or already-handled row is skipped silently.
+		return false, err
+	}
+	delivery = current
 	endpoint, err := s.store.GetServerWebhookByID(ctx, delivery.WebhookID)
 	if err != nil {
 		if model.Code(err) == "not_found" {
 			return false, nil
 		}
 		return false, model.NewError("storage_failed", "load server webhook failed")
+	}
+	if !endpoint.Enabled {
+		return false, nil
 	}
 	attempt := delivery.AttemptCount + 1
 	failDelivery := func(code, message, lastError string, terminal bool) (bool, error) {
@@ -546,7 +572,7 @@ func (s *Service) processServerWebhookDelivery(ctx context.Context, delivery mod
 			lastError = message
 		}
 		metadata := map[string]any{
-			"deliveryId": delivery.ID, "webhookId": delivery.WebhookID,
+			"deliveryId": delivery.ID, "webhookId": delivery.WebhookID, "name": endpoint.Name,
 			"eventType": delivery.EventType, "attemptCount": attempt,
 			"terminal": terminal, "error": lastError,
 		}
@@ -558,12 +584,12 @@ func (s *Service) processServerWebhookDelivery(ctx context.Context, delivery mod
 			NextAttemptAt: next, LastError: lastError, AuditAction: "server.webhook_failed",
 			AuditMetadata: metadata, Now: now,
 		}); err != nil {
+			if model.Code(err) == "not_found" {
+				return false, nil
+			}
 			return false, err
 		}
 		return false, nil
-	}
-	if !endpoint.Enabled {
-		return failDelivery("webhook_disabled", "webhook is disabled", "webhook_disabled", true)
 	}
 	url, decryptErr := s.decryptNotificationValue(endpoint.URLEncrypted)
 	if decryptErr != nil {
@@ -573,12 +599,19 @@ func (s *Service) processServerWebhookDelivery(ctx context.Context, delivery mod
 	if decryptErr != nil {
 		return failDelivery("storage_failed", "webhook configuration unavailable", "webhook configuration unavailable", true)
 	}
+	// Re-check directly before sending: a disable/delete may have removed the
+	// waiting row while it sat in the in-memory queue; skip silently.
+	if _, stillPending, recheckErr := serverWebhookDeliveryStillPending(ctx, s, delivery.ID); recheckErr != nil {
+		return false, recheckErr
+	} else if !stillPending {
+		return false, nil
+	}
 	outcome := s.sendServerWebhook(ctx, endpoint.ID, endpoint.Name, url, secret, delivery.EventType,
 		delivery.ID, delivery.PayloadJSON, now.Unix(), defaultWebhookTimeout)
 	if outcome.Delivered {
 		deliveredAt := now.UTC().Format(time.RFC3339Nano)
 		metadata := map[string]any{
-			"deliveryId": delivery.ID, "webhookId": endpoint.ID,
+			"deliveryId": delivery.ID, "webhookId": endpoint.ID, "name": endpoint.Name,
 			"eventType": delivery.EventType, "attemptCount": attempt, "statusCode": outcome.StatusCode,
 		}
 		if err := s.store.CompleteServerWebhookDelivery(ctx, store.CompleteServerWebhookDeliveryParams{
@@ -586,6 +619,9 @@ func (s *Service) processServerWebhookDelivery(ctx context.Context, delivery mod
 			NextAttemptAt: now, DeliveredAt: &deliveredAt, AuditAction: "server.webhook_delivered",
 			AuditMetadata: metadata, Now: now,
 		}); err != nil {
+			if model.Code(err) == "not_found" {
+				return false, nil
+			}
 			return false, err
 		}
 		return true, nil
@@ -594,48 +630,113 @@ func (s *Service) processServerWebhookDelivery(ctx context.Context, delivery mod
 	return failDelivery(outcome.Code, outcome.Message, outcome.LastError, terminal)
 }
 
+type serverWebhookTask struct {
+	delivery model.ServerWebhookDelivery
+	now      time.Time
+}
+
+type serverWebhookWorker struct {
+	queue  []serverWebhookTask
+	active int
+}
+
+type serverWebhookRuntime struct {
+	mu      sync.Mutex
+	workers map[int64]*serverWebhookWorker
+	claimed map[int64]map[int64]bool
+	service *Service
+}
+
+func (s *Service) serverWebhooks() *serverWebhookRuntime {
+	s.serverWebhookOnce.Do(func() {
+		s.serverWebhookMgr = &serverWebhookRuntime{
+			workers: map[int64]*serverWebhookWorker{},
+			claimed: map[int64]map[int64]bool{},
+			service: s,
+		}
+	})
+	return s.serverWebhookMgr
+}
+
+func (rt *serverWebhookRuntime) claimedIDs(webhookID int64) []int64 {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	set := rt.claimed[webhookID]
+	ids := make([]int64, 0, len(set))
+	for id := range set {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func (rt *serverWebhookRuntime) schedule(webhookID int64, rows []model.ServerWebhookDelivery, now time.Time) int {
+	if len(rows) == 0 {
+		return 0
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	worker := rt.workers[webhookID]
+	if worker == nil {
+		worker = &serverWebhookWorker{}
+		rt.workers[webhookID] = worker
+	}
+	claimed := rt.claimed[webhookID]
+	if claimed == nil {
+		claimed = map[int64]bool{}
+		rt.claimed[webhookID] = claimed
+	}
+	added := 0
+	for _, row := range rows {
+		if claimed[row.ID] {
+			continue
+		}
+		claimed[row.ID] = true
+		worker.queue = append(worker.queue, serverWebhookTask{delivery: row, now: now})
+		added++
+	}
+	rt.startWorkersLocked(webhookID, worker, claimed)
+	return added
+}
+
+func (rt *serverWebhookRuntime) startWorkersLocked(webhookID int64, worker *serverWebhookWorker, claimed map[int64]bool) {
+	for worker.active < serverWebhookPerWebhookLimit && len(worker.queue) > 0 {
+		task := worker.queue[0]
+		worker.queue = worker.queue[1:]
+		worker.active++
+		go func(task serverWebhookTask) {
+			ctx, cancel := context.WithTimeout(context.Background(), serverWebhookDeliveryTimeout)
+			defer cancel()
+			_, err := rt.service.processServerWebhookDelivery(ctx, task.delivery, task.now)
+			if err != nil {
+				slog.Warn("server webhook delivery failed", "error", err)
+			}
+			rt.mu.Lock()
+			delete(claimed, task.delivery.ID)
+			worker.active--
+			rt.startWorkersLocked(webhookID, worker, claimed)
+			rt.mu.Unlock()
+		}(task)
+	}
+}
+
 func (s *Service) dispatchDueServerWebhookDeliveries(ctx context.Context, now time.Time, limit int) (deliveryDispatchResult, error) {
 	result := deliveryDispatchResult{}
-	deliveries, err := s.store.ListDueServerWebhookDeliveries(ctx, now, limit)
+	rt := s.serverWebhooks()
+	webhookIDs, err := s.store.ListDueServerWebhookDeliveryWebhookIDs(ctx, now)
 	if err != nil {
 		return result, model.NewError("storage_failed", "list due server webhook deliveries failed")
 	}
-	if len(deliveries) == 0 {
-		return result, nil
-	}
-	type outcome struct {
-		delivered bool
-		err       error
-	}
-	results := make(chan outcome, len(deliveries))
-	sem := make(chan struct{}, serverWebhookDispatchConcurrency)
-	var wg sync.WaitGroup
-	for _, delivery := range deliveries {
-		wg.Add(1)
-		go func(delivery model.ServerWebhookDelivery) {
-			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				results <- outcome{err: ctx.Err()}
-				return
-			}
-			delivered, processErr := s.processServerWebhookDelivery(ctx, delivery, now)
-			results <- outcome{delivered: delivered, err: processErr}
-		}(delivery)
-	}
-	wg.Wait()
-	close(results)
-	var firstErr error
-	for item := range results {
-		result.Deliveries++
-		if !item.delivered {
-			result.Failures++
+	for _, webhookID := range webhookIDs {
+		excluded := rt.claimedIDs(webhookID)
+		batch := serverWebhookQueueBatch
+		if limit > 0 && limit < batch {
+			batch = limit
 		}
-		if item.err != nil && firstErr == nil {
-			firstErr = item.err
+		rows, listErr := s.store.ListDueServerWebhookDeliveriesForWebhook(ctx, webhookID, now, excluded, batch)
+		if listErr != nil {
+			return result, model.NewError("storage_failed", "list due server webhook deliveries failed")
 		}
+		result.Deliveries += rt.schedule(webhookID, rows, now)
 	}
-	return result, firstErr
+	return result, nil
 }

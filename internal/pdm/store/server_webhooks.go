@@ -471,7 +471,7 @@ func (s *Store) CreateServerWebhookTestDelivery(ctx context.Context, webhookID i
 	nowText := formatTimestamp(now)
 	result, err := s.db.ExecContext(ctx,
 		`INSERT INTO server_webhook_deliveries (webhook_id, event_id, event_type, payload_json, status, attempt_count, next_attempt_at, last_error, created_at, updated_at)
-		 VALUES (?, NULL, 'test', ?, 'pending', 0, ?, '', ?, ?)`,
+		 VALUES (?, NULL, 'test', ?, 'failed', 0, ?, '', ?, ?)`,
 		webhookID, payloadJSON, nowText, nowText, nowText,
 	)
 	if err != nil {
@@ -524,6 +524,109 @@ func (s *Store) ListDueServerWebhookDeliveries(ctx context.Context, now time.Tim
 		return nil, fmt.Errorf("iterate due server webhook deliveries: %w", err)
 	}
 	return deliveries, nil
+}
+
+// ListDueServerWebhookDeliveryWebhookIDs returns distinct webhook ids that have
+// pending due non-test deliveries at now.
+func (s *Store) ListDueServerWebhookDeliveryWebhookIDs(ctx context.Context, now time.Time) ([]int64, error) {
+	if now.IsZero() {
+		now = timeNow()
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT DISTINCT webhook_id FROM server_webhook_deliveries
+		 WHERE status = 'pending' AND event_type != 'test' AND next_attempt_at <= ?
+		 ORDER BY webhook_id ASC`, formatTimestamp(now),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list due server webhook ids: %w", err)
+	}
+	defer rows.Close()
+	ids := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan due server webhook id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate due server webhook ids: %w", err)
+	}
+	return ids, nil
+}
+
+// ListDueServerWebhookDeliveriesForWebhook returns due pending non-test
+// deliveries for one webhook, excluding ids already in memory, ordered by id.
+func (s *Store) ListDueServerWebhookDeliveriesForWebhook(ctx context.Context, webhookID int64, now time.Time, excluded []int64, limit int) ([]model.ServerWebhookDelivery, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if now.IsZero() {
+		now = timeNow()
+	}
+	query := `SELECT id, webhook_id, event_id, event_type, payload_json, status, attempt_count, last_error, next_attempt_at, created_at, updated_at
+		FROM server_webhook_deliveries
+		WHERE webhook_id = ? AND status = 'pending' AND event_type != 'test' AND next_attempt_at <= ?`
+	args := []any{webhookID, formatTimestamp(now)}
+	if len(excluded) > 0 {
+		query += ` AND id NOT IN (?` + strings.Repeat(",?", len(excluded)-1) + `)`
+		for _, id := range excluded {
+			args = append(args, id)
+		}
+	}
+	query += ` ORDER BY id ASC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list due server webhook deliveries: %w", err)
+	}
+	defer rows.Close()
+	deliveries := make([]model.ServerWebhookDelivery, 0)
+	for rows.Next() {
+		var delivery model.ServerWebhookDelivery
+		var eventID sql.NullInt64
+		if err := rows.Scan(
+			&delivery.ID, &delivery.WebhookID, &eventID, &delivery.EventType, &delivery.PayloadJSON,
+			&delivery.Status, &delivery.AttemptCount, &delivery.LastError, &delivery.NextAttemptAt,
+			&delivery.CreatedAt, &delivery.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan due server webhook delivery: %w", err)
+		}
+		if eventID.Valid {
+			value := eventID.Int64
+			delivery.EventID = &value
+		}
+		deliveries = append(deliveries, delivery)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate due server webhook deliveries: %w", err)
+	}
+	return deliveries, nil
+}
+
+// GetServerWebhookDeliveryByID loads one delivery row to re-check it right
+// before sending.
+func (s *Store) GetServerWebhookDeliveryByID(ctx context.Context, id int64) (model.ServerWebhookDelivery, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, webhook_id, event_id, event_type, payload_json, status, attempt_count, last_error, next_attempt_at, created_at, updated_at
+		 FROM server_webhook_deliveries WHERE id = ?`, id)
+	var delivery model.ServerWebhookDelivery
+	var eventID sql.NullInt64
+	if err := row.Scan(
+		&delivery.ID, &delivery.WebhookID, &eventID, &delivery.EventType, &delivery.PayloadJSON,
+		&delivery.Status, &delivery.AttemptCount, &delivery.LastError, &delivery.NextAttemptAt,
+		&delivery.CreatedAt, &delivery.UpdatedAt,
+	); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.ServerWebhookDelivery{}, model.ErrNotFound
+		}
+		return model.ServerWebhookDelivery{}, fmt.Errorf("load server webhook delivery: %w", err)
+	}
+	if eventID.Valid {
+		value := eventID.Int64
+		delivery.EventID = &value
+	}
+	return delivery, nil
 }
 
 // CompleteServerWebhookDelivery updates one delivery status and optionally

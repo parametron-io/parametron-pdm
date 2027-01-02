@@ -61,6 +61,8 @@ type Service struct {
 	gitSizeWorkerWG   sync.WaitGroup
 	taskOnce          sync.Once
 	taskMgr           *taskManager
+	serverWebhookOnce sync.Once
+	serverWebhookMgr  *serverWebhookRuntime
 
 	// mergeCrashHook is a test-only seam used to simulate process crashes at
 	// deterministic merge stages. Production code leaves it nil.

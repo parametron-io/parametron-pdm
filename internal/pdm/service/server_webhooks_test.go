@@ -7,12 +7,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -62,6 +65,34 @@ func latestServerWebhook(t *testing.T, fx fixture, admin model.User, id int64) m
 	}
 	t.Fatalf("webhook %d not found in %+v", id, list.Webhooks)
 	return model.ServerWebhook{}
+}
+
+func waitForCondition(t *testing.T, timeout time.Duration, description string, condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if condition() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", description)
+}
+
+func waitFakeWebhookCalls(t *testing.T, fake *fakeWebhookTransport, want int, timeout time.Duration) {
+	t.Helper()
+	waitForCondition(t, timeout, fmt.Sprintf("webhook calls = %d", want), func() bool { return fake.count() >= want })
+}
+
+func waitServerDeliveriesIdle(t *testing.T, fx fixture, timeout time.Duration) {
+	t.Helper()
+	waitForCondition(t, timeout, "server webhook deliveries idle", func() bool {
+		var pending int
+		if err := fx.db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM server_webhook_deliveries WHERE status = 'pending'`).Scan(&pending); err != nil {
+			return false
+		}
+		return pending == 0
+	})
 }
 
 func TestAdminServerWebhooksCRUDValidationSecretRedactionAndAudit(t *testing.T) {
@@ -257,9 +288,11 @@ func TestServerWebhookEventsEveryProjectPrivateAndWithoutRules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DispatchNotifications: %v", err)
 	}
-	if result.Deliveries != 4 || result.DeliveryFailures != 0 || fake.count() != 4 {
-		t.Fatalf("dispatch = %+v webhook calls=%d", result, fake.count())
+	if result.Deliveries != 4 || result.DeliveryFailures != 0 {
+		t.Fatalf("dispatch = %+v", result)
 	}
+	waitFakeWebhookCalls(t, fake, 4, 5*time.Second)
+	waitServerDeliveriesIdle(t, fx, 5*time.Second)
 	byEvent := map[string]service.WebhookDeliveryRequest{}
 	for i := 0; i < fake.count(); i++ {
 		request := fake.requestAt(i)
@@ -312,6 +345,13 @@ func TestServerWebhookEventsEveryProjectPrivateAndWithoutRules(t *testing.T) {
 	if err != nil || result.Deliveries != 0 || fake.count() != 4 {
 		t.Fatalf("second dispatch = %+v err=%v calls=%d", result, err, fake.count())
 	}
+	var deliveredMetadata string
+	if err := fx.db.QueryRowContext(ctx, `SELECT metadata_json FROM audit_events WHERE action = 'server.webhook_delivered' ORDER BY id DESC LIMIT 1`).Scan(&deliveredMetadata); err != nil {
+		t.Fatalf("delivered audit: %v", err)
+	}
+	if !strings.Contains(deliveredMetadata, `"name":"Ops server hook"`) {
+		t.Fatalf("delivered audit missing webhook name: %s", deliveredMetadata)
+	}
 }
 
 func TestServerWebhookOffOnAndDisabledTest(t *testing.T) {
@@ -354,9 +394,11 @@ func TestServerWebhookOffOnAndDisabledTest(t *testing.T) {
 	if _, err := fx.service.CreateIssue(ctx, owner, repo.ID, service.CreateIssueInput{IssueType: "defect", Title: "new issue"}, apiMeta()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fx.service.DispatchNotifications(ctx, time.Now().UTC().Add(3*time.Minute), 100); err != nil || fake.count() != 1 {
-		t.Fatalf("new event dispatch err=%v calls=%d", err, fake.count())
+	if _, err := fx.service.DispatchNotifications(ctx, time.Now().UTC().Add(3*time.Minute), 100); err != nil {
+		t.Fatalf("new event dispatch err=%v", err)
 	}
+	waitFakeWebhookCalls(t, fake, 1, 5*time.Second)
+	waitServerDeliveriesIdle(t, fx, 5*time.Second)
 }
 
 func TestServerWebhookRestartWhileMessageWaitsDeliversOnce(t *testing.T) {
@@ -385,9 +427,11 @@ func TestServerWebhookRestartWhileMessageWaitsDeliversOnce(t *testing.T) {
 		t.Fatalf("restarted last delivery = %+v", detail.LastDelivery)
 	}
 	result, err := restarted.DispatchNotifications(ctx, time.Now().UTC().Add(time.Minute), 100)
-	if err != nil || result.Deliveries != 1 || fake2.count() != 1 {
-		t.Fatalf("restart dispatch = %+v err=%v calls=%d", result, err, fake2.count())
+	if err != nil || result.Deliveries != 1 {
+		t.Fatalf("restart dispatch = %+v err=%v", result, err)
 	}
+	waitFakeWebhookCalls(t, fake2, 1, 5*time.Second)
+	waitServerDeliveriesIdle(t, fx, 5*time.Second)
 	if _, err := restarted.DispatchNotifications(ctx, time.Now().UTC().Add(2*time.Minute), 100); err != nil || fake2.count() != 1 {
 		t.Fatalf("duplicate after restart err=%v calls=%d", err, fake2.count())
 	}
@@ -417,9 +461,11 @@ func TestServerWebhookInterruptedMergeDeliversMergedOnce(t *testing.T) {
 	if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM server_webhook_deliveries WHERE webhook_id = ? AND event_type = 'pr.merged'`, webhook.ID).Scan(&deliveries); err != nil || deliveries != 1 {
 		t.Fatalf("merged deliveries=%d err=%v", deliveries, err)
 	}
-	if _, err := fx.service.DispatchNotifications(ctx, time.Now().UTC().Add(3*time.Minute), 100); err != nil || fake.count() != 1 {
-		t.Fatalf("merged dispatch err=%v calls=%d", err, fake.count())
+	if _, err := fx.service.DispatchNotifications(ctx, time.Now().UTC().Add(3*time.Minute), 100); err != nil {
+		t.Fatalf("merged dispatch err=%v", err)
 	}
+	waitFakeWebhookCalls(t, fake, 1, 5*time.Second)
+	waitServerDeliveriesIdle(t, fx, 5*time.Second)
 	// Recovery again does not create or send a second merged event.
 	_ = runMergeRecovery(t, fx, time.Now().UTC().Add(4*time.Minute), time.Hour)
 	_, _ = fx.service.DispatchNotifications(ctx, time.Now().UTC().Add(5*time.Minute), 100)
@@ -470,6 +516,13 @@ func TestServerWebhookTestEndpointSuccessFailureTLSAndRedirectPolicy(t *testing.
 	}
 	if strings.Contains(*detail.LastDelivery.Error, "url-token-secret") || strings.Contains(*detail.LastDelivery.Error, "hooks.example.test") {
 		t.Fatalf("last_delivery.error leaked destination/secret: %s", *detail.LastDelivery.Error)
+	}
+	var failedMetadata string
+	if err := fx.db.QueryRowContext(ctx, `SELECT metadata_json FROM audit_events WHERE action = 'server.webhook_failed' ORDER BY id DESC LIMIT 1`).Scan(&failedMetadata); err != nil {
+		t.Fatalf("failed audit: %v", err)
+	}
+	if !strings.Contains(failedMetadata, `"name":"Ops server hook"`) || strings.Contains(failedMetadata, "url-token-secret") || strings.Contains(failedMetadata, "hooks.example.test") {
+		t.Fatalf("failed audit metadata = %s", failedMetadata)
 	}
 
 	// Wrong certificate via real TLS transport: webhook_tls_failed, no retry.
@@ -602,21 +655,23 @@ func TestServerWebhookDeliveryRepeatsAndDeadAddress(t *testing.T) {
 	}
 	t0 := time.Now().UTC().Add(time.Minute)
 	result, err := fx.service.DispatchNotifications(ctx, t0, 100)
-	if err != nil || result.Deliveries != 1 || result.DeliveryFailures != 1 || fake.count() != 1 {
-		t.Fatalf("first failed dispatch=%+v err=%v calls=%d", result, err, fake.count())
+	if err != nil || result.Deliveries != 1 {
+		t.Fatalf("first failed dispatch=%+v err=%v", result, err)
 	}
-	detail := latestServerWebhook(t, fx, admin, webhook.ID)
-	if detail.LastDelivery == nil || detail.LastDelivery.Status != "waiting" || detail.LastDelivery.Error == nil {
-		t.Fatalf("waiting after retryable failure = %+v", detail.LastDelivery)
-	}
+	waitFakeWebhookCalls(t, fake, 1, 5*time.Second)
+	waitForCondition(t, 5*time.Second, "waiting after retryable failure", func() bool {
+		detail := latestServerWebhook(t, fx, admin, webhook.ID)
+		return detail.LastDelivery != nil && detail.LastDelivery.Status == "waiting" && detail.LastDelivery.Error != nil
+	})
 	result, err = fx.service.DispatchNotifications(ctx, t0.Add(31*time.Second), 100)
-	if err != nil || result.Deliveries != 1 || result.DeliveryFailures != 0 || fake.count() != 2 {
-		t.Fatalf("second successful dispatch=%+v err=%v calls=%d", result, err, fake.count())
+	if err != nil || result.Deliveries != 1 {
+		t.Fatalf("second successful dispatch=%+v err=%v", result, err)
 	}
-	detail = latestServerWebhook(t, fx, admin, webhook.ID)
-	if detail.LastDelivery == nil || detail.LastDelivery.Status != "delivered" || detail.LastDelivery.Error != nil {
-		t.Fatalf("delivered after retry = %+v", detail.LastDelivery)
-	}
+	waitFakeWebhookCalls(t, fake, 2, 5*time.Second)
+	waitForCondition(t, 5*time.Second, "delivered after retry", func() bool {
+		detail := latestServerWebhook(t, fx, admin, webhook.ID)
+		return detail.LastDelivery != nil && detail.LastDelivery.Status == "delivered" && detail.LastDelivery.Error == nil
+	})
 
 	// Dead address with the default transport returns a safe connection error.
 	if err := fx.service.ConfigureNotificationDelivery(service.NotificationDeliveryPolicy{
@@ -643,5 +698,257 @@ func TestServerWebhookDeliveryRepeatsAndDeadAddress(t *testing.T) {
 	}
 	if strings.Contains(testResult.Error.Message, deadAddr) || strings.Contains(testResult.Error.Message, "dead-secret") {
 		t.Fatalf("dead address error leaked destination/secret: %+v", testResult.Error)
+	}
+}
+
+type routingWebhookTransport struct {
+	mu       sync.Mutex
+	handlers map[string]func(context.Context, service.WebhookDeliveryRequest) (int, error)
+	requests map[string][]service.WebhookDeliveryRequest
+}
+
+func newRoutingWebhookTransport() *routingWebhookTransport {
+	return &routingWebhookTransport{
+		handlers: map[string]func(context.Context, service.WebhookDeliveryRequest) (int, error){},
+		requests: map[string][]service.WebhookDeliveryRequest{},
+	}
+}
+
+func (t *routingWebhookTransport) Deliver(ctx context.Context, request service.WebhookDeliveryRequest) (int, error) {
+	t.mu.Lock()
+	copied := request
+	copied.Body = append([]byte(nil), request.Body...)
+	copied.Headers = map[string]string{}
+	for key, value := range request.Headers {
+		copied.Headers[key] = value
+	}
+	t.requests[request.URL] = append(t.requests[request.URL], copied)
+	handler := t.handlers[request.URL]
+	t.mu.Unlock()
+	if handler != nil {
+		return handler(ctx, request)
+	}
+	return 204, nil
+}
+
+func (t *routingWebhookTransport) count(url string) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.requests[url])
+}
+
+func (t *routingWebhookTransport) payloads(url string) []service.WebhookDeliveryRequest {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]service.WebhookDeliveryRequest(nil), t.requests[url]...)
+}
+
+func TestServerWebhookSlowEndpointDoesNotDelayOtherWebhookOrInApp(t *testing.T) {
+	fx, owner, carol, admin, project, repo, _ := newServerWebhookFixture(t)
+	ctx := context.Background()
+	ruleConfig := []byte(`apiVersion: parametron.pdm/v1
+kind: NotificationRules
+debounce_seconds: 0
+rules:
+  - name: issue-open-notify
+    events:
+      - issue.opened
+    recipients:
+      - user: carol
+`)
+	_ = updateConfigFile(t, fx, owner, project.ConfigRepoID, "notifications/rules.yaml", ruleConfig, "server-webhook-inapp-rule")
+	_, _ = fx.db.ExecContext(ctx, `DELETE FROM notifications`)
+	_, _ = fx.db.ExecContext(ctx, `DELETE FROM notification_outbox`)
+	urlA := "https://hooks.example.test/fast"
+	urlB := "https://hooks.example.test/hanging"
+	_, err := fx.service.CreateAdminWebhook(ctx, admin, service.CreateAdminWebhookInput{Name: "Fast A", URL: urlA, Events: []string{"issue.opened"}}, apiMeta())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = fx.service.CreateAdminWebhook(ctx, admin, service.CreateAdminWebhookInput{Name: "Hanging B", URL: urlB, Events: []string{"issue.opened"}}, apiMeta())
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseB := make(chan struct{})
+	transport := newRoutingWebhookTransport()
+	transport.handlers[urlB] = func(callCtx context.Context, _ service.WebhookDeliveryRequest) (int, error) {
+		select {
+		case <-callCtx.Done():
+			return 0, callCtx.Err()
+		case <-releaseB:
+			return 204, nil
+		}
+	}
+	fx.service.SetNotificationWebhookTransport(transport)
+	const issueCount = 105
+	for i := 0; i < issueCount; i++ {
+		if _, err := fx.service.CreateIssue(ctx, owner, repo.ID, service.CreateIssueInput{
+			IssueType: "defect", Title: fmt.Sprintf("burst issue %d", i),
+		}, apiMeta()); err != nil {
+			t.Fatalf("burst issue %d: %v", i, err)
+		}
+	}
+	t0 := time.Now().UTC().Add(time.Minute)
+	start := time.Now()
+	result, err := fx.service.DispatchNotifications(ctx, t0, 500)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("DispatchNotifications: %v", err)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("dispatch pass waited for hanging webhook: %v (result=%+v)", elapsed, result)
+	}
+	waitForCondition(t, 5*time.Second, "fast webhook drained burst", func() bool { return transport.count(urlA) >= issueCount })
+	if hanging := transport.count(urlB); hanging != 4 {
+		t.Fatalf("hanging webhook started %d sends, want per-webhook limit 4", hanging)
+	}
+	var notifications int
+	if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM notifications WHERE recipient_user_id = ?`, carol.ID).Scan(&notifications); err != nil || notifications == 0 {
+		t.Fatalf("in-app notifications during hang = %d err=%v", notifications, err)
+	}
+	// A new message for the fast webhook must not wait behind B's backlog.
+	newIssue, err := fx.service.CreateIssue(ctx, owner, repo.ID, service.CreateIssueInput{
+		IssueType: "defect", Title: "new while B hangs",
+	}, apiMeta())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.service.DispatchNotifications(ctx, t0.Add(time.Minute), 500); err != nil {
+		t.Fatalf("second DispatchNotifications: %v", err)
+	}
+	waitForCondition(t, 4*time.Second, "fast webhook gets new message", func() bool {
+		for _, req := range transport.payloads(urlA) {
+			var payload map[string]any
+			if json.Unmarshal(req.Body, &payload) == nil && payload["work_item_number"] == float64(newIssue.Number) {
+				return true
+			}
+		}
+		return false
+	})
+	if transport.count(urlB) != 4 {
+		t.Fatalf("new B message bypassed hanging limit: started=%d", transport.count(urlB))
+	}
+	waitForCondition(t, 4*time.Second, "new in-app notification", func() bool {
+		var count int
+		if err := fx.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM notifications WHERE target_id = ? AND event_type = 'issue.opened' AND recipient_user_id = ?`, strconv.Itoa(newIssue.Number), carol.ID,
+		).Scan(&count); err != nil {
+			return false
+		}
+		return count > 0
+	})
+	close(releaseB)
+	waitForCondition(t, 5*time.Second, "hanging webhook drains after release", func() bool {
+		return transport.count(urlB) >= issueCount+1
+	})
+	waitServerDeliveriesIdle(t, fx, 5*time.Second)
+}
+
+func TestServerWebhookOffOnWhileWaitingForFreePlaceSendsNoOldMessages(t *testing.T) {
+	fx, owner, _, admin, _, repo, _ := newServerWebhookFixture(t)
+	ctx := context.Background()
+	urlB := "https://hooks.example.test/off-on-b"
+	hook, err := fx.service.CreateAdminWebhook(ctx, admin, service.CreateAdminWebhookInput{
+		Name: "Off On B", URL: urlB, Events: []string{"issue.opened"},
+	}, apiMeta())
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseB := make(chan struct{})
+	transport := newRoutingWebhookTransport()
+	transport.handlers[urlB] = func(callCtx context.Context, _ service.WebhookDeliveryRequest) (int, error) {
+		select {
+		case <-callCtx.Done():
+			return 0, callCtx.Err()
+		case <-releaseB:
+			return 204, nil
+		}
+	}
+	fx.service.SetNotificationWebhookTransport(transport)
+	for i := 0; i < 40; i++ {
+		if _, err := fx.service.CreateIssue(ctx, owner, repo.ID, service.CreateIssueInput{
+			IssueType: "defect", Title: fmt.Sprintf("off-on issue %d", i),
+		}, apiMeta()); err != nil {
+			t.Fatalf("issue %d: %v", i, err)
+		}
+	}
+	if _, err := fx.service.DispatchNotifications(ctx, time.Now().UTC().Add(time.Minute), 500); err != nil {
+		t.Fatalf("DispatchNotifications: %v", err)
+	}
+	waitForCondition(t, 4*time.Second, "hanging webhook fills its limit", func() bool { return transport.count(urlB) == 4 })
+	disabled := false
+	if _, err := fx.service.UpdateAdminWebhook(ctx, admin, hook.ID, service.UpdateAdminWebhookInput{Enabled: &disabled}, apiMeta()); err != nil {
+		t.Fatal(err)
+	}
+	enabled := true
+	if _, err := fx.service.UpdateAdminWebhook(ctx, admin, hook.ID, service.UpdateAdminWebhookInput{Enabled: &enabled}, apiMeta()); err != nil {
+		t.Fatal(err)
+	}
+	close(releaseB)
+	// The 4 sends already in flight may finish, but none of the 36 queued old
+	// messages may be sent after the off/on cycle.
+	time.Sleep(300 * time.Millisecond)
+	if counts := transport.count(urlB); counts != 4 {
+		t.Fatalf("old queued messages were sent after off/on: calls=%d want 4", counts)
+	}
+	var pending int
+	if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM server_webhook_deliveries WHERE webhook_id = ? AND status = 'pending'`, hook.ID).Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("pending after off/on=%d err=%v", pending, err)
+	}
+}
+
+func TestServerWebhookTestInterruptedIsMarkedFailedAtStart(t *testing.T) {
+	fx, _, _, admin, _, _, keyPath := newServerWebhookFixture(t)
+	ctx := context.Background()
+	hook := createServerTestWebhook(t, fx, admin, []string{"issue.opened"}, "interrupt-test-secret")
+	started := make(chan struct{})
+	release := make(chan struct{})
+	transport := newRoutingWebhookTransport()
+	transport.handlers[hook.URL] = func(callCtx context.Context, _ service.WebhookDeliveryRequest) (int, error) {
+		close(started)
+		select {
+		case <-callCtx.Done():
+			return 0, callCtx.Err()
+		case <-release:
+			return 204, nil
+		}
+	}
+	fx.service.SetNotificationWebhookTransport(transport)
+	reqCtx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() {
+		_, testErr := fx.service.TestAdminWebhook(reqCtx, admin, hook.ID, apiMeta())
+		done <- testErr
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("test request did not reach transport")
+	}
+	detail := latestServerWebhook(t, fx, admin, hook.ID)
+	if detail.LastDelivery == nil || detail.LastDelivery.Status != "failed" {
+		t.Fatalf("in-flight test last_delivery = %+v, want failed at start", detail.LastDelivery)
+	}
+	var status string
+	if err := fx.db.QueryRowContext(ctx,
+		`SELECT status FROM server_webhook_deliveries WHERE webhook_id = ? AND event_type = 'test' ORDER BY id DESC LIMIT 1`, hook.ID,
+	).Scan(&status); err != nil || status != "failed" {
+		t.Fatalf("stored test delivery status=%q err=%v, want failed at start", status, err)
+	}
+	kr, err := keyring.LoadExisting(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted := service.NewWithObjectURLSignerAndNotificationKeyring(fx.store, fx.gitRoot, fx.objects, fx.presigner, nil, kr)
+	restartedDetail := latestServerWebhook(t, fixture{service: restarted, store: fx.store, db: fx.db}, admin, hook.ID)
+	if restartedDetail.LastDelivery == nil || restartedDetail.LastDelivery.Status != "failed" {
+		t.Fatalf("restarted last_delivery = %+v, want failed", restartedDetail.LastDelivery)
+	}
+	cancel()
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("test request did not finish after cancel")
 	}
 }

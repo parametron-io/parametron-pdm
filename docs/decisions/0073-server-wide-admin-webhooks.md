@@ -97,12 +97,22 @@ delivery for every currently enabled matching webhook. Deleting the unique event
 prevents duplicates after merges/recovery; unique `(webhook_id,event_id)`
 prevents duplicate deliveries.
 
-### Delivery, repeats, concurrency, and shutdown
+### Delivery, repeats, per-webhook queues, and shutdown
 
-`DispatchNotifications` dispatches due server webhook deliveries alongside
-project deliveries. Server webhook deliveries run concurrently (bounded 16) so
-a slow or dead destination does not delay another server webhook; event
-producers only perform short DB writes (no network). Each attempt uses the same
+`DispatchNotifications` creates in-app notifications and processes project
+webhooks first, then schedules due server webhook deliveries without waiting
+for any HTTP send to finish, so in-app notifications and project webhooks never
+wait for server webhooks and each pass returns promptly. Each webhook has its
+own in-memory queue and its own small concurrency limit (4 sending workers),
+with due rows read per webhook (excluding already-claimed ids, batch 1000 per
+webhook); a hanging destination fills only its own slots and never delays
+another webhook. A message is claimed from scheduling until its attempt
+finishes so overlapping passes never start the same delivery twice. Directly
+before sending (and when dequeued) the dispatcher re-checks that the delivery
+row still exists and is still `pending`; a row removed by disabling/deleting is
+skipped silently with no error log, and a completion update that finds the row
+gone is also treated as a silent skip. The notification task no longer waits
+for server webhook sends; async workers use a bounded delivery timeout. Each attempt uses the same
 headers (`Content-Type`, `User-Agent`, `X-Parametron-Event`,
 `X-Parametron-Delivery`, `X-Parametron-Timestamp`) and HMAC signature
 `X-Parametron-Signature: sha256=...` over `timestamp.body` when a secret is set.
@@ -119,8 +129,9 @@ deletes pending rows so stopped messages are never sent later.
 are audited in group `server` with the acting admin, safe fields
 (`webhookId`, `name`, `events`, `changedFields`, `enabled`, `hasSecret`), never
 URL/secret. Delivery/test attempts record `server.webhook_delivered` /
-`server.webhook_failed` with delivery/webhook ids, event type, attempts,
-safe status/code and sanitized error only.
+`server.webhook_failed` with delivery id, webhook id, webhook `name` (so Studio
+can identify a deleted webhook), event type, attempts, safe status/code and
+sanitized error only.
 
 ## Consequences
 
