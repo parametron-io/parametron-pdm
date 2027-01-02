@@ -839,6 +839,9 @@ func (s *Service) StartTaskCoordinator(ctx context.Context) {
 	if err := s.store.MarkInterruptedTaskRuns(recoverCtx, startupNow); err != nil {
 		slog.Warn("mark interrupted task runs failed", "error", err)
 	}
+	if err := s.store.MarkInterruptedServerWebhookTests(recoverCtx, startupNow); err != nil {
+		slog.Warn("mark interrupted server webhook tests failed", "error", err)
+	}
 	recoverCancel()
 	// Initial recovery pass before HTTP starts listening; this is the startup
 	// reconciliation pass, not a scheduled/manual task run, so it does not
@@ -870,6 +873,7 @@ func (s *Service) StopTaskCoordinator(timeout time.Duration) error {
 		runningCancels = append(runningCancels, taskCancel)
 	}
 	tm.mu.Unlock()
+	s.stopProjectDeliveryRun()
 	if cancel != nil {
 		cancel()
 	}

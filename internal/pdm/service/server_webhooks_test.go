@@ -926,14 +926,14 @@ func TestServerWebhookTestInterruptedIsMarkedFailedAtStart(t *testing.T) {
 		t.Fatal("test request did not reach transport")
 	}
 	detail := latestServerWebhook(t, fx, admin, hook.ID)
-	if detail.LastDelivery == nil || detail.LastDelivery.Status != "failed" {
-		t.Fatalf("in-flight test last_delivery = %+v, want failed at start", detail.LastDelivery)
+	if detail.LastDelivery == nil || detail.LastDelivery.Status != "waiting" || detail.LastDelivery.Error != nil {
+		t.Fatalf("in-flight test last_delivery = %+v, want waiting/pending", detail.LastDelivery)
 	}
 	var status string
 	if err := fx.db.QueryRowContext(ctx,
 		`SELECT status FROM server_webhook_deliveries WHERE webhook_id = ? AND event_type = 'test' ORDER BY id DESC LIMIT 1`, hook.ID,
-	).Scan(&status); err != nil || status != "failed" {
-		t.Fatalf("stored test delivery status=%q err=%v, want failed at start", status, err)
+	).Scan(&status); err != nil || status != "pending" {
+		t.Fatalf("stored test delivery status=%q err=%v, want pending", status, err)
 	}
 	kr, err := keyring.LoadExisting(keyPath)
 	if err != nil {
@@ -941,8 +941,9 @@ func TestServerWebhookTestInterruptedIsMarkedFailedAtStart(t *testing.T) {
 	}
 	restarted := service.NewWithObjectURLSignerAndNotificationKeyring(fx.store, fx.gitRoot, fx.objects, fx.presigner, nil, kr)
 	restartedDetail := latestServerWebhook(t, fixture{service: restarted, store: fx.store, db: fx.db}, admin, hook.ID)
-	if restartedDetail.LastDelivery == nil || restartedDetail.LastDelivery.Status != "failed" {
-		t.Fatalf("restarted last_delivery = %+v, want failed", restartedDetail.LastDelivery)
+	if restartedDetail.LastDelivery == nil || restartedDetail.LastDelivery.Status != "failed" ||
+		restartedDetail.LastDelivery.Error == nil || *restartedDetail.LastDelivery.Error != "interrupted" {
+		t.Fatalf("restarted last_delivery = %+v, want failed interrupted", restartedDetail.LastDelivery)
 	}
 	cancel()
 	close(release)
@@ -951,4 +952,199 @@ func TestServerWebhookTestInterruptedIsMarkedFailedAtStart(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("test request did not finish after cancel")
 	}
+}
+
+func TestServerWebhookQueuedMessagesUseFreshSendAndAfterAnswerTimes(t *testing.T) {
+	fx, owner, _, admin, _, repo, _ := newServerWebhookFixture(t)
+	ctx := context.Background()
+	url := "https://hooks.example.test/timing"
+	if _, err := fx.service.CreateAdminWebhook(ctx, admin, service.CreateAdminWebhookInput{
+		Name: "Timing hook", URL: url, Events: []string{"issue.opened"},
+	}, apiMeta()); err != nil {
+		t.Fatal(err)
+	}
+	// Five messages fill the 4 per-webhook slots; the fifth waits in the queue.
+	for i := 0; i < 5; i++ {
+		if _, err := fx.service.CreateIssue(ctx, owner, repo.ID, service.CreateIssueInput{
+			IssueType: "defect", Title: fmt.Sprintf("timing issue %d", i),
+		}, apiMeta()); err != nil {
+			t.Fatalf("issue %d: %v", i, err)
+		}
+	}
+	release := make(chan struct{})
+	var releaseUnix int64
+	transport := newRoutingWebhookTransport()
+	started := 0
+	transport.handlers[url] = func(callCtx context.Context, request service.WebhookDeliveryRequest) (int, error) {
+		transport.mu.Lock()
+		started++
+		call := started
+		transport.mu.Unlock()
+		if call <= 4 {
+			select {
+			case <-callCtx.Done():
+				return 0, callCtx.Err()
+			case <-release:
+			}
+		}
+		return 0, errors.New("temporary failure")
+	}
+	fx.service.SetNotificationWebhookTransport(transport)
+	if _, err := fx.service.DispatchNotifications(ctx, time.Now().UTC().Add(time.Minute), 100); err != nil {
+		t.Fatalf("DispatchNotifications: %v", err)
+	}
+	waitForCondition(t, 3*time.Second, "first four hanging sends", func() bool {
+		transport.mu.Lock()
+		defer transport.mu.Unlock()
+		return started == 4
+	})
+	firstRequests := transport.payloads(url)
+	if len(firstRequests) < 4 {
+		t.Fatalf("first requests=%d want 4", len(firstRequests))
+	}
+	firstTimestamp, _ := strconv.ParseInt(firstRequests[0].Headers["X-Parametron-Timestamp"], 10, 64)
+	time.Sleep(1200 * time.Millisecond)
+	releaseUnix = time.Now().UTC().Unix()
+	close(release)
+	waitForCondition(t, 5*time.Second, "fifth queued send after release", func() bool { return transport.count(url) == 5 })
+	waitForCondition(t, 5*time.Second, "all first attempts recorded", func() bool {
+		var attempts int
+		if err := fx.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM server_webhook_deliveries WHERE attempt_count = 1`).Scan(&attempts); err != nil {
+			return false
+		}
+		return attempts == 5
+	})
+	requests := transport.payloads(url)
+	fifthTimestamp, _ := strconv.ParseInt(requests[4].Headers["X-Parametron-Timestamp"], 10, 64)
+	if fifthTimestamp <= firstTimestamp || fifthTimestamp < releaseUnix-1 {
+		t.Fatalf("queued send timestamp=%d first=%d release=%d, want fresh send time", fifthTimestamp, firstTimestamp, releaseUnix)
+	}
+	rows, err := fx.db.QueryContext(ctx, `SELECT updated_at, next_attempt_at FROM server_webhook_deliveries ORDER BY id ASC`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var updatedAt, nextAttemptAt string
+		if err := rows.Scan(&updatedAt, &nextAttemptAt); err != nil {
+			t.Fatal(err)
+		}
+		updated, err1 := time.Parse(time.RFC3339Nano, updatedAt)
+		next, err2 := time.Parse(time.RFC3339Nano, nextAttemptAt)
+		if err1 != nil || err2 != nil {
+			t.Fatalf("parse timestamps updated=%q next=%q", updatedAt, nextAttemptAt)
+		}
+		if next.Sub(updated) < 29*time.Second {
+			t.Fatalf("next_attempt_at %v is not 30s after failed completion %v", next, updated)
+		}
+		if updated.Unix() < releaseUnix-1 {
+			t.Fatalf("failed completion updated_at %v predates slow answer release %d", updated, releaseUnix)
+		}
+	}
+}
+
+func TestServerWebhookAndInAppDoNotWaitForHangingProjectWebhook(t *testing.T) {
+	fx, owner, carol, admin, project, repo, _ := newServerWebhookFixture(t)
+	ctx := context.Background()
+	ruleConfig := []byte(`apiVersion: parametron.pdm/v1
+kind: NotificationRules
+debounce_seconds: 0
+rules:
+  - name: issue-open-notify
+    events:
+      - issue.opened
+    recipients:
+      - user: carol
+`)
+	_ = updateConfigFile(t, fx, owner, project.ConfigRepoID, "notifications/rules.yaml", ruleConfig, "server-webhook-project-hang-rule")
+	_, _ = fx.db.ExecContext(ctx, `DELETE FROM notifications`)
+	_, _ = fx.db.ExecContext(ctx, `DELETE FROM notification_outbox`)
+	projectURL := "https://hooks.example.test/project-hanging"
+	serverURL := "https://hooks.example.test/server-fast"
+	if _, err := fx.service.CreateWebhookEndpoint(ctx, owner, project.Slug, service.CreateWebhookEndpointInput{
+		Slug: "hanging-project-hook", TargetType: "webhook",
+		Config: map[string]any{"url": projectURL},
+	}, apiMeta()); err != nil {
+		t.Fatalf("create project webhook: %v", err)
+	}
+	if _, err := fx.service.CreateAdminWebhook(ctx, admin, service.CreateAdminWebhookInput{
+		Name: "Fast server", URL: serverURL, Events: []string{"issue.opened"},
+	}, apiMeta()); err != nil {
+		t.Fatalf("create server webhook: %v", err)
+	}
+	releaseProject := make(chan struct{})
+	projectStarted := make(chan struct{}, 1)
+	transport := newRoutingWebhookTransport()
+	transport.handlers[projectURL] = func(callCtx context.Context, _ service.WebhookDeliveryRequest) (int, error) {
+		select {
+		case projectStarted <- struct{}{}:
+		default:
+		}
+		select {
+		case <-callCtx.Done():
+			return 0, callCtx.Err()
+		case <-releaseProject:
+			return 204, nil
+		}
+	}
+	fx.service.SetNotificationWebhookTransport(transport)
+	for i := 0; i < 3; i++ {
+		if _, err := fx.service.CreateIssue(ctx, owner, repo.ID, service.CreateIssueInput{
+			IssueType: "defect", Title: fmt.Sprintf("project-hang seed %d", i),
+		}, apiMeta()); err != nil {
+			t.Fatalf("seed issue %d: %v", i, err)
+		}
+	}
+	start := time.Now()
+	if _, err := fx.service.DispatchNotifications(ctx, time.Now().UTC().Add(time.Minute), 100); err != nil {
+		t.Fatalf("first DispatchNotifications: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("pass waited for hanging project webhook: %v", elapsed)
+	}
+	select {
+	case <-projectStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("hanging project webhook did not start")
+	}
+	// A new issue while the project run is stuck must reach the server webhook and
+	// in-app notification within a few seconds; the project run is skipped.
+	newIssue, err := fx.service.CreateIssue(ctx, owner, repo.ID, service.CreateIssueInput{
+		IssueType: "defect", Title: "new while project hangs",
+	}, apiMeta())
+	if err != nil {
+		t.Fatal(err)
+	}
+	start = time.Now()
+	if _, err := fx.service.DispatchNotifications(ctx, time.Now().UTC().Add(2*time.Minute), 100); err != nil {
+		t.Fatalf("second DispatchNotifications: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("second pass waited for hanging project webhook: %v", elapsed)
+	}
+	waitForCondition(t, 4*time.Second, "server webhook gets new issue while project hangs", func() bool {
+		for _, req := range transport.payloads(serverURL) {
+			var payload map[string]any
+			if json.Unmarshal(req.Body, &payload) == nil && payload["work_item_number"] == float64(newIssue.Number) {
+				return true
+			}
+		}
+		return false
+	})
+	waitForCondition(t, 4*time.Second, "in-app notification while project hangs", func() bool {
+		var count int
+		if err := fx.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM notifications WHERE recipient_user_id = ? AND target_id = ? AND event_type = 'issue.opened'`,
+			carol.ID, strconv.Itoa(newIssue.Number),
+		).Scan(&count); err != nil {
+			return false
+		}
+		return count > 0
+	})
+	close(releaseProject)
+	waitForCondition(t, 5*time.Second, "project webhook run drains", func() bool { return transport.count(projectURL) >= 3 })
+	if !service.WaitProjectDeliveryRunForTest(fx.service, 5*time.Second) {
+		t.Fatal("project delivery run did not finish after release")
+	}
+	waitServerDeliveriesIdle(t, fx, 5*time.Second)
 }

@@ -77,6 +77,9 @@ func (f *actorWebhookFixture) dispatchIssueOpened(t *testing.T, actor model.User
 	if err != nil {
 		t.Fatalf("DispatchNotifications: %v", err)
 	}
+	if !service.WaitProjectDeliveryRunForTest(f.fx.service, 5*time.Second) {
+		t.Fatalf("project delivery run did not finish")
+	}
 	return result
 }
 
@@ -201,8 +204,9 @@ func TestWebhookRecipientRuleTable(t *testing.T) {
 			if tc.wantWebhook {
 				wantDeliveries++
 			}
-			if result.Notifications != len(wantInApp) || result.Deliveries != wantDeliveries {
-				t.Fatalf("dispatch result = %+v, want notifications=%d deliveries=%d", result, len(wantInApp), wantDeliveries)
+			_ = wantDeliveries
+			if result.Notifications != len(wantInApp) {
+				t.Fatalf("dispatch result = %+v, want notifications=%d", result, len(wantInApp))
 			}
 			if !tc.wantWebhook {
 				if f.webhook.count() != 0 {
@@ -253,7 +257,7 @@ func TestWebhookActorLosesAccessBeforeDispatch(t *testing.T) {
 	// before dispatch (removed from mechanical on a private project).
 	assignTeamMembers(t, f.fx, f.owner, "notify", "mechanical", service.ReplaceTeamMembersInput{UserIDs: []int64{}})
 	result := f.dispatchIssueOpened(t, f.alice)
-	if result.Notifications != 0 || result.Deliveries != 0 || f.webhook.count() != 0 || f.email.attemptCount() != 0 {
+	if result.Notifications != 0 || f.webhook.count() != 0 || f.email.attemptCount() != 0 {
 		t.Fatalf("actor lost access dispatch = %+v webhook=%d email=%d", result, f.webhook.count(), f.email.attemptCount())
 	}
 }
@@ -266,7 +270,7 @@ func TestWebhookHiddenRepositoryActorRecipientNeverSends(t *testing.T) {
 	// the webhook.
 	setRepoStatus(t, f.fx, f.repo.ID, f.owner.ID, "in-revision")
 	result := f.dispatchIssueOpened(t, f.bob)
-	if result.Notifications != 0 || result.Deliveries != 0 || f.webhook.count() != 0 || f.email.attemptCount() != 0 {
+	if result.Notifications != 0 || f.webhook.count() != 0 || f.email.attemptCount() != 0 {
 		t.Fatalf("hidden repo actor-recipient dispatch = %+v webhook=%d email=%d", result, f.webhook.count(), f.email.attemptCount())
 	}
 }
@@ -313,7 +317,10 @@ func TestSingleUserProjectPullRequestSendsWebhookWithoutInAppNotification(t *tes
 	if err != nil {
 		t.Fatalf("DispatchNotifications: %v", err)
 	}
-	if result.Notifications != 0 || result.Deliveries != 1 || webhook.count() != 1 || email.attemptCount() != 0 {
+	if !service.WaitProjectDeliveryRunForTest(fx.service, 5*time.Second) {
+		t.Fatalf("project delivery run did not finish")
+	}
+	if result.Notifications != 0 || webhook.count() != 1 || email.attemptCount() != 0 {
 		t.Fatalf("solo PR dispatch = %+v webhook=%d email=%d", result, webhook.count(), email.attemptCount())
 	}
 	notifications, err := fx.service.ListNotifications(ctx, owner, service.NotificationListFilter{Limit: 100})

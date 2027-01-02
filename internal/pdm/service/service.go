@@ -49,20 +49,22 @@ type Service struct {
 	jobLeaseDuration         time.Duration
 	staleJobPolicy           string
 
-	startedAt         time.Time
-	serverStatusMu    sync.Mutex
-	serverEmail       ServerEmailConfig
-	storageStatus     adminCheckState
-	emailStatus       adminCheckState
-	emailLastSentAt   *string
-	storageTestActive bool
-	emailTestActive   bool
-	storageOpCh       chan struct{}
-	gitSizeWorkerWG   sync.WaitGroup
-	taskOnce          sync.Once
-	taskMgr           *taskManager
-	serverWebhookOnce sync.Once
-	serverWebhookMgr  *serverWebhookRuntime
+	startedAt           time.Time
+	serverStatusMu      sync.Mutex
+	serverEmail         ServerEmailConfig
+	storageStatus       adminCheckState
+	emailStatus         adminCheckState
+	emailLastSentAt     *string
+	storageTestActive   bool
+	emailTestActive     bool
+	storageOpCh         chan struct{}
+	gitSizeWorkerWG     sync.WaitGroup
+	taskOnce            sync.Once
+	taskMgr             *taskManager
+	serverWebhookOnce   sync.Once
+	serverWebhookMgr    *serverWebhookRuntime
+	projectDeliveryOnce sync.Once
+	projectDeliveryMgr  *projectDeliveryRuntime
 
 	// mergeCrashHook is a test-only seam used to simulate process crashes at
 	// deterministic merge stages. Production code leaves it nil.
@@ -158,6 +160,9 @@ func NewWithObjectURLSignerAndNotificationKeyring(st *store.Store, gitRoot strin
 	}
 	svc.storageOpCh <- struct{}{}
 	svc.restoreEmailLastSentAt()
+	interruptCtx, interruptCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = st.MarkInterruptedServerWebhookTests(interruptCtx, time.Now().UTC())
+	interruptCancel()
 	return svc
 }
 

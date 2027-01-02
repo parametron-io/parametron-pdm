@@ -52,7 +52,9 @@ Admin-only (`403 forbidden` otherwise):
   event `test`, waits up to 20 seconds, returns `200 {"ok":true}` or
   `{"ok":false,"error":{"code","message"}}` (safe message); disabled webhook
   returns `409 webhook_disabled`. Test delivery updates `last_delivery` but is
-  excluded from the background queue.
+  excluded from the background queue; it is stored as `pending` while running
+  (list shows waiting) and leftover pending tests become `failed`/`interrupted`
+  at service/task startup.
 
 `events` must contain at least one of `pr.opened`, `pr.merged`,
 `issue.opened`, `job.failed`; otherwise `400 invalid_events`. URL validation
@@ -99,29 +101,42 @@ prevents duplicate deliveries.
 
 ### Delivery, repeats, per-webhook queues, and shutdown
 
-`DispatchNotifications` creates in-app notifications and processes project
-webhooks first, then schedules due server webhook deliveries without waiting
-for any HTTP send to finish, so in-app notifications and project webhooks never
-wait for server webhooks and each pass returns promptly. Each webhook has its
-own in-memory queue and its own small concurrency limit (4 sending workers),
-with due rows read per webhook (excluding already-claimed ids, batch 1000 per
-webhook); a hanging destination fills only its own slots and never delays
-another webhook. A message is claimed from scheduling until its attempt
-finishes so overlapping passes never start the same delivery twice. Directly
-before sending (and when dequeued) the dispatcher re-checks that the delivery
-row still exists and is still `pending`; a row removed by disabling/deleting is
-skipped silently with no error log, and a completion update that finds the row
-gone is also treated as a silent skip. The notification task no longer waits
-for server webhook sends; async workers use a bounded delivery timeout. Each attempt uses the same
-headers (`Content-Type`, `User-Agent`, `X-Parametron-Event`,
-`X-Parametron-Delivery`, `X-Parametron-Timestamp`) and HMAC signature
-`X-Parametron-Signature: sha256=...` over `timestamp.body` when a secret is set.
-Same retry policy as project webhooks: max 3 attempts, linear 30s*attempt
-backoff up to 5m, terminal classifications (`webhook_tls_failed`,
+`DispatchNotifications` creates in-app notifications first, schedules due
+server webhook deliveries without waiting for any HTTP send, and starts project
+webhook/email messages in their own background run (one run at a time; a pass
+skips project messages while the previous run is still going, keeping project
+order, attempts and limits unchanged). Server webhooks and in-app notifications
+never wait for project webhook/email sends, and project webhooks never wait for
+server webhooks; each pass returns promptly.
+
+Each server webhook has its own in-memory queue and its own small concurrency
+limit (4 sending workers). Due rows are read per webhook (excluding
+already-claimed ids) only while that webhook's queue has fewer than 200 claimed
+rows, filling up to the 200 cap; a hanging destination fills only its own slots,
+never delays another webhook, and cannot grow its in-memory queue without
+bound. A message is claimed from scheduling until its attempt finishes so
+overlapping passes never start the same delivery twice. Directly before each
+send the worker takes a fresh UTC time for `X-Parametron-Timestamp` and the HMAC
+signature (queued messages never carry their enqueue time), and after the
+answer takes the completion time for `next_attempt_at`, `delivered_at` and
+`updated_at`. Directly before sending (and when dequeued) the dispatcher
+re-checks that the delivery row still exists and is still `pending`; a row
+removed by disabling/deleting is skipped silently with no error log, and a
+completion update that finds the row gone is also a silent skip.
+
+Each attempt uses the same headers (`Content-Type`, `User-Agent`,
+`X-Parametron-Event`, `X-Parametron-Delivery`, `X-Parametron-Timestamp`) and HMAC
+signature `X-Parametron-Signature: sha256=...` over `timestamp.body` when a
+secret is set. Same retry policy as project webhooks: max 3 attempts, linear
+30s*attempt backoff up to 5m, terminal classifications (`webhook_tls_failed`,
 `webhook_target_denied`, `webhook_redirect_*`, etc.) stop retries early; audit
-records safe `server.webhook_delivered`/`server.webhook_failed` metadata without
-URL/secret. Pending rows survive restart and are resumed; turning a webhook off
-deletes pending rows so stopped messages are never sent later.
+records safe `server.webhook_delivered`/`server.webhook_failed` metadata
+(including webhook `name`) without URL/secret. Pending rows survive restart and
+are resumed; turning a webhook off deletes pending rows so stopped messages are
+never sent later. Test deliveries are stored as `pending` while running (the
+list shows `waiting`), updated to `delivered`/`failed` with safe error, and at
+service/task startup leftover `pending` tests become `failed` with error
+`interrupted`.
 
 ## Audits
 

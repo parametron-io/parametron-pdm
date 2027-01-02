@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
@@ -426,19 +427,66 @@ func (s *Service) DispatchNotifications(ctx context.Context, now time.Time, limi
 			s.notifications.publish(notification)
 		}
 	}
-	deliveryResult, err := s.dispatchDueNotificationDeliveries(ctx, now, 100)
-	if err != nil {
-		return result, err
-	}
-	result.Deliveries = deliveryResult.Deliveries
-	result.DeliveryFailures = deliveryResult.Failures
 	serverResult, serverErr := s.dispatchDueServerWebhookDeliveries(ctx, now, serverWebhookQueueBatch)
 	if serverErr != nil {
 		return result, serverErr
 	}
-	result.Deliveries += serverResult.Deliveries
-	result.DeliveryFailures += serverResult.Failures
+	result.Deliveries = serverResult.Deliveries
+	result.DeliveryFailures = serverResult.Failures
+	s.dispatchProjectDeliveriesAsync(now)
 	return result, nil
+}
+
+type projectDeliveryRuntime struct {
+	mu      sync.Mutex
+	running bool
+	cancel  context.CancelFunc
+}
+
+func (s *Service) projectDeliveryRuntime() *projectDeliveryRuntime {
+	s.projectDeliveryOnce.Do(func() {
+		s.projectDeliveryMgr = &projectDeliveryRuntime{}
+	})
+	return s.projectDeliveryMgr
+}
+
+// dispatchProjectDeliveriesAsync starts one project notification-delivery run
+// at a time in the background. A pass skips project messages while a previous
+// run is still going, so in-app notifications and server webhooks never wait
+// for slow project webhook/email addresses.
+func (s *Service) dispatchProjectDeliveriesAsync(now time.Time) {
+	rt := s.projectDeliveryRuntime()
+	rt.mu.Lock()
+	if rt.running {
+		rt.mu.Unlock()
+		return
+	}
+	runCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	rt.running = true
+	rt.cancel = cancel
+	rt.mu.Unlock()
+	go func() {
+		defer func() {
+			cancel()
+			rt.mu.Lock()
+			rt.running = false
+			rt.cancel = nil
+			rt.mu.Unlock()
+		}()
+		if _, err := s.dispatchDueNotificationDeliveries(runCtx, now, 100); err != nil && runCtx.Err() == nil {
+			slog.Warn("notification delivery dispatch failed", "error", err)
+		}
+	}()
+}
+
+func (s *Service) stopProjectDeliveryRun() {
+	rt := s.projectDeliveryRuntime()
+	rt.mu.Lock()
+	cancel := rt.cancel
+	rt.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 func (s *Service) dispatchNotificationOutboxItem(ctx context.Context, item model.NotificationOutboxItem, now time.Time) ([]model.Notification, error) {

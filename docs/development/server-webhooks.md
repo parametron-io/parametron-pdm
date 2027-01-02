@@ -86,18 +86,24 @@ Each event writes one durable event row (unique dedup key) and one delivery per
 enabled matching webhook in a single transaction. Interrupted-merge recovery
 and restarts therefore deliver once per webhook; a second dispatch sends
 nothing new. Delivery repeats match project webhooks (3 attempts, 30s*attempt
-backoff capped at 5m, security failures terminal). Server webhook dispatch is
-asynchronous per webhook: each webhook has its own queue and small concurrency
-limit (4 workers), due rows are read per webhook, and a dispatch pass returns
-after scheduling without waiting for HTTP sends. A hanging address therefore
-does not delay another webhook, merges/check-ins, in-app notifications, or
-project webhooks. A claimed message is never started twice by overlapping
+backoff capped at 5m, security failures terminal). Server webhook dispatch is asynchronous per webhook: each webhook has its own
+queue and small concurrency limit (4 workers), due rows are read per webhook
+only while its queue has fewer than 200 claimed rows (filling up to that cap),
+and a dispatch pass returns after scheduling without waiting for HTTP sends.
+Project webhook/email messages run in their own background run, one run at a
+time; a pass skips them while that run is going (same order, attempts and
+limits), so server webhooks and in-app notifications never wait for a hanging
+project address, and project webhooks never wait for server webhooks. Each send
+takes a fresh timestamp for `X-Parametron-Timestamp` and the signature; after
+the answer, `next_attempt_at`, `delivered_at` and `updated_at` use the
+completion time. A claimed message is never started twice by overlapping
 passes; before sending, the dispatcher re-checks that its row still exists and
 is still `pending`, silently skipping messages removed by disabling/deleting
 (no `not_found` log). Pending rows survive restart, and disabling removes
-waiting messages. Test deliveries are stored as `failed` at creation so an
-interrupted test never stays `waiting`. Delivery/test audit metadata is safe and
-includes the webhook `name` (`server.webhook_delivered`/`server.webhook_failed`).
+waiting messages. Test deliveries are `pending` while running (list shows
+`waiting`) and leftover pending tests become `failed`/`interrupted` at startup.
+Delivery/test audit metadata is safe and includes the webhook `name`
+(`server.webhook_delivered`/`server.webhook_failed`).
 
 Backup and restore bring server webhooks back through the database snapshot
 and `notification.key`; restored services can decrypt and deliver them.

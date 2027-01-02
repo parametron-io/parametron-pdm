@@ -463,6 +463,21 @@ func (s *Store) InsertServerWebhookEvent(ctx context.Context, params InsertServe
 	return eventID, true, deliveries, nil
 }
 
+// MarkInterruptedServerWebhookTests turns leftover in-progress test deliveries
+// into failed with error interrupted at server start.
+func (s *Store) MarkInterruptedServerWebhookTests(ctx context.Context, now time.Time) error {
+	if now.IsZero() {
+		now = timeNow()
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE server_webhook_deliveries SET status = 'failed', last_error = 'interrupted', updated_at = ?
+		 WHERE event_type = 'test' AND status = 'pending'`, formatTimestamp(now),
+	); err != nil {
+		return fmt.Errorf("mark interrupted server webhook tests: %w", err)
+	}
+	return nil
+}
+
 // CreateServerWebhookTestDelivery inserts a test delivery queued row.
 func (s *Store) CreateServerWebhookTestDelivery(ctx context.Context, webhookID int64, payloadJSON string, now time.Time) (int64, error) {
 	if now.IsZero() {
@@ -471,7 +486,7 @@ func (s *Store) CreateServerWebhookTestDelivery(ctx context.Context, webhookID i
 	nowText := formatTimestamp(now)
 	result, err := s.db.ExecContext(ctx,
 		`INSERT INTO server_webhook_deliveries (webhook_id, event_id, event_type, payload_json, status, attempt_count, next_attempt_at, last_error, created_at, updated_at)
-		 VALUES (?, NULL, 'test', ?, 'failed', 0, ?, '', ?, ?)`,
+		 VALUES (?, NULL, 'test', ?, 'pending', 0, ?, '', ?, ?)`,
 		webhookID, payloadJSON, nowText, nowText, nowText,
 	)
 	if err != nil {
