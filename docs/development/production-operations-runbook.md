@@ -418,6 +418,19 @@ Secret rules:
   tokens in URLs, logs, or tickets. `POST /api/v1/auth/logout` revokes the
   current bearer token; `POST /api/v1/users/{id}/disable` revokes all active
   tokens and rejects self/last-admin lockout (`409 self_lockout`).
+- **Sign-in waits:** repeated wrong passwords for one account trigger an
+  in-memory wait (mapped by user account across username, email and
+  `/api/v1/auth/password`; unknown names by lower-cased typed text). The fifth
+  counted failure starts a 30 s wait (`429 too_many_sign_ins` with
+  `details.retry_after_seconds` and `Retry-After`); each further wrong attempt
+  after a wait doubles 60 s / 120 s / 240 s up to 300 s. A correct password or
+  15 minutes without an attempt resets it. During the wait the password is not
+  checked and the wait does not grow; existing/unknown/deactivated names answer
+  the same. The counter is bounded to 4096 in-memory entries and a restart
+  clears it. Sessions, API tokens and runners are unaffected; a user who knows
+  a name can keep that account waiting at most 5 minutes, and one password
+  tried across many names is not covered (use proxy-aware `rate_limit_*` for
+  that). See [ADR 0074](../decisions/0074-sign-in-attempt-wait.md).
 - **Bootstrap credential:** persisted hashed; rotates (`pdp_boot_`) or
   disables through `/api/v1/auth/bootstrap/rotate|disable` (instance admin
   only). Keep at least two normal instance admins and verify their login before
@@ -1004,6 +1017,10 @@ uploads.
 - Sessions expire after 12 hours; API tokens have explicit/default expiry and
   can be revoked by user/instance admin. Disabling a user revokes active tokens
   immediately; enable restores login (new login required).
+- If a sign-in is paused, wait for the `Retry-After` seconds or use an
+  existing session/API token; restarting the server clears the in-memory
+  counter if an operator confirms the pause is stale. Do not create password
+  reset loops for locked accounts.
 - Keep two normal instance admins and verify login before disabling bootstrap.
   If bootstrap was disabled and all admin credentials are lost, use the
   documented backup/restore path: restore a verified backup from a state with a

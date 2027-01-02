@@ -34,3 +34,19 @@ func WaitProjectDeliveryRunForTest(s *Service, timeout time.Duration) bool {
 	}
 	return false
 }
+
+
+// SetAuthNowForTest controls the service auth clock in tests.
+func SetAuthNowForTest(s *Service, now func() time.Time) {
+	s.authNow = now
+}
+
+// SetLoginThrottleMaxEntriesForTest resets the in-memory sign-in counter size.
+func SetLoginThrottleMaxEntriesForTest(s *Service, maxEntries int) {
+	s.loginThrottle = newLoginThrottle(maxEntries)
+}
+
+// SetVerifyPasswordHookForTest replaces password verification for tests.
+func SetVerifyPasswordHookForTest(s *Service, hook func(encoded, password string) (bool, error)) {
+	s.verifyPasswordHook = hook
+}

@@ -1173,6 +1173,18 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 func writeServiceError(w http.ResponseWriter, err error) {
 	var domainErr *model.Error
 	if errors.As(err, &domainErr) {
+		if domainErr.Code == "too_many_sign_ins" {
+			if details, ok := domainErr.Details["retry_after_seconds"]; ok {
+				switch value := details.(type) {
+				case int:
+					w.Header().Set("Retry-After", strconv.Itoa(value))
+				case int64:
+					w.Header().Set("Retry-After", strconv.FormatInt(value, 10))
+				case float64:
+					w.Header().Set("Retry-After", strconv.Itoa(int(value)))
+				}
+			}
+		}
 		writeJSON(w, statusForCode(domainErr.Code), errorEnvelope{Error: apiError{
 			Code:    domainErr.Code,
 			Message: domainErr.Message,
@@ -1208,7 +1220,7 @@ func statusForCode(code string) int {
 		return http.StatusForbidden
 	case "request_too_large", "attachment_too_large", "file_too_large":
 		return http.StatusRequestEntityTooLarge
-	case "rate_limited", "setup_code_locked":
+	case "rate_limited", "setup_code_locked", "too_many_sign_ins":
 		return http.StatusTooManyRequests
 	case "invalid_job_token", "invalid_runner_token", "invalid_credentials", "invalid_join_key":
 		return http.StatusUnauthorized

@@ -60,6 +60,7 @@ are maintained in `parametron-docs`:
 | Online consistent hybrid backups and Git no-GC | [ADR 0071](../decisions/0071-online-consistent-hybrid-backups.md) |
 | Fixed server tasks, schedules, and self-managed backups | [ADR 0072](../decisions/0072-server-tasks-and-self-managed-backups.md) |
 | Server-wide admin webhooks | [ADR 0073](../decisions/0073-server-wide-admin-webhooks.md) |
+| Sign-in attempt wait and 429 | [ADR 0074](../decisions/0074-sign-in-attempt-wait.md) |
 | Production user authentication, sessions, API tokens, and user administration | [ADR 0024](../decisions/0024-production-user-authentication.md) |
 | Production server configuration, topology, middleware hardening, and observability | [ADR 0025](../decisions/0025-production-server-configuration-and-observability.md) |
 | S3/MinIO-compatible object storage adapter and presigned URLs | [ADR 0026](../decisions/0026-s3-object-storage-adapter.md) |

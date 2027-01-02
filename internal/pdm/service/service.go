@@ -59,6 +59,9 @@ type Service struct {
 	emailTestActive     bool
 	storageOpCh         chan struct{}
 	gitSizeWorkerWG     sync.WaitGroup
+	loginThrottle       *loginThrottle
+	authNow             func() time.Time
+	verifyPasswordHook  func(encoded, password string) (bool, error)
 	taskOnce            sync.Once
 	taskMgr             *taskManager
 	serverWebhookOnce   sync.Once
@@ -157,6 +160,7 @@ func NewWithObjectURLSignerAndNotificationKeyring(st *store.Store, gitRoot strin
 		staleJobPolicy:           string(store.StaleJobPolicyRequeue),
 		startedAt:                time.Now().UTC(),
 		storageOpCh:              make(chan struct{}, 1),
+		loginThrottle:            newLoginThrottle(defaultLoginThrottleEntries),
 	}
 	svc.storageOpCh <- struct{}{}
 	svc.restoreEmailLastSentAt()
