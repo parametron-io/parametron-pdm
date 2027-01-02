@@ -56,7 +56,9 @@ detail allowlist. HTTP tests cover fields, permissions, filters, pagination,
 search (including Unicode case folding and literal `%`/`_` over action, actor
 username, project/repository name+slug, detail `username`, `oldUsername`,
 `changedUsername`, and `runner.*` detail `name` only — no other detail key is
-searched), safe details,
+searched; new `runner.credential_issued`/`credential_revoked`/`credential_rotated`
+events include the runner `name` so they are searchable, old events stay as
+they are), safe details,
 unknown actions, technical exclusions, `runner.online`, archived/deleted job
 flags, and deleted project/repository scopes. Performance test figures for 50k
 jobs and 200k audit events (page of 50, unfiltered, status filter, group filter,

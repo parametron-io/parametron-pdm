@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -129,5 +130,133 @@ func TestMutableTaskStartedAtIsWhenWorkStarts(t *testing.T) {
 	}
 	if checkRun.StartedAt != time.Date(2027, 1, 1, 12, 7, 0, 0, time.UTC).Format(time.RFC3339Nano) {
 		t.Fatalf("check_files started_at = %s want work start 12:07 (not 12:05 wait time)", checkRun.StartedAt)
+	}
+}
+
+func TestBackupAvailabilityConcurrentCallersWaitForOneCheck(t *testing.T) {
+	fx := newTaskTestFixture(t)
+	ctx := context.Background()
+	tm := fx.svc.tasks()
+	var calls int32
+	tm.availTimeout = 2 * time.Second
+	tm.availProbeFunc = func(string) bool {
+		atomic.AddInt32(&calls, 1)
+		time.Sleep(200 * time.Millisecond)
+		return true
+	}
+	const callers = 10
+	start := make(chan struct{})
+	results := make(chan bool, callers)
+	for i := 0; i < callers; i++ {
+		go func() {
+			<-start
+			results <- fx.svc.backupAvailableCached(ctx)
+		}()
+	}
+	close(start)
+	for i := 0; i < callers; i++ {
+		if !<-results {
+			t.Fatalf("caller %d got unavailable during a 200ms healthy check", i)
+		}
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("checks started = %d, want exactly 1", got)
+	}
+	if !fx.svc.backupAvailableCached(ctx) || atomic.LoadInt32(&calls) != 1 {
+		t.Fatalf("cached healthy result wrong or re-probed: calls=%d", calls)
+	}
+}
+
+func TestBackupStartsWhileAnotherCallerChecksFolder(t *testing.T) {
+	fx := newTaskTestFixture(t)
+	ctx := context.Background()
+	tm := fx.svc.tasks()
+	var calls int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	tm.availTimeout = 5 * time.Second
+	tm.availProbeFunc = func(string) bool {
+		atomic.AddInt32(&calls, 1)
+		once.Do(func() { close(started) })
+		<-release
+		return true
+	}
+	checkDone := make(chan bool, 1)
+	go func() { checkDone <- fx.svc.backupAvailableCached(ctx) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("folder check did not start")
+	}
+	backupErr := make(chan error, 1)
+	go func() {
+		backupErr <- fx.svc.RunAdminTask(ctx, fx.user, model.TaskBackup, taskMeta())
+	}()
+	time.Sleep(80 * time.Millisecond)
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("a second folder check started while the first was running: calls=%d", got)
+	}
+	close(release)
+	if err := <-backupErr; err != nil {
+		t.Fatalf("RunAdminTask backup: %v", err)
+	}
+	if !<-checkDone {
+		t.Fatal("concurrent caller got unavailable")
+	}
+	waitTaskIdle(t, fx.svc, model.TaskBackup, 20*time.Second)
+	run, err := fx.st.GetLastFinishedTaskRun(ctx, model.TaskBackup)
+	if err != nil || run == nil || run.Result != "ok" {
+		t.Fatalf("backup run = %+v err=%v, want ok while another caller was checking", run, err)
+	}
+}
+
+func TestBackupAvailabilityCancelledCallerKeepsAnswerValid(t *testing.T) {
+	fx := newTaskTestFixture(t)
+	ctx := context.Background()
+	tm := fx.svc.tasks()
+	var calls int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	tm.availTimeout = 5 * time.Second
+	tm.availProbeFunc = func(string) bool {
+		atomic.AddInt32(&calls, 1)
+		once.Do(func() { close(started) })
+		<-release
+		return true
+	}
+	firstDone := make(chan bool, 1)
+	go func() { firstDone <- fx.svc.backupAvailableCached(ctx) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("folder check did not start")
+	}
+	cancelCtx, cancel := context.WithCancel(ctx)
+	cancelledDone := make(chan bool, 1)
+	go func() { cancelledDone <- fx.svc.backupAvailableCached(cancelCtx) }()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	if <-cancelledDone {
+		t.Fatal("cancelled caller reported available")
+	}
+	tm.availMu.Lock()
+	if tm.availHas && !tm.availValue {
+		tm.availMu.Unlock()
+		t.Fatal("cancelled caller wrote unavailable into kept answer")
+	}
+	tm.availMu.Unlock()
+	otherDone := make(chan bool, 1)
+	go func() { otherDone <- fx.svc.backupAvailableCached(ctx) }()
+	close(release)
+	if !<-firstDone || !<-otherDone {
+		t.Fatal("other callers did not receive available after check completed")
+	}
+	if !fx.svc.backupAvailableCached(ctx) {
+		t.Fatal("kept answer is not available after check completed")
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("checks started = %d, want exactly 1", got)
 	}
 }

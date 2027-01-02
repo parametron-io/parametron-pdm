@@ -77,9 +77,11 @@ type taskManager struct {
 }
 
 type backupAvailabilityProbe struct {
-	dir    string
-	done   chan struct{}
-	result bool
+	dir       string
+	done      chan struct{}
+	result    bool
+	startedAt time.Time
+	timeout   time.Duration
 }
 
 func newTaskManager(s *Service) *taskManager {
@@ -178,9 +180,41 @@ func (tm *taskManager) storeAvailabilityLocked(dir string, value bool) {
 	tm.availHas = true
 }
 
+func (tm *taskManager) waitForBackupProbe(ctx context.Context, probe *backupAvailabilityProbe, dir string, wait time.Duration) bool {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-probe.done:
+		return probe.result
+	case <-timer.C:
+		select {
+		case <-probe.done:
+			return probe.result
+		default:
+		}
+		tm.availMu.Lock()
+		if tm.availProbe == probe {
+			tm.storeAvailabilityLocked(dir, false)
+		}
+		tm.availMu.Unlock()
+		return false
+	case <-ctx.Done():
+		// A cancelled caller reports unavailable to itself only; it must not
+		// write "not available" into the kept answer for other callers.
+		return false
+	}
+}
+
 func (tm *taskManager) probeBackupDirTimed(ctx context.Context, dir string, useCache bool) bool {
 	if strings.TrimSpace(dir) == "" {
 		return false
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	timeout := tm.availTimeout
+	if timeout <= 0 {
+		timeout = 5 * time.Second
 	}
 	tm.availMu.Lock()
 	if useCache && tm.availHas && tm.availDir == dir && tm.now().Sub(tm.availCheckedAt) < 30*time.Second {
@@ -188,22 +222,23 @@ func (tm *taskManager) probeBackupDirTimed(ctx context.Context, dir string, useC
 		tm.availMu.Unlock()
 		return value
 	}
-	if tm.availProbe != nil && tm.availProbe.dir == dir {
-		// Never start a second check while one is hanging; until it returns the
-		// folder is unavailable.
-		tm.storeAvailabilityLocked(dir, false)
+	if probe := tm.availProbe; probe != nil && probe.dir == dir {
+		remaining := probe.timeout - time.Since(probe.startedAt)
+		if remaining <= 0 {
+			// The running check has now run for the full timeout; it is hanging
+			// and callers answer unavailable at once until it comes back.
+			tm.storeAvailabilityLocked(dir, false)
+			tm.availMu.Unlock()
+			return false
+		}
 		tm.availMu.Unlock()
-		return false
+		return tm.waitForBackupProbe(ctx, probe, dir, remaining)
 	}
-	probe := &backupAvailabilityProbe{dir: dir, done: make(chan struct{})}
+	probe := &backupAvailabilityProbe{dir: dir, done: make(chan struct{}), startedAt: time.Now(), timeout: timeout}
 	tm.availProbe = probe
 	probeFunc := tm.availProbeFunc
 	if probeFunc == nil {
 		probeFunc = backupDirWritable
-	}
-	timeout := tm.availTimeout
-	if timeout <= 0 {
-		timeout = 5 * time.Second
 	}
 	tm.availMu.Unlock()
 	go func() {
@@ -217,26 +252,7 @@ func (tm *taskManager) probeBackupDirTimed(ctx context.Context, dir string, useC
 		close(probe.done)
 		tm.availMu.Unlock()
 	}()
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case <-probe.done:
-		return probe.result
-	case <-timer.C:
-		tm.availMu.Lock()
-		if tm.availProbe == probe {
-			tm.storeAvailabilityLocked(dir, false)
-		}
-		tm.availMu.Unlock()
-		return false
-	case <-ctx.Done():
-		tm.availMu.Lock()
-		if tm.availProbe == probe {
-			tm.storeAvailabilityLocked(dir, false)
-		}
-		tm.availMu.Unlock()
-		return false
-	}
+	return tm.waitForBackupProbe(ctx, probe, dir, timeout)
 }
 
 func (s *Service) backupAvailableFresh(ctx context.Context) bool {

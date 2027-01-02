@@ -98,7 +98,9 @@ the update. The job insert, retry, and stale-runner requeue paths set
 Admin activity search (`q`) uses the same case/letter rule over action, actor
 username, project name/slug and repository name/slug, plus the audit metadata
 values `username`, `oldUsername`, `changedUsername`, and — only for `runner.*`
-actions — the runner `name`. No other metadata detail is searched (for example
+actions — the runner `name`. New runner credential issue/revoke/rotate audit
+events store the runner `name` in metadata so the runner search finds them; old
+events stay unchanged. No other metadata detail is searched (for example
 email or reason); metadata keys themselves are not matched. The SQLite matcher
 fast-paths ASCII with allocation-free folding and uses a separate details
 matcher that skips JSON parsing unless one of the allowed keys is present; the

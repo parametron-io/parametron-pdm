@@ -135,10 +135,13 @@ a timed hanging probe.
 
 ## Follow-up: backup availability probe and started_at
 
-Backup-folder availability uses a single in-flight probe per folder: while one
-check hangs no second check starts and every caller answers
-`no_backup_folder` until that probe returns; when it completes its result
-updates the 30-second cache. A fresh check before a run also updates the cached
+Backup-folder availability uses a single in-flight probe per folder. A second
+caller waits for the running check, at most until that check has run for 5
+seconds; only after that is it considered hanging, and callers answer
+`no_backup_folder` at once until the check comes back. Still only one check
+runs at a time, and a caller cancelled by its own request returns unavailable
+to itself without writing "not available" into the kept answer. When the check
+completes its result updates the 30-second cache. A fresh check before a run also updates the cached
 answer, so a GET immediately after `409 no_backup_folder` reflects the same
 unavailable state. Mutable task `started_at` is recorded inside the run start
 after waiting for the shared storage slot (or folder availability), never at

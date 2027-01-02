@@ -71,10 +71,13 @@ task; settings saves preserve tasks found inside the lock.
 `backup` and `check_files` never overlap; the second waits. A run's
 `started_at` is when the work actually starts (after waiting for the shared
 slot or the backup folder check), not when the request was accepted. The backup
-folder probe runs before taking the shared slot and is bounded by 5 seconds. A
-fresh probe before a run updates the cached GET answer, so GET shows
-`no_backup_folder` right after a 409; while one probe hangs no second probe is
-started and calls answer `no_backup_folder` until it returns. GET task
+folder probe runs before taking the shared slot and is bounded by 5 seconds.
+Only one check runs at a time: a second caller waits for the running check
+until that check has run for 5 seconds; only after that is it "hanging", when
+callers answer `no_backup_folder` at once until it comes back. A caller
+cancelled by its own request never writes "not available" into the kept
+answer. A fresh probe before a run updates the cached GET answer, so GET shows
+`no_backup_folder` right after a 409. GET task
 availability is cached for 30 seconds; a run checks fresh. A stop cancels a
 running task, removes its staging folder and records `failed` with error
 `interrupted`.
